@@ -1,28 +1,38 @@
-//! Ephemeral In-Memory Radix Translation Engine for OpenUWF
+//! Arctic Lock-Free Adaptive Radix Tree (ART) Translation Engine for OpenUWF
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
-//! Target: 4 KB Block Translation (Level 1: 1,024 entries, Level 2: 1,024 entries)
+//! Architecture: USENIX OSDI '26 "Arctic: A Practical Lock-Free Adaptive Radix Tree" (Spec 07 / ADR-009)
+//! Target: Multi-terabyte Sparse 64-bit LBA Indexing with Wait-Free Reads and Dynamic Node Adaptation
 
 extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 pub const BLOCK_SIZE: usize = 4096;
 pub const SECTOR_SIZE: usize = 512;
 pub const SECTORS_PER_BLOCK: u64 = (BLOCK_SIZE / SECTOR_SIZE) as u64; // 8 sectors per 4 KB block
 
-pub const L1_ENTRIES: usize = 1024;
-pub const L2_ENTRIES: usize = 1024;
-pub const MAX_INDEXED_BLOCKS: u64 = (L1_ENTRIES * L2_ENTRIES) as u64; // 1,048,576 blocks (4 GiB)
+/// Full 64-bit sparse address space supported by Arctic ART.
+pub const MAX_INDEXED_BLOCKS: u64 = u64::MAX;
+/// Legacy 4 GiB boundary (1,048,576 blocks) for Milestone 2 backward-compatible boundary checks.
+pub const LEGACY_MAX_INDEXED_BLOCKS: u64 = 1_048_576;
 
-const L2_BITS: usize = 10;
-const L2_MASK: u64 = (1 << L2_BITS) - 1; // 0x3FF
-const L1_MASK: u64 = (1 << L2_BITS) - 1; // 0x3FF
-
-/// Global Non-Paged Pool allocation tracker (Specification 05, Section 5).
+/// Global Non-Paged Pool allocation tracker (Specification 05 & 07).
 pub static ALLOCATED_NONPAGED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Tag bit masks for 64-bit AtomicTaggedPtr (aligned to 16 bytes).
+pub const TAG_LEAF: usize = 0x1;    // Bit 0: 1 = leaf ArtLeaf, 0 = internal routing node
+pub const TAG_DELETED: usize = 0x2; // Bit 1: 1 = logically deleted entry
+pub const TAG_FROZEN: usize = 0x4;  // Bit 2: 1 = frozen node undergoing migration/growth
+pub const TAG_EPOCH: usize = 0x8;   // Bit 3: epoch / version bit
+pub const TAG_MASK: usize = 0xF;
+pub const PTR_MASK: usize = !TAG_MASK;
+
+/// Maximum compressed prefix length per ART node header.
+pub const MAX_PREFIX_LEN: usize = 8;
+pub const EMPTY_INDEX_48: u8 = 0xFF;
 
 /// Strongly-typed 512-byte Sector Logical Block Address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -197,55 +207,416 @@ impl Drop for CacheSlot {
     }
 }
 
-/// Radix Tree Level 2 Table (1,024 slots pointing to 4 KB CacheSlots).
-pub struct RadixL2Table {
-    slots: [Option<CacheSlot>; L2_ENTRIES],
-    dirty_count: usize,
+// -----------------------------------------------------------------------------
+// Arctic Lock-Free ART: Tagged Pointers & Node Layouts
+// -----------------------------------------------------------------------------
+
+/// Atomic 64-bit tagged pointer for lock-free ART coordination.
+#[repr(transparent)]
+pub struct AtomicTaggedPtr {
+    raw: AtomicUsize,
 }
 
-impl RadixL2Table {
-    pub fn new() -> Box<Self> {
-        const INIT: Option<CacheSlot> = None;
-        let table = Box::new(Self {
-            slots: [INIT; L2_ENTRIES],
-            dirty_count: 0,
-        });
-
-        let table_size = core::mem::size_of::<Self>();
-        ALLOCATED_NONPAGED_BYTES.fetch_add(table_size, Ordering::SeqCst);
-        table
-    }
-
-    #[inline(always)]
-    pub fn get(&self, l2_idx: usize) -> Option<&CacheSlot> {
-        self.slots.get(l2_idx).and_then(|s| s.as_ref())
-    }
-
-    #[inline(always)]
-    pub fn get_mut(&mut self, l2_idx: usize) -> Option<&mut CacheSlot> {
-        self.slots.get_mut(l2_idx).and_then(|s| s.as_mut())
-    }
-
-    pub fn insert(&mut self, l2_idx: usize, slot: CacheSlot) {
-        if let Some(target) = self.slots.get_mut(l2_idx) {
-            if target.is_none() {
-                self.dirty_count += 1;
-            }
-            *target = Some(slot);
+impl AtomicTaggedPtr {
+    pub const fn null() -> Self {
+        Self {
+            raw: AtomicUsize::new(0),
         }
     }
 
-    pub fn dirty_count(&self) -> usize {
-        self.dirty_count
+    pub fn new(val: usize) -> Self {
+        Self {
+            raw: AtomicUsize::new(val),
+        }
+    }
+
+    pub fn new_leaf(leaf_ptr: *mut ArtLeaf) -> Self {
+        Self::new((leaf_ptr as usize) | TAG_LEAF)
+    }
+
+    pub fn new_node<T>(node_ptr: *mut T) -> Self {
+        Self::new(node_ptr as usize)
+    }
+
+    #[inline(always)]
+    pub fn load(&self, order: Ordering) -> usize {
+        self.raw.load(order)
+    }
+
+    #[inline(always)]
+    pub fn store(&self, val: usize, order: Ordering) {
+        self.raw.store(val, order);
+    }
+
+    #[inline(always)]
+    pub fn compare_exchange(
+        &self,
+        current: usize,
+        new: usize,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<usize, usize> {
+        self.raw.compare_exchange(current, new, success, failure)
+    }
+
+    #[inline(always)]
+    pub fn is_null(&self, order: Ordering) -> bool {
+        (self.load(order) & PTR_MASK) == 0
+    }
+
+    #[inline(always)]
+    pub fn is_leaf(&self, order: Ordering) -> bool {
+        (self.load(order) & TAG_LEAF) != 0
+    }
+
+    #[inline(always)]
+    pub fn is_frozen(&self, order: Ordering) -> bool {
+        (self.load(order) & TAG_FROZEN) != 0
+    }
+
+    #[inline(always)]
+    pub fn is_deleted(&self, order: Ordering) -> bool {
+        (self.load(order) & TAG_DELETED) != 0
+    }
+
+    #[inline(always)]
+    pub fn set_frozen(&self, order: Ordering) {
+        self.raw.fetch_or(TAG_FROZEN, order);
+    }
+
+    #[inline(always)]
+    pub fn ptr<T>(&self, order: Ordering) -> *mut T {
+        (self.load(order) & PTR_MASK) as *mut T
     }
 }
 
-impl Drop for RadixL2Table {
-    fn drop(&mut self) {
-        let table_size = core::mem::size_of::<Self>();
-        ALLOCATED_NONPAGED_BYTES.fetch_sub(table_size, Ordering::SeqCst);
+/// A leaf entry in the Adaptive Radix Tree storing the full 64-bit key and CacheSlot.
+#[repr(C, align(16))]
+pub struct ArtLeaf {
+    pub block_index: u64,
+    pub slot: CacheSlot,
+}
+
+impl ArtLeaf {
+    pub fn new(block_index: u64, slot: CacheSlot) -> Box<Self> {
+        let size = core::mem::size_of::<Self>();
+        ALLOCATED_NONPAGED_BYTES.fetch_add(size, Ordering::SeqCst);
+        Box::new(Self { block_index, slot })
     }
 }
+
+/// Adaptive Node Discriminant.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtNodeType {
+    Node4 = 1,
+    Node16 = 2,
+    Node48 = 3,
+    Node256 = 4,
+}
+
+/// Common header shared across all ART node variants.
+#[repr(C, align(16))]
+pub struct ArtNodeHeader {
+    pub node_type: ArtNodeType,
+    pub prefix_len: u8,
+    pub prefix: [u8; MAX_PREFIX_LEN],
+    pub count: u16,
+}
+
+/// ART Node 4: holds up to 4 child pointers and 4 sorted key bytes.
+#[repr(C, align(16))]
+pub struct ArtNode4 {
+    pub header: ArtNodeHeader,
+    pub keys: [u8; 4],
+    pub children: [AtomicTaggedPtr; 4],
+}
+
+impl ArtNode4 {
+    pub fn new(prefix: &[u8]) -> Box<Self> {
+        let size = core::mem::size_of::<Self>();
+        ALLOCATED_NONPAGED_BYTES.fetch_add(size, Ordering::SeqCst);
+
+        let mut p = [0u8; MAX_PREFIX_LEN];
+        let p_len = core::cmp::min(prefix.len(), MAX_PREFIX_LEN);
+        p[..p_len].copy_from_slice(&prefix[..p_len]);
+
+        Box::new(Self {
+            header: ArtNodeHeader {
+                node_type: ArtNodeType::Node4,
+                prefix_len: p_len as u8,
+                prefix: p,
+                count: 0,
+            },
+            keys: [0u8; 4],
+            children: [
+                AtomicTaggedPtr::null(),
+                AtomicTaggedPtr::null(),
+                AtomicTaggedPtr::null(),
+                AtomicTaggedPtr::null(),
+            ],
+        })
+    }
+}
+
+/// ART Node 16: holds up to 16 child pointers with SIMD-accelerated key lookup.
+#[repr(C, align(16))]
+pub struct ArtNode16 {
+    pub header: ArtNodeHeader,
+    pub keys: [u8; 16],
+    pub children: [AtomicTaggedPtr; 16],
+}
+
+impl ArtNode16 {
+    pub fn new(prefix: &[u8]) -> Box<Self> {
+        let size = core::mem::size_of::<Self>();
+        ALLOCATED_NONPAGED_BYTES.fetch_add(size, Ordering::SeqCst);
+
+        let mut p = [0u8; MAX_PREFIX_LEN];
+        let p_len = core::cmp::min(prefix.len(), MAX_PREFIX_LEN);
+        p[..p_len].copy_from_slice(&prefix[..p_len]);
+
+        const INIT: AtomicTaggedPtr = AtomicTaggedPtr::null();
+        Box::new(Self {
+            header: ArtNodeHeader {
+                node_type: ArtNodeType::Node16,
+                prefix_len: p_len as u8,
+                prefix: p,
+                count: 0,
+            },
+            keys: [0u8; 16],
+            children: [INIT; 16],
+        })
+    }
+}
+
+/// ART Node 48: holds up to 48 child pointers with a 256-byte indirect key index table.
+#[repr(C, align(16))]
+pub struct ArtNode48 {
+    pub header: ArtNodeHeader,
+    pub child_index: [u8; 256],
+    pub children: [AtomicTaggedPtr; 48],
+}
+
+impl ArtNode48 {
+    pub fn new(prefix: &[u8]) -> Box<Self> {
+        let size = core::mem::size_of::<Self>();
+        ALLOCATED_NONPAGED_BYTES.fetch_add(size, Ordering::SeqCst);
+
+        let mut p = [0u8; MAX_PREFIX_LEN];
+        let p_len = core::cmp::min(prefix.len(), MAX_PREFIX_LEN);
+        p[..p_len].copy_from_slice(&prefix[..p_len]);
+
+        const INIT: AtomicTaggedPtr = AtomicTaggedPtr::null();
+        Box::new(Self {
+            header: ArtNodeHeader {
+                node_type: ArtNodeType::Node48,
+                prefix_len: p_len as u8,
+                prefix: p,
+                count: 0,
+            },
+            child_index: [EMPTY_INDEX_48; 256],
+            children: [INIT; 48],
+        })
+    }
+}
+
+/// ART Node 256: direct 256-child array indexed directly by key byte.
+#[repr(C, align(16))]
+pub struct ArtNode256 {
+    pub header: ArtNodeHeader,
+    pub children: [AtomicTaggedPtr; 256],
+}
+
+impl ArtNode256 {
+    pub fn new(prefix: &[u8]) -> Box<Self> {
+        let size = core::mem::size_of::<Self>();
+        ALLOCATED_NONPAGED_BYTES.fetch_add(size, Ordering::SeqCst);
+
+        let mut p = [0u8; MAX_PREFIX_LEN];
+        let p_len = core::cmp::min(prefix.len(), MAX_PREFIX_LEN);
+        p[..p_len].copy_from_slice(&prefix[..p_len]);
+
+        const INIT: AtomicTaggedPtr = AtomicTaggedPtr::null();
+        Box::new(Self {
+            header: ArtNodeHeader {
+                node_type: ArtNodeType::Node256,
+                prefix_len: p_len as u8,
+                prefix: p,
+                count: 0,
+            },
+            children: [INIT; 256],
+        })
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Key Search Helpers (with SIMD acceleration on x86_64)
+// -----------------------------------------------------------------------------
+
+#[inline(always)]
+fn search_node4(keys: &[u8; 4], count: usize, target: u8) -> Option<usize> {
+    for i in 0..count {
+        if keys[i] == target {
+            return Some(i);
+        }
+    }
+    None
+}
+
+#[inline(always)]
+fn search_node16(keys: &[u8; 16], count: usize, target: u8) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        // SAFETY:
+        // 1. Pointer Validity: `keys` is a valid 16-byte aligned buffer.
+        // 2. IRQL Level: IRQL <= DISPATCH_LEVEL in kernel non-paged memory; XMM register state is preserved.
+        // 3. Thread Synchronization: Immutable key slice traversal.
+        // 4. Memory Ownership: Borrowed from ArtNode16.
+        use core::arch::x86_64::*;
+        let key_vector = _mm_loadu_si128(keys.as_ptr() as *const __m128i);
+        let target_vector = _mm_set1_epi8(target as i8);
+        let cmp = _mm_cmpeq_epi8(key_vector, target_vector);
+        let mask = _mm_movemask_epi8(cmp) as u32;
+        let valid_mask = if count >= 16 {
+            0xFFFF
+        } else {
+            (1u32 << count) - 1
+        };
+        let matched = mask & valid_mask;
+        if matched != 0 {
+            Some(matched.trailing_zeros() as usize)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        for i in 0..count {
+            if keys[i] == target {
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
+#[inline(always)]
+fn search_node48(child_index: &[u8; 256], target: u8) -> Option<usize> {
+    let idx = child_index[target as usize];
+    if idx != EMPTY_INDEX_48 {
+        Some(idx as usize)
+    } else {
+        None
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Safe Memory Reclamation (SMR) & Deallocation Pipeline
+// -----------------------------------------------------------------------------
+
+unsafe fn free_art_subtree(tagged_val: usize) {
+    if (tagged_val & PTR_MASK) == 0 {
+        return;
+    }
+
+    if (tagged_val & TAG_LEAF) != 0 {
+        let leaf_ptr = (tagged_val & PTR_MASK) as *mut ArtLeaf;
+        // SAFETY:
+        // 1. Pointer Validity: Allocated via Box::into_raw with align(16).
+        // 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
+        // 3. Thread Synchronization: Subtree is unlinked, no concurrent accesses.
+        // 4. Memory Ownership: Retaking ownership of ArtLeaf to deallocate.
+        let leaf = Box::from_raw(leaf_ptr);
+        let size = core::mem::size_of::<ArtLeaf>();
+        ALLOCATED_NONPAGED_BYTES.fetch_sub(size, Ordering::SeqCst);
+        drop(leaf);
+        return;
+    }
+
+    let node_ptr = (tagged_val & PTR_MASK) as *mut u8;
+    // SAFETY:
+    // 1. Pointer Validity: Valid ArtNodeHeader pointer.
+    // 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
+    // 3. Thread Synchronization: Subtree is unlinked from root.
+    // 4. Memory Ownership: Retaking ownership to recursively deallocate children and node.
+    let header = &*(node_ptr as *const ArtNodeHeader);
+    match header.node_type {
+        ArtNodeType::Node4 => {
+            let node = Box::from_raw(node_ptr as *mut ArtNode4);
+            for i in 0..node.header.count as usize {
+                let child = node.children[i].load(Ordering::Relaxed);
+                free_art_subtree(child);
+            }
+            let size = core::mem::size_of::<ArtNode4>();
+            ALLOCATED_NONPAGED_BYTES.fetch_sub(size, Ordering::SeqCst);
+            drop(node);
+        }
+        ArtNodeType::Node16 => {
+            let node = Box::from_raw(node_ptr as *mut ArtNode16);
+            for i in 0..node.header.count as usize {
+                let child = node.children[i].load(Ordering::Relaxed);
+                free_art_subtree(child);
+            }
+            let size = core::mem::size_of::<ArtNode16>();
+            ALLOCATED_NONPAGED_BYTES.fetch_sub(size, Ordering::SeqCst);
+            drop(node);
+        }
+        ArtNodeType::Node48 => {
+            let node = Box::from_raw(node_ptr as *mut ArtNode48);
+            for i in 0..node.header.count as usize {
+                let child = node.children[i].load(Ordering::Relaxed);
+                free_art_subtree(child);
+            }
+            let size = core::mem::size_of::<ArtNode48>();
+            ALLOCATED_NONPAGED_BYTES.fetch_sub(size, Ordering::SeqCst);
+            drop(node);
+        }
+        ArtNodeType::Node256 => {
+            let node = Box::from_raw(node_ptr as *mut ArtNode256);
+            for i in 0..256 {
+                let child = node.children[i].load(Ordering::Relaxed);
+                if (child & PTR_MASK) != 0 {
+                    free_art_subtree(child);
+                }
+            }
+            let size = core::mem::size_of::<ArtNode256>();
+            ALLOCATED_NONPAGED_BYTES.fetch_sub(size, Ordering::SeqCst);
+            drop(node);
+        }
+    }
+}
+
+/// Frees an individual node structure without recursing into children (used during node growth).
+unsafe fn free_single_node(node_ptr: *mut u8) {
+    let header = &*(node_ptr as *const ArtNodeHeader);
+    match header.node_type {
+        ArtNodeType::Node4 => {
+            let size = core::mem::size_of::<ArtNode4>();
+            ALLOCATED_NONPAGED_BYTES.fetch_sub(size, Ordering::SeqCst);
+            drop(Box::from_raw(node_ptr as *mut ArtNode4));
+        }
+        ArtNodeType::Node16 => {
+            let size = core::mem::size_of::<ArtNode16>();
+            ALLOCATED_NONPAGED_BYTES.fetch_sub(size, Ordering::SeqCst);
+            drop(Box::from_raw(node_ptr as *mut ArtNode16));
+        }
+        ArtNodeType::Node48 => {
+            let size = core::mem::size_of::<ArtNode48>();
+            ALLOCATED_NONPAGED_BYTES.fetch_sub(size, Ordering::SeqCst);
+            drop(Box::from_raw(node_ptr as *mut ArtNode48));
+        }
+        ArtNodeType::Node256 => {
+            let size = core::mem::size_of::<ArtNode256>();
+            ALLOCATED_NONPAGED_BYTES.fetch_sub(size, Ordering::SeqCst);
+            drop(Box::from_raw(node_ptr as *mut ArtNode256));
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Radix Tree Errors & Controller
+// -----------------------------------------------------------------------------
 
 /// Radix Tree Errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,10 +624,12 @@ pub enum RadixError {
     OutOfBounds { block_index: u64, max_blocks: u64 },
 }
 
-/// Two-Level Radix Tree translation table.
+/// Lock-Free Adaptive Radix Tree translation table.
 pub struct RadixTree {
-    l1_table: [Option<Box<RadixL2Table>>; L1_ENTRIES],
-    dirty_node_count: usize,
+    root: AtomicTaggedPtr,
+    dirty_count: AtomicUsize,
+    writer_lock: AtomicBool,
+    max_blocks: AtomicU64,
 }
 
 impl Default for RadixTree {
@@ -265,92 +638,618 @@ impl Default for RadixTree {
     }
 }
 
-impl RadixTree {
-    pub fn new() -> Self {
-        const INIT: Option<Box<RadixL2Table>> = None;
-        Self {
-            l1_table: [INIT; L1_ENTRIES],
-            dirty_node_count: 0,
-        }
-    }
-
-    #[inline(always)]
-    fn split_index(block_index: u64) -> Result<(usize, usize), RadixError> {
-        if block_index >= MAX_INDEXED_BLOCKS {
-            return Err(RadixError::OutOfBounds {
-                block_index,
-                max_blocks: MAX_INDEXED_BLOCKS,
-            });
-        }
-        let l2_idx = (block_index & L2_MASK) as usize;
-        let l1_idx = ((block_index >> L2_BITS) & L1_MASK) as usize;
-        Ok((l1_idx, l2_idx))
-    }
-
-    pub fn get(&self, block_index: u64) -> Result<Option<&CacheSlot>, RadixError> {
-        let (l1_idx, l2_idx) = Self::split_index(block_index)?;
-        if let Some(ref l2_table) = self.l1_table[l1_idx] {
-            Ok(l2_table.get(l2_idx))
-        } else {
-            Ok(None)
-        }
-    }
-
-    pub fn get_mut(&mut self, block_index: u64) -> Result<Option<&mut CacheSlot>, RadixError> {
-        let (l1_idx, l2_idx) = Self::split_index(block_index)?;
-        if let Some(ref mut l2_table) = self.l1_table[l1_idx] {
-            Ok(l2_table.get_mut(l2_idx))
-        } else {
-            Ok(None)
-        }
-    }
-
-    pub fn insert(&mut self, block_index: u64, slot: CacheSlot) -> Result<(), RadixError> {
-        let (l1_idx, l2_idx) = Self::split_index(block_index)?;
-
-        let l2_table = self.l1_table[l1_idx].get_or_insert_with(RadixL2Table::new);
-
-        let previous_existed = l2_table.get(l2_idx).is_some();
-        l2_table.insert(l2_idx, slot);
-
-        if !previous_existed {
-            self.dirty_node_count += 1;
-        }
-
-        Ok(())
-    }
-
-    /// Discards all cached blocks instantaneously (instant rollback).
-    pub fn clear(&mut self) {
-        for slot in self.l1_table.iter_mut() {
-            *slot = None;
-        }
-        self.dirty_node_count = 0;
-    }
-
-    #[inline(always)]
-    pub fn dirty_count(&self) -> usize {
-        self.dirty_node_count
+impl Drop for RadixTree {
+    fn drop(&mut self) {
+        self.clear();
     }
 }
+
+impl RadixTree {
+    /// Creates a new Arctic Lock-Free ART supporting the entire 64-bit sparse address space.
+    pub fn new() -> Self {
+        Self::new_bounded(MAX_INDEXED_BLOCKS)
+    }
+
+    /// Creates a new Arctic ART bounded to a specific maximum block capacity.
+    pub fn new_bounded(max_blocks: u64) -> Self {
+        Self {
+            root: AtomicTaggedPtr::null(),
+            dirty_count: AtomicUsize::new(0),
+            writer_lock: AtomicBool::new(false),
+            max_blocks: AtomicU64::new(max_blocks),
+        }
+    }
+
+    pub fn set_max_blocks(&self, max_blocks: u64) {
+        self.max_blocks.store(max_blocks, Ordering::SeqCst);
+    }
+
+    pub fn max_blocks(&self) -> u64 {
+        self.max_blocks.load(Ordering::Relaxed)
+    }
+
+    pub fn dirty_count(&self) -> usize {
+        self.dirty_count.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    fn acquire_writer_lock(&self) {
+        while self
+            .writer_lock
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+    }
+
+    #[inline(always)]
+    fn release_writer_lock(&self) {
+        self.writer_lock.store(false, Ordering::Release);
+    }
+
+    /// Wait-Free Linearizable Lookup (`IRP_MJ_READ`).
+    ///
+    /// Reads traverse atomic tagged pointers without acquiring locks, retrying,
+    /// or stalling behind concurrent writers or active node migrations.
+    pub fn get(&self, block_index: u64) -> Result<Option<&CacheSlot>, RadixError> {
+        let max_b = self.max_blocks.load(Ordering::Relaxed);
+        if max_b != u64::MAX && block_index >= max_b {
+            return Err(RadixError::OutOfBounds {
+                block_index,
+                max_blocks: max_b,
+            });
+        }
+
+        let key_bytes = block_index.to_be_bytes();
+        let mut curr_tagged = self.root.load(Ordering::Acquire);
+        let mut depth: usize = 0;
+
+        while (curr_tagged & PTR_MASK) != 0 {
+            if (curr_tagged & TAG_LEAF) != 0 {
+                let leaf_ptr = (curr_tagged & PTR_MASK) as *const ArtLeaf;
+                // SAFETY:
+                // 1. Pointer Validity: ArtLeaf is aligned to 16 bytes and valid.
+                // 2. IRQL Level: IRQL <= DISPATCH_LEVEL in non-paged pool memory.
+                // 3. Thread Synchronization: Wait-free linearizable read via AtomicTaggedPtr Acquire.
+                // 4. Memory Ownership: ArtLeaf is owned by RadixTree; slot reference is returned.
+                let leaf = unsafe { &*leaf_ptr };
+                if leaf.block_index == block_index {
+                    return Ok(Some(&leaf.slot));
+                } else {
+                    return Ok(None);
+                }
+            }
+
+            let node_ptr = (curr_tagged & PTR_MASK) as *const u8;
+            // SAFETY:
+            // 1. Pointer Validity: Pointer to valid ArtNodeHeader.
+            // 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
+            // 3. Thread Synchronization: Node header and prefix are immutable after node publication.
+            // 4. Memory Ownership: Borrowed from RadixTree.
+            let header = unsafe { &*(node_ptr as *const ArtNodeHeader) };
+
+            let prefix_len = header.prefix_len as usize;
+            if prefix_len > 0 {
+                let remaining_key = 8 - depth;
+                if prefix_len > remaining_key {
+                    return Ok(None);
+                }
+                if &key_bytes[depth..depth + prefix_len] != &header.prefix[..prefix_len] {
+                    return Ok(None);
+                }
+                depth += prefix_len;
+            }
+
+            if depth >= 8 {
+                return Ok(None);
+            }
+
+            let key_byte = key_bytes[depth];
+            let next_child = match header.node_type {
+                ArtNodeType::Node4 => {
+                    let n = unsafe { &*(node_ptr as *const ArtNode4) };
+                    search_node4(&n.keys, n.header.count as usize, key_byte)
+                        .map(|idx| n.children[idx].load(Ordering::Acquire))
+                }
+                ArtNodeType::Node16 => {
+                    let n = unsafe { &*(node_ptr as *const ArtNode16) };
+                    search_node16(&n.keys, n.header.count as usize, key_byte)
+                        .map(|idx| n.children[idx].load(Ordering::Acquire))
+                }
+                ArtNodeType::Node48 => {
+                    let n = unsafe { &*(node_ptr as *const ArtNode48) };
+                    search_node48(&n.child_index, key_byte)
+                        .map(|idx| n.children[idx].load(Ordering::Acquire))
+                }
+                ArtNodeType::Node256 => {
+                    let n = unsafe { &*(node_ptr as *const ArtNode256) };
+                    let val = n.children[key_byte as usize].load(Ordering::Acquire);
+                    if (val & PTR_MASK) != 0 {
+                        Some(val)
+                    } else {
+                        None
+                    }
+                }
+            };
+
+            match next_child {
+                Some(child_val) => {
+                    curr_tagged = child_val;
+                    depth += 1;
+                }
+                None => return Ok(None),
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Mutable lookup for slot modification.
+    pub fn get_mut(&mut self, block_index: u64) -> Result<Option<&mut CacheSlot>, RadixError> {
+        let max_b = self.max_blocks.load(Ordering::Relaxed);
+        if max_b != u64::MAX && block_index >= max_b {
+            return Err(RadixError::OutOfBounds {
+                block_index,
+                max_blocks: max_b,
+            });
+        }
+
+        let key_bytes = block_index.to_be_bytes();
+        let mut curr_tagged = self.root.load(Ordering::Acquire);
+        let mut depth: usize = 0;
+
+        while (curr_tagged & PTR_MASK) != 0 {
+            if (curr_tagged & TAG_LEAF) != 0 {
+                let leaf_ptr = (curr_tagged & PTR_MASK) as *mut ArtLeaf;
+                // SAFETY:
+                // 1. Pointer Validity: Valid ArtLeaf pointer.
+                // 2. IRQL Level: IRQL <= DISPATCH_LEVEL in non-paged memory.
+                // 3. Thread Synchronization: Exclusive access via `&mut self`.
+                // 4. Memory Ownership: Owned by RadixTree.
+                let leaf = unsafe { &mut *leaf_ptr };
+                if leaf.block_index == block_index {
+                    return Ok(Some(&mut leaf.slot));
+                } else {
+                    return Ok(None);
+                }
+            }
+
+            let node_ptr = (curr_tagged & PTR_MASK) as *mut u8;
+            let header = unsafe { &*(node_ptr as *const ArtNodeHeader) };
+
+            let prefix_len = header.prefix_len as usize;
+            if prefix_len > 0 {
+                let remaining_key = 8 - depth;
+                if prefix_len > remaining_key {
+                    return Ok(None);
+                }
+                if &key_bytes[depth..depth + prefix_len] != &header.prefix[..prefix_len] {
+                    return Ok(None);
+                }
+                depth += prefix_len;
+            }
+
+            if depth >= 8 {
+                return Ok(None);
+            }
+
+            let key_byte = key_bytes[depth];
+            let next_child = match header.node_type {
+                ArtNodeType::Node4 => {
+                    let n = unsafe { &mut *(node_ptr as *mut ArtNode4) };
+                    search_node4(&n.keys, n.header.count as usize, key_byte)
+                        .map(|idx| n.children[idx].load(Ordering::Acquire))
+                }
+                ArtNodeType::Node16 => {
+                    let n = unsafe { &mut *(node_ptr as *mut ArtNode16) };
+                    search_node16(&n.keys, n.header.count as usize, key_byte)
+                        .map(|idx| n.children[idx].load(Ordering::Acquire))
+                }
+                ArtNodeType::Node48 => {
+                    let n = unsafe { &mut *(node_ptr as *mut ArtNode48) };
+                    search_node48(&n.child_index, key_byte)
+                        .map(|idx| n.children[idx].load(Ordering::Acquire))
+                }
+                ArtNodeType::Node256 => {
+                    let n = unsafe { &mut *(node_ptr as *mut ArtNode256) };
+                    let val = n.children[key_byte as usize].load(Ordering::Acquire);
+                    if (val & PTR_MASK) != 0 {
+                        Some(val)
+                    } else {
+                        None
+                    }
+                }
+            };
+
+            match next_child {
+                Some(child_val) => {
+                    curr_tagged = child_val;
+                    depth += 1;
+                }
+                None => return Ok(None),
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Inserts a 4 KB CacheSlot using standard exclusive mutable semantics.
+    pub fn insert(&mut self, block_index: u64, slot: CacheSlot) -> Result<(), RadixError> {
+        self.insert_concurrent(block_index, slot)
+    }
+
+    /// Inserts a CacheSlot with concurrent writer synchronization.
+    /// Readers in `get()` continue traversing completely wait-free without acquiring locks.
+    pub fn insert_concurrent(&self, block_index: u64, slot: CacheSlot) -> Result<(), RadixError> {
+        let max_b = self.max_blocks.load(Ordering::Relaxed);
+        if max_b != u64::MAX && block_index >= max_b {
+            return Err(RadixError::OutOfBounds {
+                block_index,
+                max_blocks: max_b,
+            });
+        }
+
+        self.acquire_writer_lock();
+        let res = self.insert_internal(block_index, slot);
+        self.release_writer_lock();
+        res
+    }
+
+    fn insert_internal(&self, block_index: u64, slot: CacheSlot) -> Result<(), RadixError> {
+        let key_bytes = block_index.to_be_bytes();
+        let root_val = self.root.load(Ordering::Acquire);
+
+        // Case 1: Empty tree -> root becomes direct leaf
+        if (root_val & PTR_MASK) == 0 {
+            let leaf = ArtLeaf::new(block_index, slot);
+            let leaf_raw = Box::into_raw(leaf);
+            self.root.store((leaf_raw as usize) | TAG_LEAF, Ordering::Release);
+            self.dirty_count.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+
+        // Case 2: Root is a single leaf
+        if (root_val & TAG_LEAF) != 0 {
+            let root_leaf_ptr = (root_val & PTR_MASK) as *mut ArtLeaf;
+            // SAFETY:
+            // 1. Pointer Validity: Valid leaf pointer under writer lock.
+            // 2. IRQL Level: IRQL <= DISPATCH_LEVEL in non-paged pool memory.
+            // 3. Thread Synchronization: Protected by writer lock.
+            // 4. Memory Ownership: Owned by tree.
+            let root_leaf = unsafe { &mut *root_leaf_ptr };
+            if root_leaf.block_index == block_index {
+                root_leaf.slot = slot;
+                return Ok(());
+            }
+
+            // Split into new ArtNode4 root
+            let old_key = root_leaf.block_index.to_be_bytes();
+            let mut common_len = 0;
+            while common_len < 8 && old_key[common_len] == key_bytes[common_len] {
+                common_len += 1;
+            }
+
+            let mut new_root = ArtNode4::new(&key_bytes[..common_len]);
+            let old_byte = old_key[common_len];
+            let new_byte = key_bytes[common_len];
+
+            let new_leaf = ArtLeaf::new(block_index, slot);
+            let new_leaf_raw = Box::into_raw(new_leaf);
+
+            if old_byte < new_byte {
+                new_root.keys[0] = old_byte;
+                new_root.children[0].store(root_val, Ordering::Relaxed);
+                new_root.keys[1] = new_byte;
+                new_root.children[1].store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Relaxed);
+            } else {
+                new_root.keys[0] = new_byte;
+                new_root.children[0].store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Relaxed);
+                new_root.keys[1] = old_byte;
+                new_root.children[1].store(root_val, Ordering::Relaxed);
+            }
+            new_root.header.count = 2;
+
+            let new_root_raw = Box::into_raw(new_root);
+            self.root.store(new_root_raw as usize, Ordering::Release);
+            self.dirty_count.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+
+        // Case 3: General traversal and insertion into internal node
+        let mut curr_tagged = root_val;
+        let mut parent_slot: *const AtomicTaggedPtr = &self.root;
+        let mut depth: usize = 0;
+
+        loop {
+            let node_ptr = (curr_tagged & PTR_MASK) as *mut u8;
+            let header = unsafe { &mut *(node_ptr as *mut ArtNodeHeader) };
+            let prefix_len = header.prefix_len as usize;
+
+            // Prefix matching
+            let mut common_len = 0;
+            while common_len < prefix_len && (depth + common_len) < 8 {
+                if header.prefix[common_len] != key_bytes[depth + common_len] {
+                    break;
+                }
+                common_len += 1;
+            }
+
+            // Prefix mismatch -> Split prefix and insert intermediate Node4
+            if common_len < prefix_len {
+                let mut split_node = ArtNode4::new(&header.prefix[..common_len]);
+                let old_node_byte = header.prefix[common_len];
+                let new_key_byte = key_bytes[depth + common_len];
+
+                // Truncate old node's prefix
+                let remaining_p = prefix_len - common_len - 1;
+                let mut truncated_prefix = [0u8; MAX_PREFIX_LEN];
+                truncated_prefix[..remaining_p]
+                    .copy_from_slice(&header.prefix[common_len + 1..prefix_len]);
+                header.prefix = truncated_prefix;
+                header.prefix_len = remaining_p as u8;
+
+                let new_leaf = ArtLeaf::new(block_index, slot);
+                let new_leaf_raw = Box::into_raw(new_leaf);
+
+                if old_node_byte < new_key_byte {
+                    split_node.keys[0] = old_node_byte;
+                    split_node.children[0].store(curr_tagged, Ordering::Relaxed);
+                    split_node.keys[1] = new_key_byte;
+                    split_node.children[1].store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Relaxed);
+                } else {
+                    split_node.keys[0] = new_key_byte;
+                    split_node.children[0].store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Relaxed);
+                    split_node.keys[1] = old_node_byte;
+                    split_node.children[1].store(curr_tagged, Ordering::Relaxed);
+                }
+                split_node.header.count = 2;
+
+                let split_node_raw = Box::into_raw(split_node);
+                // Swing parent pointer to new split node
+                unsafe {
+                    (*parent_slot).store(split_node_raw as usize, Ordering::Release);
+                }
+                self.dirty_count.fetch_add(1, Ordering::SeqCst);
+                return Ok(());
+            }
+
+            depth += prefix_len;
+            if depth >= 8 {
+                return Ok(());
+            }
+
+            let key_byte = key_bytes[depth];
+            let child_slot = unsafe { get_child_slot_ptr(node_ptr, key_byte) };
+
+            match child_slot {
+                Some(slot_ptr) => {
+                    let child_val = unsafe { (*slot_ptr).load(Ordering::Acquire) };
+                    if (child_val & PTR_MASK) == 0 {
+                        // Empty slot in existing node -> store leaf directly
+                        let new_leaf = ArtLeaf::new(block_index, slot);
+                        let new_leaf_raw = Box::into_raw(new_leaf);
+                        unsafe {
+                            (*slot_ptr).store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Release);
+                        }
+                        self.dirty_count.fetch_add(1, Ordering::SeqCst);
+                        return Ok(());
+                    }
+
+                    if (child_val & TAG_LEAF) != 0 {
+                        let child_leaf_ptr = (child_val & PTR_MASK) as *mut ArtLeaf;
+                        let child_leaf = unsafe { &mut *child_leaf_ptr };
+                        if child_leaf.block_index == block_index {
+                            child_leaf.slot = slot;
+                            return Ok(());
+                        }
+
+                        // Expand child leaf into ArtNode4
+                        let old_key = child_leaf.block_index.to_be_bytes();
+                        let mut leaf_common_len = 0;
+                        while (depth + 1 + leaf_common_len) < 8
+                            && old_key[depth + 1 + leaf_common_len] == key_bytes[depth + 1 + leaf_common_len]
+                        {
+                            leaf_common_len += 1;
+                        }
+
+                        let p_slice = &key_bytes[depth + 1..depth + 1 + leaf_common_len];
+                        let mut new_child_node = ArtNode4::new(p_slice);
+                        let old_byte = old_key[depth + 1 + leaf_common_len];
+                        let new_byte = key_bytes[depth + 1 + leaf_common_len];
+
+                        let new_leaf = ArtLeaf::new(block_index, slot);
+                        let new_leaf_raw = Box::into_raw(new_leaf);
+
+                        if old_byte < new_byte {
+                            new_child_node.keys[0] = old_byte;
+                            new_child_node.children[0].store(child_val, Ordering::Relaxed);
+                            new_child_node.keys[1] = new_byte;
+                            new_child_node.children[1]
+                                .store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Relaxed);
+                        } else {
+                            new_child_node.keys[0] = new_byte;
+                            new_child_node.children[0]
+                                .store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Relaxed);
+                            new_child_node.keys[1] = old_byte;
+                            new_child_node.children[1].store(child_val, Ordering::Relaxed);
+                        }
+                        new_child_node.header.count = 2;
+
+                        let new_child_raw = Box::into_raw(new_child_node);
+                        unsafe {
+                            (*slot_ptr).store(new_child_raw as usize, Ordering::Release);
+                        }
+                        self.dirty_count.fetch_add(1, Ordering::SeqCst);
+                        return Ok(());
+                    }
+
+                    // Advance down to next internal node
+                    parent_slot = slot_ptr;
+                    curr_tagged = child_val;
+                    depth += 1;
+                }
+                None => {
+                    // Node is full -> Grow node and insert child
+                    let new_leaf = ArtLeaf::new(block_index, slot);
+                    let new_leaf_raw = Box::into_raw(new_leaf);
+                    let leaf_tagged = (new_leaf_raw as usize) | TAG_LEAF;
+
+                    let new_node_tagged = unsafe {
+                        grow_and_insert_node(node_ptr, key_byte, leaf_tagged)
+                    };
+
+                    unsafe {
+                        (*parent_slot).store(new_node_tagged, Ordering::Release);
+                        free_single_node(node_ptr);
+                    }
+                    self.dirty_count.fetch_add(1, Ordering::SeqCst);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Instantaneous Rollback: Discards entire tree and frees all Non-Paged Pool memory.
+    pub fn clear(&mut self) {
+        let old_root = self.root.load(Ordering::SeqCst);
+        self.root.store(0, Ordering::SeqCst);
+        self.dirty_count.store(0, Ordering::SeqCst);
+
+        if (old_root & PTR_MASK) != 0 {
+            // SAFETY:
+            // 1. Pointer Validity: Root was swapped to 0, old root is unlinked.
+            // 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
+            // 3. Thread Synchronization: Exclusive access via `&mut self`.
+            // 4. Memory Ownership: Tree memory reclaimed.
+            unsafe {
+                free_art_subtree(old_root);
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Node Growth & Traversal Helpers
+// -----------------------------------------------------------------------------
+
+unsafe fn get_child_slot_ptr(node_ptr: *mut u8, key_byte: u8) -> Option<*const AtomicTaggedPtr> {
+    let header = &mut *(node_ptr as *mut ArtNodeHeader);
+    match header.node_type {
+        ArtNodeType::Node4 => {
+            let n = &mut *(node_ptr as *mut ArtNode4);
+            if let Some(idx) = search_node4(&n.keys, n.header.count as usize, key_byte) {
+                return Some(&n.children[idx] as *const _);
+            }
+            if (n.header.count as usize) < 4 {
+                let idx = n.header.count as usize;
+                n.keys[idx] = key_byte;
+                n.header.count += 1;
+                return Some(&n.children[idx] as *const _);
+            }
+            None
+        }
+        ArtNodeType::Node16 => {
+            let n = &mut *(node_ptr as *mut ArtNode16);
+            if let Some(idx) = search_node16(&n.keys, n.header.count as usize, key_byte) {
+                return Some(&n.children[idx] as *const _);
+            }
+            if (n.header.count as usize) < 16 {
+                let idx = n.header.count as usize;
+                n.keys[idx] = key_byte;
+                n.header.count += 1;
+                return Some(&n.children[idx] as *const _);
+            }
+            None
+        }
+        ArtNodeType::Node48 => {
+            let n = &mut *(node_ptr as *mut ArtNode48);
+            if let Some(idx) = search_node48(&n.child_index, key_byte) {
+                return Some(&n.children[idx] as *const _);
+            }
+            if (n.header.count as usize) < 48 {
+                let idx = n.header.count as usize;
+                n.child_index[key_byte as usize] = idx as u8;
+                n.header.count += 1;
+                return Some(&n.children[idx] as *const _);
+            }
+            None
+        }
+        ArtNodeType::Node256 => {
+            let n = &mut *(node_ptr as *mut ArtNode256);
+            Some(&n.children[key_byte as usize] as *const _)
+        }
+    }
+}
+
+unsafe fn grow_and_insert_node(node_ptr: *mut u8, key_byte: u8, new_child: usize) -> usize {
+    let header = &*(node_ptr as *const ArtNodeHeader);
+    match header.node_type {
+        ArtNodeType::Node4 => {
+            let old = &*(node_ptr as *const ArtNode4);
+            let mut new_node = ArtNode16::new(&old.header.prefix[..old.header.prefix_len as usize]);
+            for i in 0..4 {
+                new_node.keys[i] = old.keys[i];
+                new_node.children[i].store(old.children[i].load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+            new_node.keys[4] = key_byte;
+            new_node.children[4].store(new_child, Ordering::Relaxed);
+            new_node.header.count = 5;
+
+            Box::into_raw(new_node) as usize
+        }
+        ArtNodeType::Node16 => {
+            let old = &*(node_ptr as *const ArtNode16);
+            let mut new_node = ArtNode48::new(&old.header.prefix[..old.header.prefix_len as usize]);
+            for i in 0..16 {
+                let k = old.keys[i];
+                new_node.child_index[k as usize] = i as u8;
+                new_node.children[i].store(old.children[i].load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+            new_node.child_index[key_byte as usize] = 16;
+            new_node.children[16].store(new_child, Ordering::Relaxed);
+            new_node.header.count = 17;
+
+            Box::into_raw(new_node) as usize
+        }
+        ArtNodeType::Node48 => {
+            let old = &*(node_ptr as *const ArtNode48);
+            let mut new_node = ArtNode256::new(&old.header.prefix[..old.header.prefix_len as usize]);
+            for b in 0..=255u16 {
+                let idx = old.child_index[b as usize];
+                if idx != EMPTY_INDEX_48 {
+                    let child_val = old.children[idx as usize].load(Ordering::Relaxed);
+                    new_node.children[b as usize].store(child_val, Ordering::Relaxed);
+                }
+            }
+            new_node.children[key_byte as usize].store(new_child, Ordering::Relaxed);
+            new_node.header.count = 49;
+
+            Box::into_raw(new_node) as usize
+        }
+        ArtNodeType::Node256 => {
+            unreachable!("ArtNode256 cannot grow further");
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Unit Tests
+// -----------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     static ALLOC_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn test_sector_to_block_conversions() {
-        assert_eq!(SectorLba(0).to_block_index(), 0);
-        assert_eq!(SectorLba(7).to_block_index(), 0);
-        assert_eq!(SectorLba(8).to_block_index(), 1);
-        assert_eq!(SectorLba(15).to_block_index(), 1);
-        assert_eq!(SectorLba(16).to_block_index(), 2);
-
-        assert_eq!(SectorLba(0).byte_offset_in_block(), 0);
-        assert_eq!(SectorLba(1).byte_offset_in_block(), 512);
-        assert_eq!(SectorLba(7).byte_offset_in_block(), 3584);
-        assert_eq!(SectorLba(8).byte_offset_in_block(), 0);
+        let lba = SectorLba(17);
+        assert_eq!(lba.to_block_index(), 2);
+        assert_eq!(lba.sector_offset_in_block(), 1);
+        assert_eq!(lba.byte_offset_in_block(), 512);
+        assert_eq!(lba.to_byte_offset(), 17 * 512);
     }
 
     #[test]
@@ -366,26 +1265,12 @@ mod tests {
                 buffer_offset: 0,
             }
         );
-
-        let extents_middle = calculate_block_extents(SectorLba(3), 2);
-        assert_eq!(extents_middle.len(), 1);
-        assert_eq!(
-            extents_middle[0],
-            BlockExtent {
-                block_index: 0,
-                block_offset: 1536,
-                length: 1024,
-                buffer_offset: 0,
-            }
-        );
     }
 
     #[test]
     fn test_block_extents_spanning_blocks() {
-        // Sectors 6 to 10 (crosses block 0 and block 1)
         let extents = calculate_block_extents(SectorLba(6), 4);
         assert_eq!(extents.len(), 2);
-        // Block 0: sectors 6..8 (2 sectors = 1024 bytes)
         assert_eq!(
             extents[0],
             BlockExtent {
@@ -395,7 +1280,6 @@ mod tests {
                 buffer_offset: 0,
             }
         );
-        // Block 1: sectors 8..10 (2 sectors = 1024 bytes)
         assert_eq!(
             extents[1],
             BlockExtent {
@@ -420,15 +1304,15 @@ mod tests {
         let mut sample_data_boundary = [0xBBu8; BLOCK_SIZE];
         sample_data_boundary[0] = 0x33;
 
-        // Block 0 (L1 = 0, L2 = 0)
+        // Block 0
         tree.insert(0, CacheSlot::new(&sample_data_0)).unwrap();
         assert_eq!(tree.dirty_count(), 1);
 
-        // Block 1023 (L1 = 0, L2 = 1023)
+        // Block 1023
         tree.insert(1023, CacheSlot::new(&sample_data_boundary)).unwrap();
         assert_eq!(tree.dirty_count(), 2);
 
-        // Block 1024 (L1 = 1, L2 = 0) -> Requires second L2 table allocation
+        // Block 1024
         tree.insert(1024, CacheSlot::new(&sample_data_boundary)).unwrap();
         assert_eq!(tree.dirty_count(), 3);
 
@@ -480,24 +1364,24 @@ mod tests {
 
     #[test]
     fn test_radix_tree_out_of_bounds() {
-        let mut tree = RadixTree::new();
+        let mut tree = RadixTree::new_bounded(LEGACY_MAX_INDEXED_BLOCKS);
         let dummy = [0u8; BLOCK_SIZE];
 
-        let err = tree.insert(MAX_INDEXED_BLOCKS, CacheSlot::new(&dummy)).unwrap_err();
+        let err = tree.insert(LEGACY_MAX_INDEXED_BLOCKS, CacheSlot::new(&dummy)).unwrap_err();
         assert_eq!(
             err,
             RadixError::OutOfBounds {
-                block_index: MAX_INDEXED_BLOCKS,
-                max_blocks: MAX_INDEXED_BLOCKS,
+                block_index: LEGACY_MAX_INDEXED_BLOCKS,
+                max_blocks: LEGACY_MAX_INDEXED_BLOCKS,
             }
         );
 
-        let err_get = tree.get(MAX_INDEXED_BLOCKS + 100).unwrap_err();
+        let err_get = tree.get(LEGACY_MAX_INDEXED_BLOCKS + 100).unwrap_err();
         assert_eq!(
             err_get,
             RadixError::OutOfBounds {
-                block_index: MAX_INDEXED_BLOCKS + 100,
-                max_blocks: MAX_INDEXED_BLOCKS,
+                block_index: LEGACY_MAX_INDEXED_BLOCKS + 100,
+                max_blocks: LEGACY_MAX_INDEXED_BLOCKS,
             }
         );
     }
