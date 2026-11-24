@@ -13,19 +13,19 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
 ## Milestone 1: Workspace Architecture, Protocol & Native Backend (Weeks 1–3)
 
 ### Phase 1.1: Workspace & Shared Protocol
-- [ ] **Task 1.1.1 (Research & Specification):**
+- [x] **Task 1.1.1 (Research & Specification):**
   - Research Win32 IOCTL binary buffering conventions (`METHOD_BUFFERED`).
   - Research `#[no_std]` serialization formats for IPC and IOCTL exchange.
   - Author formal specification: `docs/specs/01-protocol-and-configuration.md`.
-- [ ] **Task 1.1.2 (Test Design):**
+- [x] **Task 1.1.2 (Test Design):**
   - Implement comprehensive contract and serialization tests in `crates/openuwf-protocol/tests/`.
-- [ ] **Task 1.1.3 (Implementation):**
+- [x] **Task 1.1.3 (Implementation):**
   - Initialize Cargo workspace root (`Cargo.toml`).
   - Implement `crates/openuwf-protocol`:
     - IOCTL codes, device types, and buffer structures (`#[repr(C)]`).
     - Typed configuration structures (`ServiceConfig`, `OverlayConfig`, `IpcConfig`).
     - IPC protocol request and response types.
-- [ ] **Task 1.1.4 (Verification & Commit):**
+- [x] **Task 1.1.4 (Verification & Commit):**
   - Execute `cargo test`, `cargo fmt`, `cargo clippy`.
   - Atomic Git commit: `feat(protocol): define shared IOCTL contracts and configuration types`.
 
