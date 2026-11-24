@@ -80,8 +80,8 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
 ---
 
 ## Milestone 4: Decoupled WMI Provider (`root\openuwf`) (Weeks 10)
-- [ ] **Task 4.1:** Author formal specification `docs/specs/08-decoupled-wmi-provider.md`.
-- [ ] **Task 4.2:** Compile MOF schema `mof/openuwf.mof` for `root\openuwf` matching `UWF_Filter`, `UWF_Volume`, `UWF_Overlay`.
+- [x] **Task 4.1:** Author formal specification `docs/specs/08-decoupled-wmi-provider.md`.
+- [x] **Task 4.2:** Compile MOF schema `mof/openuwf.mof` for `root\openuwf` matching `UWF_Filter`, `UWF_Volume`, `UWF_Overlay`.
 - [ ] **Task 4.3:** Implement pure Rust Decoupled WMI Provider in `openuwf-service` via `IWbemDecoupledRegistrar`, `IWbemProviderInit`, and `IWbemServices`.
 - [ ] **Task 4.4:** Verify PowerShell CIM/WMI queries (`Get-CimInstance`, `Invoke-CimMethod`).
 

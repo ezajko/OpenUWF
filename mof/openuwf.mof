@@ -1,0 +1,152 @@
+// ============================================================================
+// OpenUWF Managed Object Format (MOF) Schema Definition
+// Namespace: \\.\root\openuwf
+// Decoupled Provider: OpenUwfWmiProvider (Decoupled:Com)
+// Author: Ernedin Zajko <ezajko@root.ba>
+// ============================================================================
+
+#pragma autorecover
+#pragma namespace("\\\\.\\root")
+
+// ----------------------------------------------------------------------------
+// 1. Root Namespace Declaration
+// ----------------------------------------------------------------------------
+instance of __Namespace
+{
+    Name = "openuwf";
+};
+
+#pragma namespace("\\\\.\\root\\openuwf")
+
+// ----------------------------------------------------------------------------
+// 2. Decoupled Provider Registration
+// ----------------------------------------------------------------------------
+instance of __Win32Provider as $OpenUwfProvider
+{
+    Name = "OpenUwfWmiProvider";
+    Clsid = "{4F555746-574D-4950-524F-564944455231}";
+    HostingModel = "Decoupled:Com";
+};
+
+instance of __InstanceProviderRegistration
+{
+    Provider = $OpenUwfProvider;
+    SupportsGet = TRUE;
+    SupportsEnumeration = TRUE;
+};
+
+instance of __MethodProviderRegistration
+{
+    Provider = $OpenUwfProvider;
+};
+
+// ----------------------------------------------------------------------------
+// 3. UWF_Filter Class Definition
+// ----------------------------------------------------------------------------
+[dynamic, provider("OpenUwfWmiProvider"), Description("Controls OpenUWF protection state and maintenance schedules")]
+class UWF_Filter
+{
+    [key, read, Description("Unique identifier for filter singleton")]
+    string Id;
+
+    [read, Description("Indicates whether write protection is currently active in the running session")]
+    boolean CurrentEnabled;
+
+    [read, Description("Indicates whether write protection will be enabled after the next reboot")]
+    boolean NextEnabled;
+
+    [read, Description("Number of remaining reboots in thawed maintenance mode (0 = Frozen)")]
+    uint32 ThawCountdown;
+
+    [Description("Enables write filtering on the next system restart")]
+    uint32 Enable();
+
+    [Description("Disables write filtering on the next system restart")]
+    uint32 Disable();
+
+    [Description("Thaws the system for N consecutive reboots for maintenance, then automatically re-freezes")]
+    uint32 SetThawReboots([in] uint32 RebootCount);
+
+    [Description("Resets all OpenUWF configuration back to factory defaults")]
+    uint32 ResetSettings();
+
+    [Description("Gracefully restarts the operating system immediately")]
+    uint32 RestartSystem();
+
+    [Description("Gracefully shuts down the operating system immediately")]
+    uint32 ShutdownSystem();
+};
+
+// ----------------------------------------------------------------------------
+// 4. UWF_Volume Class Definition
+// ----------------------------------------------------------------------------
+[dynamic, provider("OpenUwfWmiProvider"), Description("Represents a disk volume protected by OpenUWF")]
+class UWF_Volume
+{
+    [key, read, Description("True if this instance represents the running session volume state")]
+    boolean CurrentSession;
+
+    [key, read, Description("Volume drive letter (e.g., 'C:')")]
+    string DriveLetter;
+
+    [read, Description("Volume GUID / Device path")]
+    string VolumeName;
+
+    [read, write, Description("True if the volume is currently protected by write redirection")]
+    boolean Protected;
+
+    [Description("Enables write protection on this volume")]
+    uint32 Protect();
+
+    [Description("Disables write protection on this volume")]
+    uint32 Unprotect();
+
+    [Description("Commits changes from overlay back to physical disk for the specified file")]
+    uint32 CommitFile([in] string FileFullPath);
+
+    [Description("Commits a pending file deletion to physical storage")]
+    uint32 CommitFileDeletion([in] string FileName);
+
+    [Description("Adds a file or directory path to the write filter exclusion list")]
+    uint32 AddExclusion([in] string FileName);
+
+    [Description("Removes a file or directory path from the exclusion list")]
+    uint32 RemoveExclusion([in] string FileName);
+
+    [Description("Retrieves the full list of excluded file paths")]
+    uint32 GetExclusions([out] string ExcludedFiles[]);
+};
+
+// ----------------------------------------------------------------------------
+// 5. UWF_Overlay Class Definition
+// ----------------------------------------------------------------------------
+[dynamic, provider("OpenUwfWmiProvider"), Description("Telemetry and configuration for the OpenUWF Two-Tier Overlay")]
+class UWF_Overlay
+{
+    [key, read, Description("Unique overlay identifier")]
+    string Id;
+
+    [read, Description("Bytes currently consumed in Tier 1 RAM lookaside cache")]
+    uint64 Tier1RamUsedBytes;
+
+    [read, Description("Maximum allocated capacity for Tier 1 RAM cache")]
+    uint64 Tier1RamMaxBytes;
+
+    [read, Description("Bytes currently consumed in Tier 2 Disk Swap overlay")]
+    uint64 Tier2DiskUsedBytes;
+
+    [read, Description("Maximum capacity of Tier 2 Disk Swap file")]
+    uint64 Tier2DiskMaxBytes;
+
+    [read, Description("Warning threshold percentage (triggers toast / event log)")]
+    uint32 WarningThresholdPercent;
+
+    [read, Description("Critical threshold percentage (schedules emergency reboot)")]
+    uint32 CriticalRebootThresholdPercent;
+
+    [Description("Sets the warning threshold percentage")]
+    uint32 SetWarningThreshold([in] uint32 Percentage);
+
+    [Description("Sets the critical reboot threshold percentage")]
+    uint32 SetCriticalThreshold([in] uint32 Percentage);
+};

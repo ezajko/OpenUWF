@@ -184,5 +184,24 @@
   - [Microsoft FSCTL_GET_RETRIEVAL_POINTERS Documentation](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_get_retrieval_pointers)
   - [Microsoft Storage Volumes Class GUID](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/system-defined-device-setup-classes-available-to-vendors)
 
+---
+
+### ADR-011: Decoupled WMI Provider Architecture (`root\openuwf`) for Enterprise CIM Compatibility
+- **Date:** 2026-11-24
+- **Status:** Accepted
+- **Context:**
+  Enterprise workstation lifecycle management systems (Intune, SCCM, Group Policy, and PowerShell automation) depend on WMI/CIM providers. On Windows Pro and Home editions, Microsoft does not install the native UWF WMI provider (`root\standardcimv2\embedded`). We evaluated registering a standard in-process COM DLL provider under WMI worker host (`Wmiprvse.exe`) versus embedding a **Decoupled WMI Provider** directly within the Session 0 system service (`OpenUWFService.exe`).
+- **Decision:** Implement a **Decoupled WMI Provider** (`HostingModel = "Decoupled:Com"`) registered in namespace **`root\openuwf`** using `IWbemDecoupledRegistrar`:
+  - **Process Lifetime Control:** The provider is instantiated and unregistered dynamically by `OpenUWFService.exe`, eliminating `Wmiprvse.exe` idle termination and startup latency.
+  - **In-Memory Driver Dispatch:** Eliminates cross-process COM hops between worker hosts and services; queries are resolved directly via in-memory backend traits and kernel IOCTLs.
+  - **1:1 Native Class Parity:** Compiles `mof/openuwf.mof` publishing identical class schemas (`UWF_Filter`, `UWF_Volume`, `UWF_Overlay`), allowing existing administrative scripts to transition seamlessly by retargeting `-Namespace root\openuwf`.
+  - **Role-Based Security:** Enforces namespace SDDL (read-only for Authenticated Users, full execution restricted to Administrators and SYSTEM) and performs runtime client token elevation checks in `ExecMethodAsync`.
+- **Citations & References:**
+  - [docs/specs/08-decoupled-wmi-provider.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/08-decoupled-wmi-provider.md)
+  - [Microsoft Learn: IWbemDecoupledRegistrar Interface](https://learn.microsoft.com/en-us/windows/win32/api/wbemprov/nn-wbemprov-iwbemdecoupledregistrar)
+  - [Microsoft Learn: Provider Hosting and Security](https://learn.microsoft.com/en-us/windows/win32/wmisdk/provider-hosting-and-security)
+  - [Microsoft Learn: UWF WMI Provider Reference](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/mt592150(v=win.10))
+
+
 
 
