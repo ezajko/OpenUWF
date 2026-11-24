@@ -34,7 +34,7 @@
   Microsoft native UWF (`uwfflt.sys`) is pre-installed on Windows Enterprise, Education, and IoT LTSC editions, but absent from Pro and Home editions. OpenUWF must seamlessly operate across all editions without penalizing systems that already possess native vendor support.
 - **Decision:** Define a unified abstraction trait `WriteFilterBackend` in `OpenUWFService.exe`, dynamically selecting:
   1. `NativeMsUwfBackend`: Interfacing directly with `root\standardcimv2\embedded` via WMI on supported SKUs.
-  2. `OpenUwfDriverBackend`: Interfacing with `openuwf.sys` (via Win32 IOCTLs) and publishing `root\uwfopen` on Pro/Home SKUs.
+  2. `OpenUwfDriverBackend`: Interfacing with `openuwf.sys` (via Win32 IOCTLs) and publishing `root\openuwf` on Pro/Home SKUs.
 - **Rationale & Analysis:**
   - Provides instant compatibility for existing enterprise deployments and management scripts.
   - Allows progressive rollout: users on Enterprise can use the OpenUWF management suite immediately while the custom kernel driver is being stabilized.

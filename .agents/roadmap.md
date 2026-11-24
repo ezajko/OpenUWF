@@ -79,17 +79,25 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
 
 ---
 
-## Milestone 4: WMI Decoupled Provider & Classroom Lockdown (Weeks 10–11)
-- [ ] **Task 4.1:** Implement pure Rust Decoupled WMI Provider (`root\uwfopen`) via `IWbemDecoupledRegistrar`.
-- [ ] **Task 4.2:** Implement Classroom Exam Mode:
-  - WFP Layer 3/4 network isolation.
-  - PnP device block for USB Mass Storage (`USBSTOR`).
-  - Process creation sentinel.
+## Milestone 4: Decoupled WMI Provider (`root\openuwf`) (Weeks 10)
+- [ ] **Task 4.1:** Author formal specification `docs/specs/08-decoupled-wmi-provider.md`.
+- [ ] **Task 4.2:** Compile MOF schema `mof/openuwf.mof` for `root\openuwf` matching `UWF_Filter`, `UWF_Volume`, `UWF_Overlay`.
+- [ ] **Task 4.3:** Implement pure Rust Decoupled WMI Provider in `openuwf-service` via `IWbemDecoupledRegistrar`, `IWbemProviderInit`, and `IWbemServices`.
+- [ ] **Task 4.4:** Verify PowerShell CIM/WMI queries (`Get-CimInstance`, `Invoke-CimMethod`).
 
 ---
 
-## Milestone 5: Fleet Telemetry, Driver Signing & Packaging (Weeks 12–14)
-- [ ] **Task 5.1:** Implement mTLS 1.3 telemetry & remote execution server (using pure Rust `rustls`) and UDP discovery beacon.
-- [ ] **Task 5.2:** Build GitHub Actions CI pipeline for reproducible compilation.
-- [ ] **Task 5.3:** Configure SignPath Foundation attestation signing for Microsoft Hardware Dev Center.
-- [ ] **Task 5.4:** Create WiX MSI installation package.
+## Milestone 5: Classroom Exam Mode & Workstation Lockdown (Weeks 11)
+- [ ] **Task 5.1:** Author formal specification `docs/specs/09-classroom-exam-lockdown.md`.
+- [ ] **Task 5.2:** Implement WFP Layer 3/4 network isolation engine in `openuwf-service`.
+- [ ] **Task 5.3:** Implement USB Mass Storage (`USBSTOR`) and removable media blocking.
+- [ ] **Task 5.4:** Implement process execution sentinel and anti-tamper monitoring.
+- [ ] **Task 5.5:** Implement exam session state machine and CLI controls (`ouwfctl exam`).
+
+---
+
+## Milestone 6: Fleet Telemetry, Driver Signing & Packaging (Weeks 12–14)
+- [ ] **Task 6.1:** Implement mTLS 1.3 telemetry & remote execution server (using pure Rust `rustls`) and UDP discovery beacon.
+- [ ] **Task 6.2:** Build GitHub Actions CI pipeline for reproducible compilation.
+- [ ] **Task 6.3:** Configure SignPath Foundation attestation signing for Microsoft Hardware Dev Center.
+- [ ] **Task 6.4:** Create WiX MSI installation package.

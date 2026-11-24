@@ -7,13 +7,13 @@ use clap::Parser;
 use openuwf_protocol::{
     FilterStatusDto, IpcRequest, IpcResponse, OuwfError, VolumeStatusDto,
 };
-use ouwfctl::cli::Cli;
-use ouwfctl::executor::{
+use openuwf_ctl::cli::Cli;
+use openuwf_ctl::executor::{
     execute_command, EXIT_AUTH_FAILED, EXIT_INVALID_ARGUMENT, EXIT_IPC_UNAVAILABLE,
     EXIT_SUCCESS,
 };
-use ouwfctl::output::CliOutput;
-use ouwfctl::transport::MockIpcTransport;
+use openuwf_ctl::output::CliOutput;
+use openuwf_ctl::transport::MockIpcTransport;
 
 #[test]
 fn test_status_command_mock_execution() {

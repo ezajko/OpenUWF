@@ -4,9 +4,9 @@
 
 use clap::Parser;
 
-use ouwfctl::cli::Cli;
-use ouwfctl::executor::execute_command;
-use ouwfctl::transport::NamedPipeTransport;
+use openuwf_ctl::cli::Cli;
+use openuwf_ctl::executor::execute_command;
+use openuwf_ctl::transport::NamedPipeTransport;
 
 fn main() {
     let cli = Cli::parse();

@@ -4,7 +4,7 @@
 
 use clap::Parser;
 
-use ouwfctl::cli::{Cli, Commands, ExamAction, ExcludeAction, MaintenanceAction, VolumeAction};
+use openuwf_ctl::cli::{Cli, Commands, ExamAction, ExcludeAction, MaintenanceAction, VolumeAction};
 
 #[test]
 fn test_cli_parse_status() {

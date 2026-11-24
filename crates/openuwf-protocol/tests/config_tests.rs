@@ -10,6 +10,7 @@ fn test_default_config_validity() {
     assert!(config.validate().is_ok());
 
     assert_eq!(config.service.pipe_name, r"\\.\pipe\OpenUWF_IPC");
+    assert_eq!(config.service.wmi_namespace, r"root\openuwf");
     assert_eq!(config.overlay.warning_threshold_percent, 80);
     assert_eq!(config.overlay.critical_reboot_threshold_percent, 92);
     assert_eq!(config.watchdog.poll_interval_ms, 2000);
@@ -130,6 +131,17 @@ fn test_service_config_pipe_validation() {
             "pipe_name must start with \\\\.\\pipe\\"
         ))
     );
+
+    // Invalid WMI namespace prefix
+    config.pipe_name = String::from(r"\\.\pipe\OpenUWF_IPC");
+    config.wmi_namespace = String::from("invalid_wmi_namespace");
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "wmi_namespace must start with root\\"
+        ))
+    );
+    config.wmi_namespace = String::from(r"root\openuwf");
 
     // Invalid client count (0)
     config.pipe_name = String::from(r"\\.\pipe\TestPipe");

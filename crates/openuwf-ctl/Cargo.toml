@@ -1,11 +1,15 @@
 [package]
-name = "ouwfctl"
+name = "openuwf-ctl"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Administrative Command-Line Interface for OpenUWF"
+description = "Administrative Command-Line Interface for OpenUWF (ouwfctl)"
+
+[[bin]]
+name = "ouwfctl"
+path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }

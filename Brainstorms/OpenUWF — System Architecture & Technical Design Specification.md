@@ -28,7 +28,7 @@ Furthermore, native Microsoft UWF lacks critical operational lifecycle features:
 OpenUWF addresses these gaps by adhering to five strict architectural principles:
 
 1. **100% Pure Rust Architecture:** The entire technology stack—spanning the Kernel-Mode filter driver (`.sys`), System Service (`SYSTEM` / Session 0), User-Mode GUI (`egui`), and CLI management engine (`ouwfctl`)—is engineered in Rust. This guarantees memory safety, eliminates broad classes of C/C++ driver vulnerabilities (e.g., buffer overflows, use-after-free, double-free), and eliminates runtime dependencies.  
-2. **Dual-Backend Abstraction:** OpenUWF transparently detects its environment. On Windows Enterprise, Education, or IoT LTSC SKUs, it can bind to the native Microsoft UWF WMI namespace (`root\standardcimv2\embedded`). On Windows Pro or Home SKUs, it smoothly activates the high-performance OpenUWF Kernel Filter (`openuwf.sys`) and custom WMI Provider (`root\uwfopen`).  
+2. **Dual-Backend Abstraction:** OpenUWF transparently detects its environment. On Windows Enterprise, Education, or IoT LTSC SKUs, it can bind to the native Microsoft UWF WMI namespace (`root\standardcimv2\embedded`). On Windows Pro or Home SKUs, it smoothly activates the high-performance OpenUWF Kernel Filter (`openuwf.sys`) and custom WMI Provider (`root\openuwf`).  
 3. **Zero External Runtime Dependencies:** Distributed as static, zero-dependency native binaries (`.exe` and `.sys`). No requirement for Microsoft .NET Desktop Runtimes, WebView2, Python, or Visual C++ Redistributables.  
 4. **Integrated Package Lifecycle Orchestration:** Native automation engine integrating Chocolatey meta-packages (`lab-base`, `lab-base-dev`, `lab-base-office`, `lab-base-media`) backed by a local read-through BaGet cache mirror (`Mirror__Enabled="true"`). This decouples package management from public rate limits and ensures reliable maintenance windows.  
 5. **Fail-Safe Kernel Stability:** Built-in multi-tier overlay management, non-paged pool memory guards, and automated crash suppression prevent system instability under high write-volume scenarios.
@@ -59,7 +59,7 @@ The system spans four strict privilege and operational layers within the Windows
 |                                                                                                   |
 |  +---------------------------------------------------------------------------------------------+  |
 |  |                            WMI Namespace Subsystem & Provider Router                        |  |
-|  |  * root\uwfopen (OpenUWF Custom Namespace via IWbemDecoupledRegistrar)                     |  |
+|  |  * root\openuwf (OpenUWF Custom Namespace via IWbemDecoupledRegistrar)                     |  |
 |  |  * root\standardcimv2\embedded (Native MS UWF Passthrough Engine)                            |  |
 |  +----------------------------------------------+----------------------------------------------+  |
 +-------------------------------------------------|-------------------------------------------------+
@@ -265,13 +265,13 @@ pub const IOCTL_OUWF_SET_ANTITAMPER: u32 =
 
 ---
 
-## **4\. WMI Namespace & Decoupled Provider (`root\uwfopen`)**
+## **4\. WMI Namespace & Decoupled Provider (`root\openuwf`)**
 
 ### **4.1 Namespace Isolation Strategy**
 
 To maintain absolute stability and ensure zero interference from Windows Update, OpenUWF does not overwrite or tamper with the standard `root\standardcimv2\embedded` namespace on non-Enterprise systems. Modifying system MOF files in `standardcimv2` triggers Component-Based Servicing (CBS) repair routines, which revert changes during monthly updates.
 
-OpenUWF compiles a dedicated custom namespace (`root\uwfopen`). This schema replicates the exact class definitions, method names, and property structures specified in the [Microsoft UWF WMI Provider Reference](https://learn.microsoft.com/en-us/windows/configuration/unified-write-filter/uwf-wmi-provider-reference). Enterprise deployment scripts written for standard Microsoft UWF can target OpenUWF with zero code modification by altering the namespace string.
+OpenUWF compiles a dedicated custom namespace (`root\openuwf`). This schema replicates the exact class definitions, method names, and property structures specified in the [Microsoft UWF WMI Provider Reference](https://learn.microsoft.com/en-us/windows/configuration/unified-write-filter/uwf-wmi-provider-reference). Enterprise deployment scripts written for standard Microsoft UWF can target OpenUWF with zero code modification by altering the namespace string.
 
 ### **4.2 Complete MOF Schema Compilation File (`openuwf.mof`)**
 
@@ -281,10 +281,10 @@ OpenUWF compiles a dedicated custom namespace (`root\uwfopen`). This schema repl
 
 instance of __Namespace
 {
-    Name = "uwfopen";
+    Name = "openuwf";
 };
 
-#pragma namespace("\\\\.\\root\\uwfopen")
+#pragma namespace("\\\\.\\root\\openuwf")
 
 // Base Filter Management Class
 [Provider("OpenUWFProvider"), Dynamic]
@@ -371,7 +371,7 @@ class OpenUWF_ExamMode
 
 Rather than compiling a C++ DLL COM server requiring complex `regsvr32` registration, `OpenUWFService.exe` implements a Decoupled WMI Provider directly in Rust.
 
-Using the COM interfaces detailed in the [Rust windows crate WMI Documentation](https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/System/Wmi/struct.IWbemLocator.html) and [Microsoft COM API for WMI](https://learn.microsoft.com/en-us/windows/win32/wmisdk/incorporating-a-provider-in-an-application), `OpenUWFService.exe` instantiates `CLSID_WbemDecoupledRegistrar`. It registers as the provider for `root\uwfopen` at service start. Incoming WMI queries (`ExecQuery`, `GetObjectAsync`) and method executions (`ExecMethodAsync`) trigger immediate callbacks into pure Rust handling functions.
+Using the COM interfaces detailed in the [Rust windows crate WMI Documentation](https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/System/Wmi/struct.IWbemLocator.html) and [Microsoft COM API for WMI](https://learn.microsoft.com/en-us/windows/win32/wmisdk/incorporating-a-provider-in-an-application), `OpenUWFService.exe` instantiates `CLSID_WbemDecoupledRegistrar`. It registers as the provider for `root\openuwf` at service start. Incoming WMI queries (`ExecQuery`, `GetObjectAsync`) and method executions (`ExecMethodAsync`) trigger immediate callbacks into pure Rust handling functions.
 
 ### **4.4 Unified `WriteFilterBackend` Trait Architecture**
 
@@ -640,7 +640,7 @@ ouwfctl [GLOBAL FLAGS] <COMMAND> [SUBCOMMAND] [OPTIONS]
   OpenUWF Management CLI v1.0.0 (x86_64-pc-windows-msvc)
 ================================================================================
   Active Backend  : OpenUWF Custom Kernel Driver (openuwf.sys v1.0)
-  WMI Namespace   : root\uwfopen
+  WMI Namespace   : root\openuwf
   System State    : FROZEN (Protection Active)
   Next Boot State : FROZEN
   Thaw Counter    : 0 reboots remaining
@@ -730,7 +730,7 @@ C:\> ouwfctl status --json
 {
   "version": "1.0.0",
   "backend": "OpenUwfDriver",
-  "wmi_namespace": "root\\uwfopen",
+  "wmi_namespace": "root\\openuwf",
   "system_state": "FROZEN",
   "next_boot_state": "FROZEN",
   "thaw_reboots_remaining": 0,
@@ -772,7 +772,7 @@ C:\> ouwfctl status --json
 |   +-----------------------------------------------------------------+   |
 |   |                       AUTHENTICATION REQUIRED                   |   |
 |   |                                                                 |   |
-|   |   System Backend: OpenUWF Kernel Driver v1.0 (root\uwfopen)      |   |
+|   |   System Backend: OpenUWF Kernel Driver v1.0 (root\openuwf)      |   |
 |   |                                                                 |   |
 |   |   Enter Administrator Passphrase:                               |   |
 |   |   [ ************************************ ]                      |   |
@@ -1004,7 +1004,7 @@ Kernel-mode drivers on 64-bit Windows 10/11 demand strict code signing signature
                                          ▼
 +-----------------------------------------------------------------------------------+
 |  M4: WMI Provider, Anti-Tamper & Exam Mode (Weeks 10-11)                          |
-|  * Register IWbemDecoupledRegistrar WMI Provider for root\uwfopen namespace       |
+|  * Register IWbemDecoupledRegistrar WMI Provider for root\openuwf namespace       |
 |  * Driver self-defense against service termination and file deletion              |
 |  * Implement Classroom Exam Mode (WFP layer 3/4 filtering & USBSTOR block)        |
 +-----------------------------------------------------------------------------------+

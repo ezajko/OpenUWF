@@ -96,7 +96,7 @@ OpenUWF/
 │   ├── openuwf-driver/              # Ring 0 WDM/KMDF Volume Upper Filter Driver (#[no_std])
 │   ├── openuwf-service/             # Session 0 SYSTEM Service, IPC server, WMI provider
 │   ├── openuwf-ui/                  # Native Win32 GUI console (winsafe)
-│   └── ouwfctl/                     # Administrative CLI utility (clap)
+│   └── openuwf-ctl/                 # Administrative CLI utility (ouwfctl)
 └── mof/
     └── openuwf.mof                  # WMI schema definitions
 ```
@@ -109,7 +109,7 @@ OpenUWF/
   - Toolchain: `nightly-x86_64-pc-windows-msvc`
   - Libraries: `cargo-wdk`, `windows-drivers-rs`, core `#[no_std]`
   - Allocator: Kernel non-paged pool (`ExAllocatePool2` with `POOL_FLAG_NON_PAGED`)
-- **User-Mode Subsystems (`protocol`, `service`, `ui`, `ouwfctl`):**
+- **User-Mode Subsystems (`protocol`, `service`, `ui`, `openuwf-ctl`):**
   - Toolchain: `stable-x86_64-pc-windows-msvc` (or `x86_64-unknown-linux-gnu` for cross-platform protocol tests)
   - Windows API bindings: `windows` crate, `winsafe` (Win32 GUI)
   - Serialization: Typed configuration (serde, toml, postcard/bincode for IPC)

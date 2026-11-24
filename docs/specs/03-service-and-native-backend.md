@@ -15,7 +15,7 @@
 1. **Zero Hardcoding & Dynamic Expansion:** All service operational parameters (pipe names, poll intervals, overlay thresholds, timeouts, and script runner paths) are populated via typed `OpenUwfConfig` structures. File paths with system placeholders (`%SystemDrive%`, `%ProgramData%`, `%SystemRoot%`) are expanded at runtime.
 2. **Dual-Backend Abstraction (`WriteFilterBackend`):** Decouples the service engine from concrete driver implementations:
    - **`NativeMsUwfBackend`:** Interacts with native Microsoft UWF on Windows Enterprise, Education, and IoT LTSC via WMI (`root\standardcimv2\embedded`).
-   - **`OpenUwfDriverBackend`:** Interacts with the custom Ring 0 `openuwf.sys` driver via IOCTLs and publishes the decoupled WMI namespace (`root\uwfopen`) on Windows Pro and Home.
+   - **`OpenUwfDriverBackend`:** Interacts with the custom Ring 0 `openuwf.sys` driver via IOCTLs and publishes the decoupled WMI namespace (`root\openuwf`) on Windows Pro and Home.
    - **`MockWriteFilterBackend`:** In-memory simulated backend for 100% test coverage and cross-platform verification without kernel drivers.
 3. **Restricted Named Pipe IPC Server:** Serves administrative requests from `ouwfctl.exe` and `OpenUWF-UI.exe`. Security is strictly enforced using Win32 Discretionary Access Control Lists (DACLs) limiting access to `SYSTEM` and `BUILTIN\Administrators`.
 4. **Abstracted Maintenance Runner:** Decoupled from any specific package manager (per ADR-004). Executes configured script tasks (PowerShell, Winget, Chocolatey, etc.) during thawed windows with timeout and jitter controls.

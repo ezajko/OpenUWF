@@ -52,6 +52,7 @@ impl OpenUwfConfig {
 pub struct ServiceConfig {
     pub pipe_name: String,
     pub driver_device_name: String,
+    pub wmi_namespace: String,
     pub log_level: String,
     pub max_concurrent_ipc_clients: u32,
 }
@@ -61,6 +62,7 @@ impl Default for ServiceConfig {
         Self {
             pipe_name: String::from(r"\\.\pipe\OpenUWF_IPC"),
             driver_device_name: String::from(r"\\.\OpenUWFControl"),
+            wmi_namespace: String::from(r"root\openuwf"),
             log_level: String::from("info"),
             max_concurrent_ipc_clients: 16,
         }
@@ -77,6 +79,11 @@ impl ServiceConfig {
         if self.driver_device_name.is_empty() || !self.driver_device_name.starts_with(r"\\.\") {
             return Err(ConfigError::InvalidValue(
                 "driver_device_name must start with \\\\.\\",
+            ));
+        }
+        if self.wmi_namespace.is_empty() || !self.wmi_namespace.starts_with(r"root\") {
+            return Err(ConfigError::InvalidValue(
+                "wmi_namespace must start with root\\",
             ));
         }
         if self.max_concurrent_ipc_clients == 0 || self.max_concurrent_ipc_clients > 128 {
