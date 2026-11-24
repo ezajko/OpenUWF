@@ -1,4 +1,4 @@
-# OpenUWF — Agentic Guidance & Developer Context
+# OpenUWF — Agentic Operating Guidelines & Developer Context
 
 **Project:** OpenUWF (Open-Source Unified Write Filter & Workstation Lifecycle Suite)  
 **Author:** Ernedin Zajko <ezajko@root.ba>  
@@ -6,57 +6,91 @@
 
 ---
 
-## 1. Project Overview & Mission
+## 1. Project Mission & Scope
 
-OpenUWF provides a high-performance, resilient, and 100% pure Rust workstation state immutability framework for Windows 10 and 11. It eliminates Microsoft's artificial OS edition gates (which restrict native `uwfflt.sys` to Enterprise, Education, and IoT LTSC), enabling reboot-to-restore protection on **Windows Pro and Home** editions.
+OpenUWF provides a high-performance, resilient, and 100% pure Rust workstation state immutability framework for Windows 10 and 11. It completely eliminates Microsoft's artificial OS edition gates (which restrict native `uwfflt.sys` to Enterprise, Education, and IoT LTSC), enabling reboot-to-restore protection on **Windows Pro and Home** editions while maintaining native WMI compatibility.
 
 ---
 
-## 2. Core Operating Principles & Rules of Engagement
+## 2. Immutable Operational Invariants
 
-All agents and contributors must strictly adhere to these fundamental principles:
+Every agent, contributor, and automated subsystem interacting with this repository MUST strictly abide by these nine non-negotiable engineering principles:
 
 1. **Language Protocol:**
    - The user communicates in Bosnian.
-   - The assistant / agent **must always communicate strictly in technical, precise, and exhaustive English**.
+   - The assistant/agent **must communicate exclusively in technical, precise, and exhaustive English**.
 2. **Zero Hardcoding & Configuration-First Mandate:**
-   - **Never hardcode** paths, limits, thresholds, buffer sizes, timeouts, or magic numbers.
-   - All parameters must be exposed through typed, documented configuration files, environment variables, or CLI options with sensible defaults.
+   - **Never hardcode** any timeouts, paths, buffer sizes, retry counts, overlay limits, pipe names, thresholds, or magic numbers.
+   - Every single operational parameter must be declared within typed, documented configuration structures (deserializable from TOML/JSON, CLI flags, or registry) providing explicit, validated defaults via the `Default` trait.
 3. **Specification-First Development:**
-   - Every crate, interface, IOCTL packet, IPC protocol, and trait must have a formal, written specification before any implementation code is written.
-   - **Specification Invariant:** If an implementation issue or ambiguity arises, it is treated as a **bug in the specification**. The specification must be updated and approved first.
-4. **Research-Driven Engineering:**
-   - Perform thorough online searches and documentation reviews (MSDN, Rust docs, RFCs, kernel driver guidelines) before designing or implementing any subsystem.
-5. **Test-Driven Development (TDD) & Exhaustive Testing:**
-   - Write comprehensive unit and integration tests prior to or in tandem with implementations.
-   - Target maximum test coverage and edge-case handling.
-6. **Granular Task Decomposition & Atomic Git Commits:**
+   - No production code may be written until a formal technical specification document is authored, peer-reviewed, and stored under `docs/specs/`.
+   - Every interface, trait, IOCTL code, binary packet layout (`#[repr(C)]`), IPC message, and state machine transition must be exhaustively specified first.
+4. **Specification Invariant (The Ground Truth Principle):**
+   - **If an implementation issue, edge case, or ambiguity arises during coding, it is classified as a bug in the specification.**
+   - The implementation must NOT guess or introduce un-specified workarounds. The specification must be amended, documented, and approved first.
+5. **Research-Driven Engineering:**
+   - Prior to designing or implementing any subsystem, perform comprehensive online research across official Microsoft Win32/WDK documentation, Windows Driver Framework (WDF) guides, Rust RFCs, and crate ecosystems.
+   - Every design decision must cite authoritative sources (MSDN, RFCs, crate documentation).
+6. **Test-Driven Development (TDD) & Exhaustive Verification:**
+   - Unit tests and contract tests must be implemented prior to or alongside production code.
+   - Test suites must validate:
+     - The nominal (happy) path.
+     - Boundary conditions and resource exhaustion.
+     - Malformed, corrupt, or hostile input (fuzzing/negative testing).
+7. **Granular Task Decomposition & Atomic Git Commits:**
    - Break every objective into small, discrete, verifiable micro-tasks.
-   - Execute a meaningful, structured Git commit after the completion and verification of each task.
-7. **Document Decisions with Citations:**
-   - Every architectural choice and design trade-off must be documented in `.agents/overview.md` (or dedicated ADRs) complete with full URL citations, API references, and reasoning.
-8. **Idiomatic & Safe Rust:**
-   - Write idiomatic, expressive, and type-driven Rust.
-   - Maximize `#![forbid(unsafe_code)]` wherever possible in user-mode crates.
-   - In kernel mode (`openuwf-driver`), isolate `unsafe` strictly to FFI and driver hardware boundaries, with explicit `// SAFETY:` invariants and justifications.
-   - Code must pass `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` with zero warnings.
-9. **Author Metadata Requirement:**
-   - Every file header, crate manifest (`Cargo.toml`), and documentation author field must specify:
-     `Ernedin Zajko <ezajko@root.ba>`
+   - Execute a structured Git commit immediately upon the successful verification of each micro-task.
+   - Commit messages must follow Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`).
+8. **Documented Decisions & Citations:**
+   - Every architectural choice, trade-off, and discarded alternative must be logged in `.agents/overview.md` (or dedicated ADRs) complete with full URL citations, API references, and rationale.
+9. **Idiomatic & Safe Rust:**
+   - Enforce idiomatic, type-driven Rust (newtypes, RAII, ownership semantics, zero-cost abstractions).
+   - Enforce `#![forbid(unsafe_code)]` across all user-mode crates.
+   - In kernel mode (`openuwf-driver`), isolate `unsafe` strictly to FFI and driver hardware boundaries. Every single `unsafe` block must be accompanied by an explicit `// SAFETY:` justification detailing invariants, pointer validity, alignment, and IRQL level.
+   - All code must pass `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` with zero warnings.
 
 ---
 
-## 3. Workspace Layout
+## 3. Standard Micro-Task Execution Protocol
+
+For any task assigned to an agent, execute the following strict 6-stage lifecycle:
+
+```
+┌─────────────────┐     ┌──────────────────────┐     ┌────────────────────────┐
+│ 1. RESEARCH     │────►│ 2. SPECIFICATION     │────►│ 3. TEST DESIGN (TDD)   │
+│ Online search & │     │ Formal RFC / spec in │     │ Unit & negative tests  │
+│ MSDN references │     │ docs/specs/*.md      │     │ written against spec   │
+└─────────────────┘     └──────────────────────┘     └───────────┬────────────┘
+                                                                 │
+┌─────────────────┐     ┌──────────────────────┐                 │
+│ 6. ATOMIC COMMIT│◄────│ 5. VERIFICATION      │◄────────────────┘
+│ Conventional    │     │ fmt, clippy, tests   │     4. IMPLEMENTATION
+│ Git commit      │     │ all passing clean    │     Idiomatic & Safe Rust
+└─────────────────┘     └──────────────────────┘
+```
+
+1. **Stage 1: Research:** Query official documentation, Win32/WDK APIs, and Rust crate docs. Gather authoritative URL citations.
+2. **Stage 2: Specification:** Author or update the formal specification in `docs/specs/<spec_name>.md`.
+3. **Stage 3: Test Design (TDD):** Write unit tests capturing expected behaviors and boundary failure modes.
+4. **Stage 4: Implementation:** Implement the code strictly according to the approved specification.
+5. **Stage 5: Verification:** Run formatting, lints, and test suites. Validate zero warnings.
+6. **Stage 6: Atomic Commit & ADR:** Commit the verified code with a structured commit message and update `.agents/overview.md`.
+
+---
+
+## 4. Workspace Architecture
 
 ```
 OpenUWF/
 ├── AGENTS.md                        # Master AI agent instructions & workspace context
 ├── .agents/                         # Deep-dive architectural specs and agent guidelines
-│   ├── overview.md                  # Detailed architectural decisions & component map
-│   ├── coding_standards.md          # Rust kernel & user-mode safety standards
-│   └── roadmap.md                   # Phased implementation plan & progress tracking
-├── Brainstorms/                     # Design documents & technical specifications
+│   ├── overview.md                  # Architectural Decision Records (ADR) & Citations
+│   ├── coding_standards.md          # Rust safety standards, memory models & invariants
+│   └── roadmap.md                   # Phased implementation plan & granular task checklist
+├── Brainstorms/                     # Initial conceptual brainstorms & design notes
 │   └── OpenUWF — System Architecture & Technical Design Specification.md
+├── docs/                            # Formal technical specifications & documentation
+│   └── specs/                       # Numbered, approved subsystem specifications
 ├── crates/                          # Rust workspace crates
 │   ├── openuwf-protocol/            # #[no_std] IOCTL codes, shared structs, IPC contracts
 │   ├── openuwf-driver/              # Ring 0 WDM/KMDF Volume Upper Filter Driver (#[no_std])
@@ -69,26 +103,29 @@ OpenUWF/
 
 ---
 
-## 4. Toolchain Requirements
+## 5. Toolchain Specifications
 
-- **Rust Toolchain:**
-  - Driver crate (`openuwf-driver`): `nightly-x86_64-pc-windows-msvc` (targets kernel `#[no_std]` with `cargo-wdk` / `windows-drivers-rs`).
-  - User-mode crates (`service`, `protocol`, `ui`, `ouwfctl`): `stable-x86_64-pc-windows-msvc`.
-- **Target OS:** Windows 10 / Windows 11 (x64).
-- **Kernel Debugging:** Hyper-V / QEMU test harness with `KDNET` network debugging and `bcdedit /set testsigning on`.
+- **Kernel Driver (`openuwf-driver`):**
+  - Toolchain: `nightly-x86_64-pc-windows-msvc`
+  - Libraries: `cargo-wdk`, `windows-drivers-rs`, core `#[no_std]`
+  - Allocator: Kernel non-paged pool (`ExAllocatePool2` with `POOL_FLAG_NON_PAGED`)
+- **User-Mode Subsystems (`protocol`, `service`, `ui`, `ouwfctl`):**
+  - Toolchain: `stable-x86_64-pc-windows-msvc` (or `x86_64-unknown-linux-gnu` for cross-platform protocol tests)
+  - Windows API bindings: `windows` crate, `winsafe` (Win32 GUI)
+  - Serialization: Typed configuration (serde, toml, postcard/bincode for IPC)
 
 ---
 
-## 5. Verification Commands
+## 6. Verification Commands
 
 ```bash
-# Build all user-mode crates
+# Build all user-mode workspace crates
 cargo build --workspace --exclude openuwf-driver
 
-# Run user-mode unit and integration tests
+# Execute comprehensive unit & contract tests
 cargo test --workspace --exclude openuwf-driver
 
-# Format and lints check
+# Enforce strict zero-warning formatting and linting
 cargo fmt --check
 cargo clippy --workspace --exclude openuwf-driver --all-targets -- -D warnings
 ```
