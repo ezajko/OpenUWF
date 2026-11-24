@@ -1,0 +1,18 @@
+[package]
+name = "openuwf-driver"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["std"]
+std = ["openuwf-protocol/std"]
+kernel = []
+
+[dependencies]
+openuwf-protocol = { path = "../openuwf-protocol", default-features = false }

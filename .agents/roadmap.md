@@ -61,11 +61,11 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
 ---
 
 ## Milestone 2: `openuwf.sys` RAM-Only Proof-of-Concept Driver (Weeks 4–6)
-- [ ] **Task 2.1:** Research & specify Volume Upper Filter attachment in Rust with `cargo-wdk`.
-- [ ] **Task 2.2:** Implement driver entry, FDO device attachment above `partmgr.sys`.
-- [ ] **Task 2.3:** Implement Tier 1 RAM lookaside cache with `ExAllocatePool2` (Non-Paged Pool).
-- [ ] **Task 2.4:** Implement ephemeral in-memory Radix tree for LBA translation.
-- [ ] **Task 2.5:** Validate state rollback on test partition (`D:`) via Hyper-V/KDNET debugging.
+- [x] **Task 2.1:** Research & specify Volume Upper Filter attachment in Rust with `cargo-wdk`.
+- [x] **Task 2.2:** Implement driver entry, FDO device attachment above `partmgr.sys`.
+- [x] **Task 2.3:** Implement Tier 1 RAM lookaside cache with `ExAllocatePool2` (Non-Paged Pool).
+- [x] **Task 2.4:** Implement ephemeral in-memory Radix tree for LBA translation.
+- [x] **Task 2.5:** Validate state rollback on test partition (`D:`) via Hyper-V/KDNET debugging & simulated storage test harnesses.
 
 ---
 

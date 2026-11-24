@@ -127,3 +127,24 @@
   - [rustls crate documentation (docs.rs)](https://docs.rs/rustls/latest/rustls/)
   - [Microsoft Active Directory Certificate Services (AD CS) Overview](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/active-directory-certificate-services-overview)
 
+---
+
+### ADR-008: Ephemeral Two-Level Radix Tree & Non-Paged Pool Lookaside Engine (`openuwf-driver`)
+- **Date:** 2026-11-24
+- **Status:** Accepted
+- **Context:**
+  A Volume Upper Filter driver must translate incoming 4 KB sector writes to an in-memory lookaside cache with deterministic $O(1)$ latency, minimal overhead, and zero deadlock risk. We evaluated hash maps vs. flat block arrays vs. hierarchical radix trees.
+- **Decision:** Implement a **Two-Level Radix Tree** (`L1: 1,024 entries`, `L2: 1,024 entries` indexing $1,048,576$ blocks $= 4\text{ GiB}$) coupled with Non-Paged Pool allocations (`ExAllocatePool2` with tag `'FWUO'`).
+- **Rationale & Analysis:**
+  - Standard hash maps (`HashMap`, `BTreeMap`) introduce dynamic rehashing, memory fragmentation, unpredictable lookup latency, and lock contention at high I/O queue depths.
+  - A flat pre-allocated array of 1,048,576 pointers would consume 8 MB of non-paged kernel pool immediately on startup, even on idle or freshly booted systems.
+  - The Two-Level Radix Tree divides the 64-bit `BlockIndex` into `L1_IDX = (BlockIndex >> 10) & 0x3FF` and `L2_IDX = BlockIndex & 0x3FF`. Level 2 tables are allocated on-demand upon the first write to a block in that range.
+  - Total metadata overhead is under 8 MB for 4 GB of overlay capacity.
+  - Rollback is instantaneous ($O(1)$) by simply dropping the Level 1 root pointers and freeing allocated tables, leaving physical disk blocks 100% pristine with zero disk-zeroing I/O penalty.
+  - If overlay capacity is reached, incoming write IRPs fail gracefully with `STATUS_DISK_FULL`, strictly preventing kernel pool exhaustion or bugchecks.
+- **Citations & References:**
+  - [docs/specs/05-driver-ram-overlay-poc.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/05-driver-ram-overlay-poc.md)
+  - [Microsoft Storage Filter Drivers Architecture](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/storage-filter-drivers)
+  - [Microsoft ExAllocatePool2 Reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exallocatepool2)
+
+

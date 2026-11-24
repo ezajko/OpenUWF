@@ -1,0 +1,261 @@
+//! Volume Filter and Control Device Object state management
+//!
+//! Author: Ernedin Zajko <ezajko@root.ba>
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+use crate::cache::OverlayCache;
+use openuwf_protocol::ioctl::{
+    OuwfAntiTamperReq, OuwfBasicReply, OuwfOverlayConfigReq, OuwfOverlayStatsReply,
+    OuwfSetStateReq, OuwfStatusReply, OUWF_PROTOCOL_MAGIC, OUWF_PROTOCOL_VERSION,
+};
+
+/// Protection state of a filtered volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtectionState {
+    Thawed,
+    Frozen,
+}
+
+/// Filter Device Object (FiDO) Device Extension context.
+pub struct VolumeFilterExtension {
+    pub volume_index: u32,
+    pub state: ProtectionState,
+    pub next_boot_protected: bool,
+    pub thaw_reboots_remaining: u32,
+    pub overlay_cache: OverlayCache,
+    pub total_read_ops: u64,
+    pub total_write_ops: u64,
+    pub redirected_write_ops: u64,
+    pub lower_device_object: *mut core::ffi::c_void,
+}
+
+// VolumeFilterExtension is guarded by driver spinlocks/mutexes in kernel mode.
+unsafe impl Send for VolumeFilterExtension {}
+unsafe impl Sync for VolumeFilterExtension {}
+
+impl VolumeFilterExtension {
+    pub fn new(volume_index: u32, lower_device_object: *mut core::ffi::c_void) -> Self {
+        Self {
+            volume_index,
+            state: ProtectionState::Frozen,
+            next_boot_protected: true,
+            thaw_reboots_remaining: 0,
+            overlay_cache: OverlayCache::default(),
+            total_read_ops: 0,
+            total_write_ops: 0,
+            redirected_write_ops: 0,
+            lower_device_object,
+        }
+    }
+
+    pub fn freeze(&mut self) {
+        self.state = ProtectionState::Frozen;
+    }
+
+    pub fn thaw(&mut self, reboots: u32) {
+        self.state = ProtectionState::Thawed;
+        self.thaw_reboots_remaining = reboots;
+        self.overlay_cache.rollback();
+    }
+
+    pub fn configure_overlay(&mut self, config: &OuwfOverlayConfigReq) {
+        self.overlay_cache.configure(config);
+    }
+
+    pub fn rollback(&mut self) {
+        self.overlay_cache.rollback();
+    }
+}
+
+/// Control Device Object (CDO) Device Extension context.
+pub struct ControlDeviceExtension {
+    pub is_active: bool,
+    pub next_boot_active: bool,
+    pub thaw_reboots_remaining: u32,
+    pub anti_tamper_enabled: bool,
+    pub protected_service_pid: u32,
+    pub uptime_seconds: u64,
+    pub volumes: Vec<VolumeFilterExtension>,
+}
+
+impl Default for ControlDeviceExtension {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ControlDeviceExtension {
+    pub fn new() -> Self {
+        Self {
+            is_active: true,
+            next_boot_active: true,
+            thaw_reboots_remaining: 0,
+            anti_tamper_enabled: false,
+            protected_service_pid: 0,
+            uptime_seconds: 0,
+            volumes: Vec::new(),
+        }
+    }
+
+    pub fn register_volume(&mut self, volume: VolumeFilterExtension) {
+        self.volumes.push(volume);
+    }
+
+    pub fn get_status(&self) -> OuwfStatusReply {
+        let mut total_reads = 0;
+        let mut total_writes = 0;
+        let mut redirected_writes = 0;
+        let mut volume_mask = 0u32;
+
+        for vol in &self.volumes {
+            total_reads += vol.total_read_ops;
+            total_writes += vol.total_write_ops;
+            redirected_writes += vol.redirected_write_ops;
+            if vol.state == ProtectionState::Frozen {
+                volume_mask |= 1 << vol.volume_index;
+            }
+        }
+
+        OuwfStatusReply {
+            magic: OUWF_PROTOCOL_MAGIC,
+            protocol_version: OUWF_PROTOCOL_VERSION,
+            is_active: if self.is_active { 1 } else { 0 },
+            next_boot_active: if self.next_boot_active { 1 } else { 0 },
+            thaw_reboots_remaining: self.thaw_reboots_remaining,
+            protected_volume_mask: volume_mask,
+            uptime_seconds: self.uptime_seconds,
+            total_read_ops: total_reads,
+            total_write_ops: total_writes,
+            redirected_write_ops: redirected_writes,
+            _reserved: 0,
+        }
+    }
+
+    pub fn get_overlay_stats(&self) -> OuwfOverlayStatsReply {
+        if let Some(first_vol) = self.volumes.first() {
+            first_vol.overlay_cache.stats(1)
+        } else {
+            OuwfOverlayStatsReply::default()
+        }
+    }
+
+    pub fn handle_set_state(&mut self, req: &OuwfSetStateReq) -> OuwfBasicReply {
+        if req.magic != OUWF_PROTOCOL_MAGIC {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D, // STATUS_INVALID_PARAMETER
+                message_id: 1,
+                _padding: 0,
+            };
+        }
+
+        self.next_boot_active = req.enable_protection != 0;
+        self.thaw_reboots_remaining = req.thaw_reboots_count;
+
+        if req.immediate != 0 {
+            self.is_active = self.next_boot_active;
+            for vol in &mut self.volumes {
+                if self.is_active {
+                    vol.freeze();
+                } else {
+                    vol.thaw(req.thaw_reboots_count);
+                }
+            }
+        }
+
+        OuwfBasicReply {
+            magic: OUWF_PROTOCOL_MAGIC,
+            status_code: 0, // STATUS_SUCCESS
+            message_id: 0,
+            _padding: 0,
+        }
+    }
+
+    pub fn handle_overlay_config(&mut self, req: &OuwfOverlayConfigReq) -> OuwfBasicReply {
+        if req.magic != OUWF_PROTOCOL_MAGIC {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D, // STATUS_INVALID_PARAMETER
+                message_id: 1,
+                _padding: 0,
+            };
+        }
+
+        for vol in &mut self.volumes {
+            vol.configure_overlay(req);
+        }
+
+        OuwfBasicReply {
+            magic: OUWF_PROTOCOL_MAGIC,
+            status_code: 0,
+            message_id: 0,
+            _padding: 0,
+        }
+    }
+
+    pub fn handle_anti_tamper(&mut self, req: &OuwfAntiTamperReq) -> OuwfBasicReply {
+        if req.magic != OUWF_PROTOCOL_MAGIC {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D,
+                message_id: 1,
+                _padding: 0,
+            };
+        }
+
+        self.anti_tamper_enabled = req.enable_anti_tamper != 0;
+        self.protected_service_pid = req.protect_service_pid;
+
+        OuwfBasicReply {
+            magic: OUWF_PROTOCOL_MAGIC,
+            status_code: 0,
+            message_id: 0,
+            _padding: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_control_device_lifecycle_and_ioctl_dispatch() {
+        let mut cdo = ControlDeviceExtension::new();
+        let vol = VolumeFilterExtension::new(2, core::ptr::null_mut()); // Partition C: = 2
+        cdo.register_volume(vol);
+
+        let initial_status = cdo.get_status();
+        assert_eq!(initial_status.is_active, 1);
+        assert_eq!(initial_status.protected_volume_mask, 1 << 2);
+
+        // Immediate thaw
+        let thaw_req = OuwfSetStateReq {
+            magic: OUWF_PROTOCOL_MAGIC,
+            enable_protection: 0,
+            thaw_reboots_count: 2,
+            immediate: 1,
+        };
+        let reply = cdo.handle_set_state(&thaw_req);
+        assert_eq!(reply.status_code, 0);
+
+        let thawed_status = cdo.get_status();
+        assert_eq!(thawed_status.is_active, 0);
+        assert_eq!(thawed_status.protected_volume_mask, 0);
+        assert_eq!(thawed_status.thaw_reboots_remaining, 2);
+
+        // Anti-tamper enable
+        let anti_tamper_req = OuwfAntiTamperReq {
+            magic: OUWF_PROTOCOL_MAGIC,
+            enable_anti_tamper: 1,
+            protect_service_pid: 1234,
+            _padding: 0,
+        };
+        let at_reply = cdo.handle_anti_tamper(&anti_tamper_req);
+        assert_eq!(at_reply.status_code, 0);
+        assert!(cdo.anti_tamper_enabled);
+        assert_eq!(cdo.protected_service_pid, 1234);
+    }
+}

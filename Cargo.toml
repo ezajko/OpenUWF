@@ -5,6 +5,7 @@ members = [
     "crates/ouwfctl",
     "crates/openuwf-service",
     "crates/openuwf-ui",
+    "crates/openuwf-driver",
 ]
 
 [workspace.package]
