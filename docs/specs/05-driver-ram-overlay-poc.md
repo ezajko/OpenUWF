@@ -1,0 +1,163 @@
+# OpenUWF Technical Specification: 05 — `openuwf.sys` RAM-Only Proof-of-Concept Driver
+
+**Author:** Ernedin Zajko <ezajko@root.ba>  
+**Status:** Approved Formal Specification  
+**Subsystem:** `crates/openuwf-driver`  
+**Target:** Ring 0 Kernel Volume Upper Filter Driver for Windows 10/11 (x64)  
+
+---
+
+## 1. Overview & Objectives
+
+This specification defines the architecture, device stack placement, memory layout, I/O dispatching, and safety invariants for **`openuwf.sys`**, the pure Rust Ring 0 kernel driver for OpenUWF.
+
+### Milestone 2 Scope
+Milestone 2 delivers a **RAM-Only Proof-of-Concept (PoC)** driver targeting non-system test volumes (e.g. partition `D:`).
+- Intercepts raw 4 KB LBA sector write requests (`IRP_MJ_WRITE`).
+- Redirects modified data into an ephemeral lookaside cache in kernel Non-Paged Pool memory (`ExAllocatePool2` with `POOL_FLAG_NON_PAGED`).
+- Maintains an in-memory two-level Radix translation table mapping `PhysicalLBA -> RAM CacheSlot`.
+- Reverts volume state instantaneously upon reboot or filter disarm simply by discarding the in-memory Radix tree (zero disk-zeroing overhead).
+- Enforces the **Zero Hardcoding Mandate**: Cache ceilings, warning thresholds, and volume selections are transmitted dynamically from user space via control IOCTLs.
+
+---
+
+## 2. Storage Stack Placement & Device Architecture
+
+```
+                    Filesystem Layer (ntfs.sys / ReFS)
+                                  │
+                                  ▼
+             ┌──────────────────────────────────────────┐
+             │ openuwf.sys (Volume Upper Filter FiDO)   │
+             │ * Attached via IoAttachDeviceToDeviceStack│
+             └────────────────────┬─────────────────────┘
+                                  │ IRP Forwarding (LowerDeviceObject)
+                                  ▼
+                    Volume Manager (volmgr.sys / partmgr.sys)
+                                  │
+                                  ▼
+                    Disk Class Driver (disk.sys)
+                                  │
+                                  ▼
+                    Host Controller / NVMe / AHCI Driver
+```
+
+### 2.1 Dual Device Object Architecture
+The driver manages two distinct categories of device objects:
+1. **Control Device Object (CDO):**
+   - Created during `DriverEntry` at `\Device\OpenUWFControl`.
+   - Symlinked to `\DosDevices\OpenUWFControl` (accessible from user mode as `\\.\OpenUWFControl`).
+   - Guarded with an administrative Security Descriptor: `D:(A;;GA;;;SY)(A;;GA;;;BA)`.
+   - Handles administrative control IOCTLs defined in `openuwf-protocol` (`IOCTL_OUWF_*`).
+2. **Filter Device Object (FiDO):**
+   - Created per volume in the PnP `AddDevice` routine or target attachment sequence.
+   - Unnamed device object of type `FILE_DEVICE_DISK_FILE_SYSTEM` with `DO_DIRECT_IO`.
+   - Attached to the volume stack above `partmgr.sys` via `IoAttachDeviceToDeviceStack`.
+   - Stores the returned `LowerDeviceObject` in its `DeviceExtension` for IRP forwarding.
+   - Clears `DO_DEVICE_INITIALIZING` before returning `STATUS_SUCCESS`.
+
+---
+
+## 3. Ephemeral In-Memory Radix Translation Engine
+
+### 3.1 4 KB Block Granularity
+The driver operates strictly on 4,096-byte (4 KB) blocks, corresponding to 8 physical 512-byte sectors:
+
+$$\text{BlockIndex} = \frac{\text{SectorLBA}}{8}$$
+
+### 3.2 Two-Level Radix Tree Layout
+To achieve deterministic $O(1)$ lookup time with minimal memory overhead, mappings from `BlockIndex` to `CacheSlot` are stored in a two-level radix tree:
+
+```
+ BlockIndex (64-bit)
+ ┌─────────────────────┬───────────────────┬──────────────────┐
+ │ Top Bits (Unused)   │ Level 1 Index (L1)│Level 2 Index (L2)│
+ └─────────────────────┴───────┬───────────┴────────┬─────────┘
+                               │ (10 bits)          │ (10 bits)
+                               ▼                    ▼
+                        ┌──────────────┐     ┌──────────────┐
+                        │ Level 1 Table│────►│ Level 2 Table│────► CacheSlot
+                        │ (1,024 ptrs) │     │ (1,024 slots)│      (4 KB RAM Buffer)
+                        └──────────────┘     └──────────────┘
+```
+
+- **Lookup Complexity:** Deterministic single-cycle lookup ($O(1)$). Exactly two array index operations.
+- **Memory Overhead:** A 1,024-entry Level 1 table points to dynamically allocated Level 2 tables (1,024 slots each), indexing up to $1,048,576$ blocks ($4\text{ GB}$ of RAM overlay) with less than $8\text{ MB}$ of tree metadata.
+- **Instant Rollback:** Dropping the Level 1 root pointer and freeing allocated tables immediately discards all modifications, restoring the pristine disk state.
+
+---
+
+## 4. IRP Dispatch & Flow Control Logic
+
+### 4.1 `IRP_MJ_WRITE` (Redirection & CoW)
+1. Determine if the target volume is protected (`FROZEN`).
+2. If **unprotected / thawed**:
+   - Call `IoSkipCurrentIrpStackLocation(Irp)` and forward directly to `LowerDeviceObject` via `IoCallDriver`.
+3. If **protected / frozen**:
+   - Extract `StartingOffset` and `Length` from `IO_STACK_LOCATION`.
+   - Calculate target 4 KB `BlockIndex` range.
+   - Check overlay capacity limit (`tier1_max_bytes`).
+   - If capacity is exhausted:
+     - **Fail-Safe Guard:** Fail IRP immediately with `STATUS_DISK_FULL`. Under no circumstance corrupt kernel memory or trigger bugchecks.
+   - Allocate RAM cache slot from Non-Paged Pool (`ExAllocatePool2` with `POOL_FLAG_NON_PAGED`).
+   - Map buffer via `MmGetSystemAddressForMdlSafe(Irp->MdlAddress, HighPagePriority)`.
+   - Copy 4 KB block data into the allocated cache slot.
+   - Insert `BlockIndex -> CacheSlot` into the Radix tree under spinlock protection.
+   - Complete IRP:
+     ```rust
+     Irp->IoStatus.Status = STATUS_SUCCESS;
+     Irp->IoStatus.Information = bytes_transferred;
+     IoCompleteRequest(Irp, IO_NO_INCREMENT);
+     ```
+
+### 4.2 `IRP_MJ_READ` (Lookup & Merge)
+1. If target volume is unprotected: forward down the device stack.
+2. If protected:
+   - Calculate target `BlockIndex` range.
+   - Perform Radix lookup for each block:
+     - **If block is present in Radix tree (dirty):**
+       - Copy data directly from RAM lookaside cache slot into `Irp->MdlAddress` buffer.
+     - **If block is not present (clean):**
+       - Forward read IRP down to `LowerDeviceObject` to fetch unmodified data from physical disk.
+3. If a read request spans both clean and dirty blocks, execute sub-read forwarding and splice dirty RAM blocks into the completion buffer.
+
+### 4.3 Passthrough IRPs
+The following major functions are passed through without modification using `IoSkipCurrentIrpStackLocation` and `IoCallDriver`:
+- `IRP_MJ_CREATE` / `IRP_MJ_CLOSE` / `IRP_MJ_CLEANUP`
+- `IRP_MJ_FLUSH_BUFFERS`
+- `IRP_MJ_PNP`
+- `IRP_MJ_POWER`
+
+---
+
+## 5. Kernel Memory Allocation & Tagging Standards
+
+1. **Allocator:** `ExAllocatePool2` with `POOL_FLAG_NON_PAGED` (NX Non-Paged Pool).
+2. **Pool Tag:** `'FWUO'` (`0x4657554F` in little-endian = ASCII "OUWF").
+3. **Tracking & Leak Detection:** The driver maintains an atomic allocation counter (`g_AllocatedNonPagedBytes`) incremented on allocation and decremented on deallocation. Unload validation asserts zero leaked bytes.
+
+---
+
+## 6. Safety Architecture & `// SAFETY:` Invariant Template
+
+Every `unsafe` block in `crates/openuwf-driver` must follow this mandatory invariant documentation structure:
+
+```rust
+// SAFETY:
+// 1. Pointer Validity: `device_object` is non-null and valid for the duration of DriverEntry.
+// 2. IRQL Level: Executing at PASSIVE_LEVEL as required by IoCreateDevice.
+// 3. Thread Synchronization: Guarded by g_DeviceSpinLock prior to state mutation.
+// 4. Memory Ownership: Allocation is tracked and released upon driver unload via ExFreePoolWithTag.
+```
+
+---
+
+## 7. Verification & Test Plan
+
+1. **Host-Side Logic & Algorithm Tests (Cross-Platform):**
+   - Radix tree unit tests: insertions, lookups, multi-block ranges, replacement of dirty blocks, collision avoidance.
+   - Sector-to-Block math unit tests: alignment handling, partial block calculations.
+2. **Virtual Machine Kernel Verification (Hyper-V / QEMU with KDNET):**
+   - Attach filter driver to non-system partition `D:`.
+   - Write test files, verify presence in user space.
+   - Disarm filter or reboot machine without commit: verify files vanish and partition returns to byte-identical initial state.
