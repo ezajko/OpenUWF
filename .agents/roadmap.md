@@ -88,7 +88,7 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
 ---
 
 ## Milestone 5: Fleet Telemetry, Driver Signing & Packaging (Weeks 12–14)
-- [ ] **Task 5.1:** Implement UDP telemetry heartbeat and Ed25519-signed remote execution client.
+- [ ] **Task 5.1:** Implement mTLS 1.3 telemetry & remote execution server (using pure Rust `rustls`) and UDP discovery beacon.
 - [ ] **Task 5.2:** Build GitHub Actions CI pipeline for reproducible compilation.
 - [ ] **Task 5.3:** Configure SignPath Foundation attestation signing for Microsoft Hardware Dev Center.
 - [ ] **Task 5.4:** Create WiX MSI installation package.

@@ -108,3 +108,22 @@
   6. *Atomic Git Commit & ADR logging*.
   - **Zero hardcoding:** Every operational parameter must be configurable.
   - **Specification Invariant:** Implementation issues are classified as defects in the specification and must be resolved at the specification layer first.
+
+---
+
+### ADR-007: Mutual TLS (mTLS 1.3) for Fleet Management & Remote Administration
+- **Date:** 2026-11-24
+- **Status:** Accepted
+- **Context:**
+  Earlier brainstorm sketches envisioned remote fleet commands delivered via signed UDP packets (Ed25519) and plain UDP multicast heartbeats. While signature verification validates authenticity, it fails to provide confidentiality (telemetry is broadcast in cleartext), lacks integrated session freshness and anti-replay guarantees, and struggles across routed VLAN boundaries in campus networks.
+- **Decision:** Adopt **mTLS (Mutual TLS 1.3)** as the mandatory secure transport for all network fleet management and remote administrative control:
+  - **Mutual Authentication:** The central fleet management console and workstation `OpenUWFService` instances authenticate mutually via X.509 certificates.
+  - **Zero Trust & Confidentiality:** All telemetry, exam status, and remote control commands (thaw, freeze, commit, exam lockdown) are encrypted via AES-256-GCM or ChaCha20-Poly1305.
+  - **Enterprise PKI Compatibility:** Integrates with Active Directory Certificate Services (AD CS) machine certificate auto-enrollment, with a fallback to standalone local Root CAs.
+  - **Pure Rust Stack:** Built using `rustls` to preserve OpenUWF's zero-external-C-dependency mandate with `#![forbid(unsafe_code)]`.
+  - **Local IPC Boundary:** Local Session 1 to Session 0 IPC remains strictly on Win32 Named Pipes with kernel-enforced DACLs (`SYSTEM` + `Administrators`) to prevent local socket exposure and bootstrap deadlocks.
+- **Citations & References:**
+  - [RFC 8446: The Transport Layer Security (TLS) Protocol Version 1.3](https://datatracker.ietf.org/doc/html/rfc8446)
+  - [rustls crate documentation (docs.rs)](https://docs.rs/rustls/latest/rustls/)
+  - [Microsoft Active Directory Certificate Services (AD CS) Overview](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/active-directory-certificate-services-overview)
+
