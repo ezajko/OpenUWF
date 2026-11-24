@@ -98,24 +98,44 @@ pub fn calculate_block_extents(starting_lba: SectorLba, sector_count: u64) -> al
     extents
 }
 
-/// 4 KB RAM Lookaside Cache Slot.
+/// Storage location of a cached block: Tier 1 RAM vs. Tier 2 Physical Disk Swap.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SlotLocation {
+    Tier1Ram(Box<[u8; BLOCK_SIZE]>),
+    Tier2Disk { physical_lba: u64 },
+}
+
+/// 4 KB RAM Lookaside / Tier 2 Disk Swap Cache Slot.
 pub struct CacheSlot {
-    pub data: Box<[u8; BLOCK_SIZE]>,
+    pub location: SlotLocation,
     pub is_dirty: bool,
 }
 
 impl core::fmt::Debug for CacheSlot {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("CacheSlot")
-            .field("is_dirty", &self.is_dirty)
-            .field("data_len", &self.data.len())
-            .finish()
+        match &self.location {
+            SlotLocation::Tier1Ram(_) => f
+                .debug_struct("CacheSlot")
+                .field("location", &"Tier1Ram")
+                .field("is_dirty", &self.is_dirty)
+                .field("size", &BLOCK_SIZE)
+                .finish(),
+            SlotLocation::Tier2Disk { physical_lba } => f
+                .debug_struct("CacheSlot")
+                .field("location", &"Tier2Disk")
+                .field("physical_lba", physical_lba)
+                .field("is_dirty", &self.is_dirty)
+                .finish(),
+        }
     }
 }
 
 impl CacheSlot {
     pub fn new(initial_data: &[u8; BLOCK_SIZE]) -> Self {
-        // Allocate heap buffer directly without large stack usage
+        Self::new_ram(initial_data)
+    }
+
+    pub fn new_ram(initial_data: &[u8; BLOCK_SIZE]) -> Self {
         let boxed_slice = vec![0u8; BLOCK_SIZE].into_boxed_slice();
         let mut data: Box<[u8; BLOCK_SIZE]> = match boxed_slice.try_into() {
             Ok(d) => d,
@@ -126,15 +146,54 @@ impl CacheSlot {
         ALLOCATED_NONPAGED_BYTES.fetch_add(BLOCK_SIZE, Ordering::SeqCst);
 
         Self {
-            data,
+            location: SlotLocation::Tier1Ram(data),
             is_dirty: true,
         }
+    }
+
+    pub fn new_disk(physical_lba: u64) -> Self {
+        Self {
+            location: SlotLocation::Tier2Disk { physical_lba },
+            is_dirty: true,
+        }
+    }
+
+    pub fn is_ram(&self) -> bool {
+        matches!(self.location, SlotLocation::Tier1Ram(_))
+    }
+
+    pub fn is_disk(&self) -> bool {
+        matches!(self.location, SlotLocation::Tier2Disk { .. })
+    }
+
+    pub fn ram_data(&self) -> Option<&[u8; BLOCK_SIZE]> {
+        match &self.location {
+            SlotLocation::Tier1Ram(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn ram_data_mut(&mut self) -> Option<&mut [u8; BLOCK_SIZE]> {
+        match &mut self.location {
+            SlotLocation::Tier1Ram(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// Spills this slot from Tier 1 RAM to Tier 2 Disk, freeing the Non-Paged Pool buffer.
+    pub fn spill_to_disk(&mut self, physical_lba: u64) {
+        if let SlotLocation::Tier1Ram(_) = self.location {
+            ALLOCATED_NONPAGED_BYTES.fetch_sub(BLOCK_SIZE, Ordering::SeqCst);
+        }
+        self.location = SlotLocation::Tier2Disk { physical_lba };
     }
 }
 
 impl Drop for CacheSlot {
     fn drop(&mut self) {
-        ALLOCATED_NONPAGED_BYTES.fetch_sub(BLOCK_SIZE, Ordering::SeqCst);
+        if let SlotLocation::Tier1Ram(_) = self.location {
+            ALLOCATED_NONPAGED_BYTES.fetch_sub(BLOCK_SIZE, Ordering::SeqCst);
+        }
     }
 }
 
@@ -278,6 +337,7 @@ impl RadixTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    static ALLOC_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn test_sector_to_block_conversions() {
@@ -349,6 +409,7 @@ mod tests {
 
     #[test]
     fn test_radix_tree_roundtrip_and_boundary_crossings() {
+        let _lock = ALLOC_TEST_MUTEX.lock().unwrap();
         let initial_alloc = ALLOCATED_NONPAGED_BYTES.load(Ordering::SeqCst);
         let mut tree = RadixTree::new();
 
@@ -373,11 +434,13 @@ mod tests {
 
         // Retrieve and verify data
         let slot_0 = tree.get(0).unwrap().expect("slot 0 must exist");
-        assert_eq!(slot_0.data[0], 0x11);
-        assert_eq!(slot_0.data[4095], 0x22);
+        let data_0 = slot_0.ram_data().expect("must be RAM");
+        assert_eq!(data_0[0], 0x11);
+        assert_eq!(data_0[4095], 0x22);
 
         let slot_1024 = tree.get(1024).unwrap().expect("slot 1024 must exist");
-        assert_eq!(slot_1024.data[0], 0x33);
+        let data_1024 = slot_1024.ram_data().expect("must be RAM");
+        assert_eq!(data_1024[0], 0x33);
 
         // Verify non-existent slot
         assert!(tree.get(500).unwrap().is_none());
@@ -392,6 +455,27 @@ mod tests {
         drop(tree);
         let final_alloc = ALLOCATED_NONPAGED_BYTES.load(Ordering::SeqCst);
         assert_eq!(initial_alloc, final_alloc, "All non-paged allocations must be freed");
+    }
+
+    #[test]
+    fn test_radix_tree_slot_spill_to_disk() {
+        let _lock = ALLOC_TEST_MUTEX.lock().unwrap();
+        let mut tree = RadixTree::new();
+        let dummy = [0x77u8; BLOCK_SIZE];
+
+        tree.insert(5, CacheSlot::new_ram(&dummy)).unwrap();
+        assert!(tree.get(5).unwrap().unwrap().is_ram());
+
+        // Spill slot 5 to physical LBA 20480
+        let slot_mut = tree.get_mut(5).unwrap().unwrap();
+        slot_mut.spill_to_disk(20480);
+        assert!(slot_mut.is_disk());
+        assert_eq!(
+            slot_mut.location,
+            SlotLocation::Tier2Disk { physical_lba: 20480 }
+        );
+
+        drop(tree);
     }
 
     #[test]

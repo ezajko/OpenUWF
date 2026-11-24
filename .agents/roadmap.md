@@ -70,11 +70,11 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
 ---
 
 ## Milestone 3: Hybrid Overlay & Boot Immuntability (Weeks 7–9)
-- [ ] **Task 3.1:** Implement Tier 2 swap file creation and cluster querying via `FSCTL_GET_RETRIEVAL_POINTERS`.
-- [ ] **Task 3.2:** Implement driver spillover logic bypassing NTFS via `SL_OVERRIDE_VERIFY_VOLUME`.
-- [ ] **Task 3.3:** Configure `SERVICE_BOOT_START` attachment for system partition (`C:`).
-- [ ] **Task 3.4:** Suppress Fast Startup (`HiberbootEnabled = 0`) and intercept power hibernation IRPs.
-- [ ] **Task 3.5:** Implement Thaw-for-N-Reboots counter persistence.
+- [x] **Task 3.1:** Implement Tier 2 swap file creation and cluster querying via `FSCTL_GET_RETRIEVAL_POINTERS`.
+- [x] **Task 3.2:** Implement driver spillover logic bypassing NTFS via `SL_OVERRIDE_VERIFY_VOLUME`.
+- [x] **Task 3.3:** Configure `SERVICE_BOOT_START` attachment for system partition (`C:`).
+- [x] **Task 3.4:** Suppress Fast Startup (`HiberbootEnabled = 0`) and intercept power hibernation IRPs.
+- [x] **Task 3.5:** Implement Thaw-for-N-Reboots counter persistence.
 - [ ] **Task 3.6:** Upgrade in-memory translation engine to Lock-Free Adaptive Radix Tree (Arctic architecture, Spec 07) for high-IOPS NVMe scaling and sparse 64-bit LBA indexing.
 
 ---

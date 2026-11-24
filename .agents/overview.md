@@ -163,6 +163,25 @@
 - **Citations & References:**
   - [docs/specs/07-lockfree-adaptive-radix-overlay.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/07-lockfree-adaptive-radix-overlay.md)
   - [Newton Ni et al., "Arctic: A Practical Lock-Free Adaptive Radix Tree", USENIX OSDI '26](https://www.usenix.org/system/files/osdi26-ni.pdf)
+
+---
+
+### ADR-010: Hybrid Storage Overlay, Direct-to-Disk Spillover & Boot Superblock Persistence
+- **Date:** 2026-11-24
+- **Status:** Accepted
+- **Context:**
+  Restricting write filter overlays purely to RAM limits protection duration and causes out-of-memory panics on write-heavy workloads. Furthermore, supporting multi-reboot maintenance windows (*Thaw-for-N-Reboots*) requires persistent state that survives system restarts even while the filesystem is frozen.
+- **Decision:** Implement a **Two-Tier Hybrid Storage Overlay** coupled with a **Persistent Boot Superblock** in Sector 0 of the Tier 2 swap file:
+  - **Tier 1 (RAM Lookaside):** Ephemeral 4 KB block cache in Non-Paged Pool memory.
+  - **Tier 2 (Disk Swap Extents):** Contiguous physical sector extents allocated via `FSCTL_GET_RETRIEVAL_POINTERS` ($0\text{x00090073}$) from `%SystemDrive%\openuwf_swap.bin`.
+  - **Filesystem Bypass via `SL_OVERRIDE_VERIFY_VOLUME`:** Spilled dirty blocks are written directly to underlying physical storage sectors below `ntfs.sys`, eliminating recursion and filesystem deadlocks.
+  - **Persistent Boot Superblock:** 512-byte header at physical Sector 0 of the swap file storing `magic` (`0x4F555746_53544154`), generation counter, active state, thaw countdown, and CRC32 checksum.
+  - **Fast Startup & Hibernation Suppression:** Windows Fast Startup (`HiberbootEnabled = 0`) is suppressed and `IRP_MJ_POWER` hibernation requests are failed with `STATUS_NOT_SUPPORTED` ($0\text{xC00000BB}$) on frozen systems to ensure true clean-slate reboots.
+- **Citations & References:**
+  - [docs/specs/06-hybrid-overlay-and-boot-immutability.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/06-hybrid-overlay-and-boot-immutability.md)
+  - [Microsoft FSCTL_GET_RETRIEVAL_POINTERS Documentation](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_get_retrieval_pointers)
+  - [Microsoft Storage Volumes Class GUID](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/system-defined-device-setup-classes-available-to-vendors)
+
   - [Arctic Open-Source Reference Implementation (Rust)](https://github.com/nwtnni/arctic)
   - [Viktor Leis et al., "The Adaptive Radix Tree: ARTful Indexing for Main-Memory Databases", IEEE ICDE 2013](https://ieeexplore.ieee.org/document/6544830)
 

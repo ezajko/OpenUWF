@@ -1,14 +1,19 @@
-//! Tier 1 RAM Lookaside Cache Engine for OpenUWF
+//! Tier 1 RAM Lookaside and Tier 2 Disk Swap Hybrid Overlay Engine
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
-//! Handles 4 KB block buffering, capacity enforcement, and rollback.
+//! Handles 4 KB block buffering, direct-to-disk spillover, capacity enforcement, and rollback.
 
 extern crate alloc;
 
+use alloc::vec::Vec;
 use crate::radix::{
-    calculate_block_extents, CacheSlot, RadixError, RadixTree, SectorLba, BLOCK_SIZE,
+    calculate_block_extents, CacheSlot, RadixError, RadixTree, SectorLba, SlotLocation,
+    BLOCK_SIZE, SECTORS_PER_BLOCK,
 };
-use openuwf_protocol::ioctl::{OuwfOverlayConfigReq, OuwfOverlayStatsReply, OUWF_PROTOCOL_MAGIC};
+use openuwf_protocol::ioctl::{
+    OuwfOverlayConfigReq, OuwfOverlayStatsReply, OuwfSwapConfigReq, OuwfSwapExtentDescriptor,
+    OUWF_PROTOCOL_MAGIC,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheError {
@@ -20,6 +25,9 @@ pub enum CacheError {
     Radix(RadixError),
     InvalidExtent,
     BaseFetchFailed,
+    DiskIoFailed,
+    Tier2NotConfigured,
+    Tier2Exhausted,
 }
 
 impl From<RadixError> for CacheError {
@@ -28,11 +36,79 @@ impl From<RadixError> for CacheError {
     }
 }
 
-/// Tier 1 RAM Lookaside Cache Controller.
+/// Lookup result for a block read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheLookup {
+    HitRam,
+    HitDisk { physical_lba: u64 },
+    Miss,
+}
+
+/// Table of contiguous physical sector extents allocated to the Tier 2 swap file.
+#[derive(Debug, Clone, Default)]
+pub struct SwapExtentTable {
+    pub extents: Vec<OuwfSwapExtentDescriptor>,
+    pub total_swap_bytes: u64,
+    pub next_free_virtual_block: u64,
+}
+
+impl SwapExtentTable {
+    pub fn new() -> Self {
+        Self {
+            extents: Vec::new(),
+            total_swap_bytes: 0,
+            next_free_virtual_block: 1, // Block 0 is reserved for Boot Superblock
+        }
+    }
+
+    pub fn configure(&mut self, descriptors: &[OuwfSwapExtentDescriptor], total_bytes: u64) {
+        self.extents.clear();
+        self.extents.extend_from_slice(descriptors);
+        self.total_swap_bytes = total_bytes;
+        self.next_free_virtual_block = 1;
+    }
+
+    pub fn superblock_physical_lba(&self) -> Option<u64> {
+        self.extents.first().map(|e| e.physical_lba)
+    }
+
+    pub fn allocate_block(&mut self) -> Result<u64, CacheError> {
+        let needed_bytes = (self.next_free_virtual_block + 1) * (BLOCK_SIZE as u64);
+        if self.extents.is_empty() {
+            return Err(CacheError::Tier2NotConfigured);
+        }
+        if needed_bytes > self.total_swap_bytes {
+            return Err(CacheError::Tier2Exhausted);
+        }
+
+        let target_vblock = self.next_free_virtual_block;
+
+        for ext in &self.extents {
+            let ext_end = ext.virtual_block_start + ext.block_count;
+            if target_vblock >= ext.virtual_block_start && target_vblock < ext_end {
+                let offset_blocks = target_vblock - ext.virtual_block_start;
+                let physical_lba = ext.physical_lba + (offset_blocks * SECTORS_PER_BLOCK);
+                self.next_free_virtual_block += 1;
+                return Ok(physical_lba);
+            }
+        }
+
+        Err(CacheError::Tier2Exhausted)
+    }
+
+    pub fn reset(&mut self) {
+        self.next_free_virtual_block = 1;
+    }
+}
+
+/// Hybrid Tier 1 (RAM) + Tier 2 (Disk Swap) Overlay Controller.
 pub struct OverlayCache {
     radix: RadixTree,
+    swap_extents: SwapExtentTable,
     tier1_max_bytes: u64,
     tier1_used_bytes: u64,
+    tier2_max_bytes: u64,
+    tier2_used_bytes: u64,
     warning_threshold_pct: u32,
     critical_reboot_pct: u32,
     overflow_drop_count: u64,
@@ -47,6 +123,7 @@ impl Default for OverlayCache {
         let default_config = OuwfOverlayConfigReq::default();
         Self::new(
             default_config.tier1_max_bytes,
+            default_config.tier2_max_bytes,
             default_config.warning_threshold_pct,
             default_config.critical_reboot_pct,
         )
@@ -54,11 +131,19 @@ impl Default for OverlayCache {
 }
 
 impl OverlayCache {
-    pub fn new(tier1_max_bytes: u64, warning_threshold_pct: u32, critical_reboot_pct: u32) -> Self {
+    pub fn new(
+        tier1_max_bytes: u64,
+        tier2_max_bytes: u64,
+        warning_threshold_pct: u32,
+        critical_reboot_pct: u32,
+    ) -> Self {
         Self {
             radix: RadixTree::new(),
+            swap_extents: SwapExtentTable::new(),
             tier1_max_bytes,
             tier1_used_bytes: 0,
+            tier2_max_bytes,
+            tier2_used_bytes: 0,
             warning_threshold_pct,
             critical_reboot_pct,
             overflow_drop_count: 0,
@@ -71,49 +156,106 @@ impl OverlayCache {
 
     pub fn configure(&mut self, config: &OuwfOverlayConfigReq) {
         self.tier1_max_bytes = config.tier1_max_bytes;
+        self.tier2_max_bytes = config.tier2_max_bytes;
         self.warning_threshold_pct = config.warning_threshold_pct;
         self.critical_reboot_pct = config.critical_reboot_pct;
     }
 
-    /// Writes a complete 4 KB block into the RAM lookaside cache.
-    pub fn write_block(&mut self, block_index: u64, data: &[u8; BLOCK_SIZE]) -> Result<(), CacheError> {
+    pub fn configure_swap(&mut self, config: &OuwfSwapConfigReq) {
+        let count = config.extent_count as usize;
+        let slice = if count <= config.extents.len() {
+            &config.extents[..count]
+        } else {
+            &config.extents[..]
+        };
+        self.swap_extents.configure(slice, config.total_swap_bytes);
+        self.tier2_max_bytes = config.total_swap_bytes;
+    }
+
+    pub fn superblock_physical_lba(&self) -> Option<u64> {
+        self.swap_extents.superblock_physical_lba()
+    }
+
+    /// Writes a complete 4 KB block into the hybrid overlay.
+    /// Spills to Tier 2 disk swap if Tier 1 RAM limit is saturated.
+    pub fn write_block<W>(
+        &mut self,
+        block_index: u64,
+        data: &[u8; BLOCK_SIZE],
+        mut disk_writer: W,
+    ) -> Result<(), CacheError>
+    where
+        W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+    {
         self.total_writes += 1;
 
-        // Check if the block is already cached (overwriting does not consume new RAM)
+        // Check if the block is already cached
         if let Some(existing_slot) = self.radix.get_mut(block_index)? {
-            existing_slot.data.copy_from_slice(data);
-            existing_slot.is_dirty = true;
+            match &mut existing_slot.location {
+                SlotLocation::Tier1Ram(ram_buffer) => {
+                    ram_buffer.copy_from_slice(data);
+                    existing_slot.is_dirty = true;
+                    return Ok(());
+                }
+                SlotLocation::Tier2Disk { physical_lba } => {
+                    disk_writer(*physical_lba, data)?;
+                    existing_slot.is_dirty = true;
+                    return Ok(());
+                }
+            }
+        }
+
+        // New block allocation path
+        let needed_ram = self.tier1_used_bytes.saturating_add(BLOCK_SIZE as u64);
+        if needed_ram <= self.tier1_max_bytes {
+            // Allocate in Tier 1 RAM lookaside cache
+            let slot = CacheSlot::new_ram(data);
+            self.radix.insert(block_index, slot)?;
+            self.tier1_used_bytes = needed_ram;
             return Ok(());
         }
 
-        // Validate capacity before allocating new block
-        let needed_bytes = self.tier1_used_bytes.saturating_add(BLOCK_SIZE as u64);
-        if needed_bytes > self.tier1_max_bytes {
-            self.overflow_drop_count += 1;
-            return Err(CacheError::CapacityExceeded {
-                used_bytes: self.tier1_used_bytes,
-                requested_bytes: BLOCK_SIZE as u64,
-                max_bytes: self.tier1_max_bytes,
-            });
+        // Tier 1 RAM saturated -> Attempt Tier 2 Disk Swap Spillover
+        let needed_disk = self.tier2_used_bytes.saturating_add(BLOCK_SIZE as u64);
+        if needed_disk <= self.tier2_max_bytes {
+            match self.swap_extents.allocate_block() {
+                Ok(swap_lba) => {
+                    disk_writer(swap_lba, data)?;
+                    let slot = CacheSlot::new_disk(swap_lba);
+                    self.radix.insert(block_index, slot)?;
+                    self.tier2_used_bytes = needed_disk;
+                    return Ok(());
+                }
+                Err(CacheError::Tier2Exhausted) | Err(CacheError::Tier2NotConfigured) => {
+                    // Fall through to capacity exceeded
+                }
+                Err(e) => return Err(e),
+            }
         }
 
-        let slot = CacheSlot::new(data);
-        self.radix.insert(block_index, slot)?;
-        self.tier1_used_bytes = needed_bytes;
-
-        Ok(())
+        // Both Tier 1 and Tier 2 exhausted -> Fail-Safe Guard (STATUS_DISK_FULL)
+        self.overflow_drop_count += 1;
+        Err(CacheError::CapacityExceeded {
+            used_bytes: self.tier1_used_bytes + self.tier2_used_bytes,
+            requested_bytes: BLOCK_SIZE as u64,
+            max_bytes: self.tier1_max_bytes + self.tier2_max_bytes,
+        })
     }
 
-    /// Writes partial block data, fetching base data from disk if the block is not yet cached.
-    pub fn write_partial<F>(
+    /// Writes partial block data, fetching base data if needed.
+    pub fn write_partial<F, W, R>(
         &mut self,
         block_index: u64,
         offset: usize,
         data: &[u8],
         base_fetcher: F,
+        mut disk_writer: W,
+        mut disk_reader: R,
     ) -> Result<(), CacheError>
     where
         F: FnOnce(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+        W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+        R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
     {
         if offset + data.len() > BLOCK_SIZE {
             return Err(CacheError::InvalidExtent);
@@ -122,46 +264,46 @@ impl OverlayCache {
         self.total_writes += 1;
 
         if let Some(existing_slot) = self.radix.get_mut(block_index)? {
-            existing_slot.data[offset..offset + data.len()].copy_from_slice(data);
-            existing_slot.is_dirty = true;
-            return Ok(());
+            match &mut existing_slot.location {
+                SlotLocation::Tier1Ram(ram_buffer) => {
+                    ram_buffer[offset..offset + data.len()].copy_from_slice(data);
+                    existing_slot.is_dirty = true;
+                    return Ok(());
+                }
+                SlotLocation::Tier2Disk { physical_lba } => {
+                    let mut disk_buf = [0u8; BLOCK_SIZE];
+                    disk_reader(*physical_lba, &mut disk_buf)?;
+                    disk_buf[offset..offset + data.len()].copy_from_slice(data);
+                    disk_writer(*physical_lba, &disk_buf)?;
+                    existing_slot.is_dirty = true;
+                    return Ok(());
+                }
+            }
         }
 
-        // New block allocation check
-        let needed_bytes = self.tier1_used_bytes.saturating_add(BLOCK_SIZE as u64);
-        if needed_bytes > self.tier1_max_bytes {
-            self.overflow_drop_count += 1;
-            return Err(CacheError::CapacityExceeded {
-                used_bytes: self.tier1_used_bytes,
-                requested_bytes: BLOCK_SIZE as u64,
-                max_bytes: self.tier1_max_bytes,
-            });
-        }
-
-        // Read pristine data from underlying physical device
+        // Read base data from physical volume
         let mut base_buffer = [0u8; BLOCK_SIZE];
         base_fetcher(block_index, &mut base_buffer)?;
-
-        // Apply modification overlay
         base_buffer[offset..offset + data.len()].copy_from_slice(data);
 
-        let slot = CacheSlot::new(&base_buffer);
-        self.radix.insert(block_index, slot)?;
-        self.tier1_used_bytes = needed_bytes;
-
-        Ok(())
+        // Store via normal block write
+        self.write_block(block_index, &base_buffer, disk_writer)
     }
 
-    /// Writes a range of sectors into the cache.
-    pub fn write_sectors<F>(
+    /// Writes a range of sectors into the hybrid overlay.
+    pub fn write_sectors<F, W, R>(
         &mut self,
         starting_lba: SectorLba,
         sector_count: u64,
         buffer: &[u8],
         mut base_fetcher: F,
+        mut disk_writer: W,
+        mut disk_reader: R,
     ) -> Result<(), CacheError>
     where
         F: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+        W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+        R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
     {
         let extents = calculate_block_extents(starting_lba, sector_count);
         for ext in extents {
@@ -169,34 +311,60 @@ impl OverlayCache {
             if ext.length == BLOCK_SIZE && ext.block_offset == 0 {
                 let mut full_block = [0u8; BLOCK_SIZE];
                 full_block.copy_from_slice(slice);
-                self.write_block(ext.block_index, &full_block)?;
+                self.write_block(ext.block_index, &full_block, &mut disk_writer)?;
             } else {
-                self.write_partial(ext.block_index, ext.block_offset, slice, |idx, buf| {
-                    base_fetcher(idx, buf)
-                })?;
+                self.write_partial(
+                    ext.block_index,
+                    ext.block_offset,
+                    slice,
+                    |idx, buf| base_fetcher(idx, buf),
+                    &mut disk_writer,
+                    &mut disk_reader,
+                )?;
             }
         }
         Ok(())
     }
 
-    /// Reads a 4 KB block. Returns `Ok(true)` on cache hit, or `Ok(false)` on cache miss.
-    pub fn read_block(&mut self, block_index: u64, out_buffer: &mut [u8; BLOCK_SIZE]) -> Result<bool, CacheError> {
+    /// Reads a 4 KB block. Returns `CacheLookup::HitRam`, `HitDisk`, or `Miss`.
+    pub fn read_block<R>(
+        &mut self,
+        block_index: u64,
+        out_buffer: &mut [u8; BLOCK_SIZE],
+        mut disk_reader: R,
+    ) -> Result<CacheLookup, CacheError>
+    where
+        R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+    {
         self.total_reads += 1;
 
         if let Some(slot) = self.radix.get(block_index)? {
-            out_buffer.copy_from_slice(&*slot.data);
-            self.cache_hits += 1;
-            Ok(true)
+            match &slot.location {
+                SlotLocation::Tier1Ram(ram_buffer) => {
+                    out_buffer.copy_from_slice(&**ram_buffer);
+                    self.cache_hits += 1;
+                    Ok(CacheLookup::HitRam)
+                }
+                SlotLocation::Tier2Disk { physical_lba } => {
+                    disk_reader(*physical_lba, out_buffer)?;
+                    self.cache_hits += 1;
+                    Ok(CacheLookup::HitDisk {
+                        physical_lba: *physical_lba,
+                    })
+                }
+            }
         } else {
             self.cache_misses += 1;
-            Ok(false)
+            Ok(CacheLookup::Miss)
         }
     }
 
-    /// Instant rollback: discards all in-memory changes.
+    /// Instant rollback: discards all in-memory and Tier 2 disk allocations.
     pub fn rollback(&mut self) {
         self.radix.clear();
+        self.swap_extents.reset();
         self.tier1_used_bytes = 0;
+        self.tier2_used_bytes = 0;
     }
 
     /// Returns the current overlay statistics.
@@ -206,8 +374,8 @@ impl OverlayCache {
             overlay_type,
             tier1_ram_used_bytes: self.tier1_used_bytes,
             tier1_ram_max_bytes: self.tier1_max_bytes,
-            tier2_disk_used_bytes: 0,
-            tier2_disk_max_bytes: 0,
+            tier2_disk_used_bytes: self.tier2_used_bytes,
+            tier2_disk_max_bytes: self.tier2_max_bytes,
             dirty_radix_nodes: self.radix.dirty_count() as u64,
             overflow_drop_count: self.overflow_drop_count,
             _reserved: 0,
@@ -215,113 +383,135 @@ impl OverlayCache {
     }
 
     pub fn used_bytes(&self) -> u64 {
+        self.tier1_used_bytes + self.tier2_used_bytes
+    }
+
+    pub fn tier1_used_bytes(&self) -> u64 {
         self.tier1_used_bytes
     }
 
+    pub fn tier2_used_bytes(&self) -> u64 {
+        self.tier2_used_bytes
+    }
+
     pub fn max_bytes(&self) -> u64 {
-        self.tier1_max_bytes
+        self.tier1_max_bytes + self.tier2_max_bytes
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
-    fn test_overlay_cache_write_and_read_hit() {
-        let mut cache = OverlayCache::new(1024 * 1024, 80, 92);
-        let block_data = [0x55u8; BLOCK_SIZE];
+    fn test_hybrid_overlay_tier1_to_tier2_spillover() {
+        let mut cache = OverlayCache::new(4096, 8192, 80, 92);
 
-        cache.write_block(42, &block_data).unwrap();
-        assert_eq!(cache.used_bytes(), BLOCK_SIZE as u64);
+        let swap_req = OuwfSwapConfigReq {
+            magic: OUWF_PROTOCOL_MAGIC,
+            extent_count: 1,
+            total_swap_bytes: 3 * BLOCK_SIZE as u64,
+            extents: [
+                OuwfSwapExtentDescriptor {
+                    virtual_block_start: 0,
+                    physical_lba: 100_000,
+                    block_count: 3,
+                },
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+                OuwfSwapExtentDescriptor::default(),
+            ],
+        };
+        cache.configure_swap(&swap_req);
 
-        let mut read_buf = [0u8; BLOCK_SIZE];
-        let hit = cache.read_block(42, &mut read_buf).unwrap();
-        assert!(hit);
-        assert_eq!(read_buf, block_data);
+        let mut mock_disk_writes: HashMap<u64, [u8; BLOCK_SIZE]> = HashMap::new();
 
-        let miss = cache.read_block(999, &mut read_buf).unwrap();
-        assert!(!miss);
-    }
+        let block_0_data = [0x11u8; BLOCK_SIZE];
+        let block_1_data = [0x22u8; BLOCK_SIZE];
+        let block_2_data = [0x33u8; BLOCK_SIZE];
+        let block_3_data = [0x44u8; BLOCK_SIZE];
 
-    #[test]
-    fn test_overlay_cache_capacity_enforcement() {
-        // Limit capacity to exactly 2 blocks (8,192 bytes)
-        let mut cache = OverlayCache::new((2 * BLOCK_SIZE) as u64, 80, 92);
-        let block_data = [0xAAu8; BLOCK_SIZE];
+        // 1. Write Block 0 -> Fits in Tier 1 RAM
+        cache
+            .write_block(0, &block_0_data, |_lba, _data| panic!("no disk write expected"))
+            .unwrap();
+        assert_eq!(cache.tier1_used_bytes(), 4096);
+        assert_eq!(cache.tier2_used_bytes(), 0);
 
-        // Block 1: Ok
-        cache.write_block(1, &block_data).unwrap();
-        assert_eq!(cache.used_bytes(), BLOCK_SIZE as u64);
+        // 2. Write Block 1 -> Tier 1 RAM full -> Spills to Tier 2 Disk Swap at LBA 100,008 (block 1)
+        cache
+            .write_block(1, &block_1_data, |lba, data| {
+                mock_disk_writes.insert(lba, *data);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(cache.tier1_used_bytes(), 4096);
+        assert_eq!(cache.tier2_used_bytes(), 4096);
+        assert!(mock_disk_writes.contains_key(&100_008)); // 100,000 + (1 * 8)
 
-        // Block 2: Ok
-        cache.write_block(2, &block_data).unwrap();
-        assert_eq!(cache.used_bytes(), (2 * BLOCK_SIZE) as u64);
+        // 3. Write Block 2 -> Spills to Tier 2 Disk Swap at LBA 100,016 (block 2)
+        cache
+            .write_block(2, &block_2_data, |lba, data| {
+                mock_disk_writes.insert(lba, *data);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(cache.tier1_used_bytes(), 4096);
+        assert_eq!(cache.tier2_used_bytes(), 8192);
 
-        // Overwrite Block 1: Ok (does not consume extra capacity)
-        cache.write_block(1, &block_data).unwrap();
-        assert_eq!(cache.used_bytes(), (2 * BLOCK_SIZE) as u64);
-
-        // Block 3: Fails with CapacityExceeded
-        let err = cache.write_block(3, &block_data).unwrap_err();
+        // 4. Write Block 3 -> Both Tier 1 and Tier 2 full -> CapacityExceeded
+        let err = cache
+            .write_block(3, &block_3_data, |_lba, _data| Ok(()))
+            .unwrap_err();
         match err {
-            CacheError::CapacityExceeded {
-                used_bytes,
-                requested_bytes,
-                max_bytes,
-            } => {
-                assert_eq!(used_bytes, 8192);
-                assert_eq!(requested_bytes, 4096);
-                assert_eq!(max_bytes, 8192);
+            CacheError::CapacityExceeded { used_bytes, max_bytes, .. } => {
+                assert_eq!(used_bytes, 12288);
+                assert_eq!(max_bytes, 16384);
             }
             other => panic!("expected CapacityExceeded, got {:?}", other),
         }
 
-        // Verify stats
-        let stats = cache.stats(1);
-        assert_eq!(stats.tier1_ram_used_bytes, 8192);
-        assert_eq!(stats.overflow_drop_count, 1);
-        assert_eq!(stats.dirty_radix_nodes, 2);
-    }
+        // 5. Verify Reads: Block 0 is HitRam, Block 1 is HitDisk
+        let mut read_buf = [0u8; BLOCK_SIZE];
+        let lookup_0 = cache
+            .read_block(0, &mut read_buf, |_lba, _buf| panic!("RAM block should not read disk"))
+            .unwrap();
+        assert_eq!(lookup_0, CacheLookup::HitRam);
+        assert_eq!(read_buf, block_0_data);
 
-    #[test]
-    fn test_overlay_cache_partial_write_and_merge() {
-        let mut cache = OverlayCache::new(1024 * 1024, 80, 92);
-
-        // Write partial: 10 bytes at offset 100 on block 5
-        let partial_data = [0x99u8; 10];
-        cache
-            .write_partial(5, 100, &partial_data, |_idx, buf| {
-                // Base reader provides zeroes with a marker
-                buf.fill(0x11);
+        let lookup_1 = cache
+            .read_block(1, &mut read_buf, |lba, buf| {
+                buf.copy_from_slice(mock_disk_writes.get(&lba).unwrap());
                 Ok(())
             })
             .unwrap();
+        assert_eq!(lookup_1, CacheLookup::HitDisk { physical_lba: 100_008 });
+        assert_eq!(read_buf, block_1_data);
 
-        let mut read_buf = [0u8; BLOCK_SIZE];
-        let hit = cache.read_block(5, &mut read_buf).unwrap();
-        assert!(hit);
-        assert_eq!(read_buf[0], 0x11);
-        assert_eq!(read_buf[99], 0x11);
-        assert_eq!(&read_buf[100..110], &[0x99u8; 10]);
-        assert_eq!(read_buf[110], 0x11);
-    }
-
-    #[test]
-    fn test_overlay_cache_rollback() {
-        let mut cache = OverlayCache::new(1024 * 1024, 80, 92);
-        let block_data = [0x77u8; BLOCK_SIZE];
-
-        cache.write_block(10, &block_data).unwrap();
-        cache.write_block(20, &block_data).unwrap();
-        assert_eq!(cache.used_bytes(), (2 * BLOCK_SIZE) as u64);
-
-        // Rollback
+        // 6. Verify Instant Rollback
         cache.rollback();
-        assert_eq!(cache.used_bytes(), 0);
-
-        let mut read_buf = [0u8; BLOCK_SIZE];
-        assert!(!cache.read_block(10, &mut read_buf).unwrap());
-        assert!(!cache.read_block(20, &mut read_buf).unwrap());
+        assert_eq!(cache.tier1_used_bytes(), 0);
+        assert_eq!(cache.tier2_used_bytes(), 0);
+        assert_eq!(
+            cache.read_block(0, &mut read_buf, |_lba, _b| Ok(())).unwrap(),
+            CacheLookup::Miss
+        );
+        assert_eq!(
+            cache.read_block(1, &mut read_buf, |_lba, _b| Ok(())).unwrap(),
+            CacheLookup::Miss
+        );
     }
 }

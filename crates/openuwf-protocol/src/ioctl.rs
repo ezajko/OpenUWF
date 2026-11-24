@@ -44,6 +44,15 @@ pub const IOCTL_OUWF_COMMIT_EXTENTS: u32 =
 pub const IOCTL_OUWF_SET_ANTITAMPER: u32 =
     ctl_code(FILE_DEVICE_OPENUWF, 0x806, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
 
+pub const IOCTL_OUWF_SET_SWAP_EXTENTS: u32 =
+    ctl_code(FILE_DEVICE_OPENUWF, 0x807, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+
+pub const IOCTL_OUWF_READ_SUPERBLOCK: u32 =
+    ctl_code(FILE_DEVICE_OPENUWF, 0x808, METHOD_BUFFERED, FILE_READ_DATA);
+
+pub const IOCTL_OUWF_WRITE_SUPERBLOCK: u32 =
+    ctl_code(FILE_DEVICE_OPENUWF, 0x809, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+
 /// Common response header returned for basic operations.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,3 +252,152 @@ impl Default for OuwfAntiTamperReq {
 
 const _: () = assert!(core::mem::size_of::<OuwfAntiTamperReq>() == 16);
 const _: () = assert!(core::mem::align_of::<OuwfAntiTamperReq>() == 4);
+
+/// Physical sector extent allocated to the Tier 2 swap file.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OuwfSwapExtentDescriptor {
+    pub virtual_block_start: u64,
+    pub physical_lba: u64,
+    pub block_count: u64,
+}
+
+impl Default for OuwfSwapExtentDescriptor {
+    fn default() -> Self {
+        Self {
+            virtual_block_start: 0,
+            physical_lba: 0,
+            block_count: 0,
+        }
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<OuwfSwapExtentDescriptor>() == 24);
+const _: () = assert!(core::mem::align_of::<OuwfSwapExtentDescriptor>() == 8);
+
+/// Request structure passing Tier 2 swap file disk extents to the driver.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OuwfSwapConfigReq {
+    pub magic: u32,
+    pub extent_count: u32,
+    pub total_swap_bytes: u64,
+    pub extents: [OuwfSwapExtentDescriptor; 16],
+}
+
+impl Default for OuwfSwapConfigReq {
+    fn default() -> Self {
+        Self {
+            magic: OUWF_PROTOCOL_MAGIC,
+            extent_count: 0,
+            total_swap_bytes: 0,
+            extents: [OuwfSwapExtentDescriptor::default(); 16],
+        }
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<OuwfSwapConfigReq>() == 400);
+const _: () = assert!(core::mem::align_of::<OuwfSwapConfigReq>() == 8);
+
+pub const OUWF_SUPERBLOCK_MAGIC: u64 = 0x4F555746_53544154; // ASCII "OUWFSTAT"
+pub const OUWF_SUPERBLOCK_VERSION: u32 = 1;
+
+/// Standard IEEE 802.3 CRC32 calculation (#![no_std] compatible).
+#[inline]
+pub fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB88320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Persistent Boot Superblock stored in physical Sector 0 of the swap file.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OuwfBootSuperblock {
+    pub magic: u64,
+    pub version: u32,
+    pub generation: u32,
+    pub is_active: u32,
+    pub thaw_reboots_remaining: u32,
+    pub protected_volume_mask: u32,
+    pub reserved_flags: u32,
+    pub swap_extent_count: u32,
+    pub _padding: u32,
+    pub tier1_max_bytes: u64,
+    pub tier2_max_bytes: u64,
+    pub last_shutdown_timestamp: u64,
+    pub _reserved: [u8; 444],
+    pub checksum_crc32: u32,
+}
+
+impl Default for OuwfBootSuperblock {
+    fn default() -> Self {
+        let mut sb = Self {
+            magic: OUWF_SUPERBLOCK_MAGIC,
+            version: OUWF_SUPERBLOCK_VERSION,
+            generation: 1,
+            is_active: 1,
+            thaw_reboots_remaining: 0,
+            protected_volume_mask: 0,
+            reserved_flags: 0,
+            swap_extent_count: 0,
+            _padding: 0,
+            tier1_max_bytes: 1024 * 1024 * 1024, // 1 GB
+            tier2_max_bytes: 20 * 1024 * 1024 * 1024, // 20 GB
+            last_shutdown_timestamp: 0,
+            _reserved: [0u8; 444],
+            checksum_crc32: 0,
+        };
+        sb.update_checksum();
+        sb
+    }
+}
+
+impl OuwfBootSuperblock {
+    pub fn compute_checksum(&self) -> u32 {
+        let raw_ptr = self as *const Self as *const u8;
+        // SAFETY:
+        // 1. Pointer Validity: self is a valid reference to OuwfBootSuperblock (512 bytes).
+        // 2. Alignment: Read as byte slice of first 508 bytes (excluding checksum_crc32).
+        // 3. Thread Synchronization: Local read-only inspection.
+        // 4. Memory Ownership: Borrows from self.
+        let slice = unsafe { core::slice::from_raw_parts(raw_ptr, 508) };
+        crc32_ieee(slice)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.magic == OUWF_SUPERBLOCK_MAGIC
+            && self.version == OUWF_SUPERBLOCK_VERSION
+            && self.checksum_crc32 == self.compute_checksum()
+    }
+
+    pub fn update_checksum(&mut self) {
+        self.checksum_crc32 = self.compute_checksum();
+    }
+
+    /// Evaluates boot state and transitions countdown counters.
+    /// Returns `true` if protection should be active for this boot.
+    pub fn transition_reboot(&mut self) -> bool {
+        self.generation = self.generation.wrapping_add(1);
+        if self.thaw_reboots_remaining > 0 {
+            self.thaw_reboots_remaining -= 1;
+            if self.thaw_reboots_remaining == 0 {
+                self.is_active = 1;
+            } else {
+                self.is_active = 0;
+            }
+        }
+        self.update_checksum();
+        self.is_active != 0
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<OuwfBootSuperblock>() == 512);
+const _: () = assert!(core::mem::align_of::<OuwfBootSuperblock>() == 8);
+

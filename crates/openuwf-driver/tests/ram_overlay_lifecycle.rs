@@ -75,6 +75,8 @@ fn test_end_to_end_ram_overlay_lifecycle_and_instant_rollback() {
         16,
         &mut write_payload,
         |idx, buf| disk.read_4k_block(idx, buf),
+        |_lba, _buf| Ok(()),
+        |_lba, _buf| Ok(()),
     );
 
     assert_eq!(
@@ -96,6 +98,8 @@ fn test_end_to_end_ram_overlay_lifecycle_and_instant_rollback() {
         8,
         &mut read_buf,
         |idx, buf| disk.read_4k_block(idx, buf),
+        |_lba, _buf| Ok(()),
+        |_lba, _buf| Ok(()),
     );
 
     assert_eq!(
@@ -116,6 +120,8 @@ fn test_end_to_end_ram_overlay_lifecycle_and_instant_rollback() {
         8,
         &mut clean_read_buf,
         |idx, buf| disk.read_4k_block(idx, buf),
+        |_lba, _buf| Ok(()),
+        |_lba, _buf| Ok(()),
     );
 
     assert_eq!(clean_read_action, DispatchAction::PassThrough);
@@ -143,6 +149,8 @@ fn test_end_to_end_ram_overlay_lifecycle_and_instant_rollback() {
         8,
         &mut post_rollback_buf,
         |idx, buf| disk.read_4k_block(idx, buf),
+        |_lba, _buf| Ok(()),
+        |_lba, _buf| Ok(()),
     );
 
     // With overlay discarded, read passes through to pristine disk
@@ -180,6 +188,8 @@ fn test_ram_overlay_saturation_defense() {
         8,
         &mut buf,
         |_idx, _b| Ok(()),
+        |_lba, _b| Ok(()),
+        |_lba, _b| Ok(()),
     );
     assert_eq!(
         a1,
@@ -197,6 +207,8 @@ fn test_ram_overlay_saturation_defense() {
         8,
         &mut buf,
         |_idx, _b| Ok(()),
+        |_lba, _b| Ok(()),
+        |_lba, _b| Ok(()),
     );
     assert_eq!(
         a2,
@@ -214,6 +226,8 @@ fn test_ram_overlay_saturation_defense() {
         8,
         &mut buf,
         |_idx, _b| Ok(()),
+        |_lba, _b| Ok(()),
+        |_lba, _b| Ok(()),
     );
     assert_eq!(
         a3,

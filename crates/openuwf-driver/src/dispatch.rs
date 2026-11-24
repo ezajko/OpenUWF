@@ -12,6 +12,7 @@ use openuwf_protocol::ioctl::*;
 pub const STATUS_SUCCESS: u32 = 0x00000000;
 pub const STATUS_INVALID_PARAMETER: u32 = 0xC000000D;
 pub const STATUS_INVALID_DEVICE_REQUEST: u32 = 0xC0000010;
+pub const STATUS_NOT_SUPPORTED: u32 = 0xC00000BB;
 pub const STATUS_DISK_FULL: u32 = 0xC000007F;
 pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC0000023;
 
@@ -205,6 +206,95 @@ pub fn dispatch_control_device(
                         information: core::mem::size_of::<OuwfBasicReply>(),
                     }
                 }
+                IOCTL_OUWF_SET_SWAP_EXTENTS => {
+                    let in_buf = match input_buffer {
+                        Some(b) if b.len() >= core::mem::size_of::<OuwfSwapConfigReq>() => b,
+                        _ => {
+                            return DispatchAction::Complete {
+                                status: STATUS_BUFFER_TOO_SMALL,
+                                information: 0,
+                            }
+                        }
+                    };
+                    let req = unsafe { &*(in_buf.as_ptr() as *const OuwfSwapConfigReq) };
+                    let reply = cdo.handle_swap_config(req);
+
+                    if let Some(out) = output_buffer {
+                        if out.len() >= core::mem::size_of::<OuwfBasicReply>() {
+                            let slice = unsafe {
+                                core::slice::from_raw_parts(
+                                    &reply as *const OuwfBasicReply as *const u8,
+                                    core::mem::size_of::<OuwfBasicReply>(),
+                                )
+                            };
+                            out[..slice.len()].copy_from_slice(slice);
+                        }
+                    }
+
+                    DispatchAction::Complete {
+                        status: reply.status_code,
+                        information: core::mem::size_of::<OuwfBasicReply>(),
+                    }
+                }
+                IOCTL_OUWF_READ_SUPERBLOCK => {
+                    let out = match output_buffer {
+                        Some(b) if b.len() >= core::mem::size_of::<OuwfBootSuperblock>() => b,
+                        _ => {
+                            return DispatchAction::Complete {
+                                status: STATUS_BUFFER_TOO_SMALL,
+                                information: 0,
+                            }
+                        }
+                    };
+                    if let Some(sb) = cdo.get_superblock() {
+                        let slice = unsafe {
+                            core::slice::from_raw_parts(
+                                &sb as *const OuwfBootSuperblock as *const u8,
+                                core::mem::size_of::<OuwfBootSuperblock>(),
+                            )
+                        };
+                        out[..slice.len()].copy_from_slice(slice);
+                        DispatchAction::Complete {
+                            status: STATUS_SUCCESS,
+                            information: slice.len(),
+                        }
+                    } else {
+                        DispatchAction::Complete {
+                            status: STATUS_INVALID_DEVICE_REQUEST,
+                            information: 0,
+                        }
+                    }
+                }
+                IOCTL_OUWF_WRITE_SUPERBLOCK => {
+                    let in_buf = match input_buffer {
+                        Some(b) if b.len() >= core::mem::size_of::<OuwfBootSuperblock>() => b,
+                        _ => {
+                            return DispatchAction::Complete {
+                                status: STATUS_BUFFER_TOO_SMALL,
+                                information: 0,
+                            }
+                        }
+                    };
+                    let req = unsafe { &*(in_buf.as_ptr() as *const OuwfBootSuperblock) };
+                    let reply = cdo.update_superblock(req);
+
+                    if let Some(out) = output_buffer {
+                        if out.len() >= core::mem::size_of::<OuwfBasicReply>() {
+                            let slice = unsafe {
+                                core::slice::from_raw_parts(
+                                    &reply as *const OuwfBasicReply as *const u8,
+                                    core::mem::size_of::<OuwfBasicReply>(),
+                                )
+                            };
+                            out[..slice.len()].copy_from_slice(slice);
+                        }
+                    }
+
+                    DispatchAction::Complete {
+                        status: reply.status_code,
+                        information: core::mem::size_of::<OuwfBasicReply>(),
+                    }
+                }
                 _ => DispatchAction::Complete {
                     status: STATUS_INVALID_DEVICE_REQUEST,
                     information: 0,
@@ -219,18 +309,32 @@ pub fn dispatch_control_device(
 }
 
 /// Dispatches an IRP arriving at a Volume Filter Device Object (FiDO).
-pub fn dispatch_volume_filter<F>(
+pub fn dispatch_volume_filter<F, W, R>(
     vol: &mut VolumeFilterExtension,
     major_function: IrpMajorFunction,
     starting_lba: SectorLba,
     sector_count: u64,
     buffer: &mut [u8],
     base_fetcher: F,
+    disk_writer: W,
+    mut disk_reader: R,
 ) -> DispatchAction
 where
     F: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+    W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+    R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
 {
     match major_function {
+        IrpMajorFunction::Power => {
+            if vol.state == ProtectionState::Frozen {
+                DispatchAction::Complete {
+                    status: STATUS_NOT_SUPPORTED,
+                    information: 0,
+                }
+            } else {
+                DispatchAction::PassThrough
+            }
+        }
         IrpMajorFunction::Write => {
             vol.total_write_ops += 1;
 
@@ -238,8 +342,15 @@ where
                 return DispatchAction::PassThrough;
             }
 
-            // Redirect write to RAM lookaside cache (CoW)
-            match vol.overlay_cache.write_sectors(starting_lba, sector_count, buffer, base_fetcher) {
+            // Redirect write to hybrid RAM/Disk overlay (CoW)
+            match vol.overlay_cache.write_sectors(
+                starting_lba,
+                sector_count,
+                buffer,
+                base_fetcher,
+                disk_writer,
+                &mut disk_reader,
+            ) {
                 Ok(()) => {
                     vol.redirected_write_ops += 1;
                     DispatchAction::Complete {
@@ -271,15 +382,16 @@ where
             if sector_count == 8 && starting_lba.sector_offset_in_block() == 0 && buffer.len() >= BLOCK_SIZE {
                 let block_idx = starting_lba.to_block_index();
                 let mut block_buf = [0u8; BLOCK_SIZE];
-                match vol.overlay_cache.read_block(block_idx, &mut block_buf) {
-                    Ok(true) => {
+                match vol.overlay_cache.read_block(block_idx, &mut block_buf, disk_reader) {
+                    Ok(crate::cache::CacheLookup::HitRam)
+                    | Ok(crate::cache::CacheLookup::HitDisk { .. }) => {
                         buffer[..BLOCK_SIZE].copy_from_slice(&block_buf);
                         DispatchAction::Complete {
                             status: STATUS_SUCCESS,
                             information: BLOCK_SIZE,
                         }
                     }
-                    Ok(false) => DispatchAction::PassThrough,
+                    Ok(crate::cache::CacheLookup::Miss) => DispatchAction::PassThrough,
                     Err(_) => DispatchAction::PassThrough,
                 }
             } else {
@@ -323,10 +435,11 @@ mod tests {
     #[test]
     fn test_volume_filter_dispatch_write_redirection_and_exhaustion() {
         let mut vol = VolumeFilterExtension::new(2, core::ptr::null_mut());
-        // Set small overlay limit: 4096 bytes (1 block)
-        vol.overlay_cache = crate::cache::OverlayCache::new(4096, 80, 92);
+        // Set small overlay limit: 4096 bytes (1 block), 0 bytes tier 2
+        vol.overlay_cache = crate::cache::OverlayCache::new(4096, 0, 80, 92);
 
-        let write_buf = [0xEEu8; 4096];
+        let mut write_buf1 = [0xEEu8; 4096];
+        let mut write_buf2 = [0xEEu8; 4096];
 
         // 1. Write block 0 (8 sectors) -> Success
         let action1 = dispatch_volume_filter(
@@ -334,8 +447,10 @@ mod tests {
             IrpMajorFunction::Write,
             SectorLba(0),
             8,
-            &mut write_buf.clone(),
+            &mut write_buf1,
             |_idx, _buf| Ok(()),
+            |_lba, _buf| Ok(()),
+            |_lba, _buf| Ok(()),
         );
         assert_eq!(
             action1,
@@ -352,8 +467,10 @@ mod tests {
             IrpMajorFunction::Write,
             SectorLba(8),
             8,
-            &mut write_buf.clone(),
+            &mut write_buf2,
             |_idx, _buf| Ok(()),
+            |_lba, _buf| Ok(()),
+            |_lba, _buf| Ok(()),
         );
         assert_eq!(
             action2,
@@ -368,7 +485,9 @@ mod tests {
     fn test_volume_filter_dispatch_read_hit_and_miss() {
         let mut vol = VolumeFilterExtension::new(2, core::ptr::null_mut());
         let data = [0x55u8; 4096];
-        vol.overlay_cache.write_block(10, &data).unwrap();
+        vol.overlay_cache
+            .write_block(10, &data, |_lba, _buf| Ok(()))
+            .unwrap();
 
         let mut read_buf = [0u8; 4096];
 
@@ -380,6 +499,8 @@ mod tests {
             8,
             &mut read_buf,
             |_idx, _buf| Ok(()),
+            |_lba, _buf| Ok(()),
+            |_lba, _buf| Ok(()),
         );
         assert_eq!(
             action_hit,
@@ -398,7 +519,35 @@ mod tests {
             8,
             &mut read_buf,
             |_idx, _buf| Ok(()),
+            |_lba, _buf| Ok(()),
+            |_lba, _buf| Ok(()),
         );
         assert_eq!(action_miss, DispatchAction::PassThrough);
+    }
+
+    #[test]
+    fn test_volume_filter_power_irp_hibernation_interception() {
+        let mut vol = VolumeFilterExtension::new(2, core::ptr::null_mut());
+        vol.freeze();
+
+        let mut dummy_buf = [0u8; 512];
+        let action = dispatch_volume_filter(
+            &mut vol,
+            IrpMajorFunction::Power,
+            SectorLba(0),
+            1,
+            &mut dummy_buf,
+            |_i, _b| Ok(()),
+            |_l, _b| Ok(()),
+            |_l, _b| Ok(()),
+        );
+
+        assert_eq!(
+            action,
+            DispatchAction::Complete {
+                status: STATUS_NOT_SUPPORTED,
+                information: 0,
+            }
+        );
     }
 }

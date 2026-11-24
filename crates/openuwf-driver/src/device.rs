@@ -7,8 +7,9 @@ extern crate alloc;
 use alloc::vec::Vec;
 use crate::cache::OverlayCache;
 use openuwf_protocol::ioctl::{
-    OuwfAntiTamperReq, OuwfBasicReply, OuwfOverlayConfigReq, OuwfOverlayStatsReply,
-    OuwfSetStateReq, OuwfStatusReply, OUWF_PROTOCOL_MAGIC, OUWF_PROTOCOL_VERSION,
+    OuwfAntiTamperReq, OuwfBasicReply, OuwfBootSuperblock, OuwfOverlayConfigReq,
+    OuwfOverlayStatsReply, OuwfSetStateReq, OuwfStatusReply, OuwfSwapConfigReq,
+    OUWF_PROTOCOL_MAGIC, OUWF_PROTOCOL_VERSION,
 };
 
 /// Protection state of a filtered volume.
@@ -25,6 +26,7 @@ pub struct VolumeFilterExtension {
     pub next_boot_protected: bool,
     pub thaw_reboots_remaining: u32,
     pub overlay_cache: OverlayCache,
+    pub boot_superblock: Option<OuwfBootSuperblock>,
     pub total_read_ops: u64,
     pub total_write_ops: u64,
     pub redirected_write_ops: u64,
@@ -43,6 +45,7 @@ impl VolumeFilterExtension {
             next_boot_protected: true,
             thaw_reboots_remaining: 0,
             overlay_cache: OverlayCache::default(),
+            boot_superblock: None,
             total_read_ops: 0,
             total_write_ops: 0,
             redirected_write_ops: 0,
@@ -62,6 +65,40 @@ impl VolumeFilterExtension {
 
     pub fn configure_overlay(&mut self, config: &OuwfOverlayConfigReq) {
         self.overlay_cache.configure(config);
+    }
+
+    pub fn configure_swap(&mut self, config: &OuwfSwapConfigReq) {
+        self.overlay_cache.configure_swap(config);
+    }
+
+    pub fn load_superblock(&mut self, sb: OuwfBootSuperblock) {
+        if sb.is_valid() {
+            self.state = if sb.is_active != 0 {
+                ProtectionState::Frozen
+            } else {
+                ProtectionState::Thawed
+            };
+            self.thaw_reboots_remaining = sb.thaw_reboots_remaining;
+            self.next_boot_protected = sb.is_active != 0;
+            self.boot_superblock = Some(sb);
+        }
+    }
+
+    pub fn transition_boot(&mut self) -> bool {
+        if let Some(ref mut sb) = self.boot_superblock {
+            let armed = sb.transition_reboot();
+            self.state = if armed {
+                ProtectionState::Frozen
+            } else {
+                ProtectionState::Thawed
+            };
+            self.thaw_reboots_remaining = sb.thaw_reboots_remaining;
+            self.next_boot_protected = armed;
+            armed
+        } else {
+            self.freeze();
+            true
+        }
     }
 
     pub fn rollback(&mut self) {
@@ -207,6 +244,54 @@ impl ControlDeviceExtension {
 
         self.anti_tamper_enabled = req.enable_anti_tamper != 0;
         self.protected_service_pid = req.protect_service_pid;
+
+        OuwfBasicReply {
+            magic: OUWF_PROTOCOL_MAGIC,
+            status_code: 0,
+            message_id: 0,
+            _padding: 0,
+        }
+    }
+
+    pub fn handle_swap_config(&mut self, req: &OuwfSwapConfigReq) -> OuwfBasicReply {
+        if req.magic != OUWF_PROTOCOL_MAGIC {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D,
+                message_id: 1,
+                _padding: 0,
+            };
+        }
+
+        for vol in &mut self.volumes {
+            vol.configure_swap(req);
+        }
+
+        OuwfBasicReply {
+            magic: OUWF_PROTOCOL_MAGIC,
+            status_code: 0,
+            message_id: 0,
+            _padding: 0,
+        }
+    }
+
+    pub fn get_superblock(&self) -> Option<OuwfBootSuperblock> {
+        self.volumes.first().and_then(|v| v.boot_superblock)
+    }
+
+    pub fn update_superblock(&mut self, sb: &OuwfBootSuperblock) -> OuwfBasicReply {
+        if !sb.is_valid() {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D,
+                message_id: 1,
+                _padding: 0,
+            };
+        }
+
+        for vol in &mut self.volumes {
+            vol.load_superblock(*sb);
+        }
 
         OuwfBasicReply {
             magic: OUWF_PROTOCOL_MAGIC,

@@ -17,14 +17,14 @@ pub mod dispatch;
 pub mod entry;
 pub mod radix;
 
-pub use cache::{CacheError, OverlayCache};
+pub use cache::{CacheError, CacheLookup, OverlayCache, SwapExtentTable};
 pub use device::{ControlDeviceExtension, ProtectionState, VolumeFilterExtension};
 pub use dispatch::{
     dispatch_control_device, dispatch_volume_filter, DispatchAction, IrpMajorFunction,
 };
 pub use radix::{
-    calculate_block_extents, BlockExtent, CacheSlot, RadixError, RadixTree, SectorLba, BLOCK_SIZE,
-    MAX_INDEXED_BLOCKS, SECTOR_SIZE, SECTORS_PER_BLOCK,
+    calculate_block_extents, BlockExtent, CacheSlot, RadixError, RadixTree, SectorLba,
+    SlotLocation, BLOCK_SIZE, MAX_INDEXED_BLOCKS, SECTOR_SIZE, SECTORS_PER_BLOCK,
 };
 
 #[cfg(all(not(feature = "std"), not(test), not(target_os = "windows")))]
