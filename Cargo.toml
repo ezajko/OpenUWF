@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/openuwf-protocol",
+]
+
+[workspace.package]
+version = "0.1.0"
+authors = ["Ernedin Zajko <ezajko@root.ba>"]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ezajko/OpenUWF"
+readme = "README.md"
+
+[workspace.dependencies]
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+thiserror = { version = "2.0" }
+toml = { version = "0.8" }

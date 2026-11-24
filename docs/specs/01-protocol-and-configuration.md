@@ -98,13 +98,13 @@ pub struct OuwfBasicReply {
     pub magic: u32,             // OUWF_PROTOCOL_MAGIC
     pub status_code: u32,       // NTSTATUS or OUWF internal error code
     pub message_id: u32,        // Correlated request ID
-    pub _padding: u32,          // Explicit 8-byte boundary alignment
+    pub _padding: u32,          // Natural 4-byte boundary alignment
 }
 
 const _: () = assert!(core::mem::size_of::<OuwfBasicReply>() == 16);
-const _: () = assert!(core::mem::align_of::<OuwfBasicReply>() == 8);
+const _: () = assert!(core::mem::align_of::<OuwfBasicReply>() == 4);
 
-/// Telemetry and driver state query response.
+/// Telemetry and driver state query response (64-byte cache-line aligned).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OuwfStatusReply {
@@ -118,12 +118,13 @@ pub struct OuwfStatusReply {
     pub total_read_ops: u64,        // Intercepted read IRP count
     pub total_write_ops: u64,       // Intercepted write IRP count
     pub redirected_write_ops: u64,  // Writes redirected to CoW overlay
+    pub _reserved: u64,             // Pads to exact 64-byte boundary
 }
 
 const _: () = assert!(core::mem::size_of::<OuwfStatusReply>() == 64);
 const _: () = assert!(core::mem::align_of::<OuwfStatusReply>() == 8);
 
-/// Real-time overlay capacity and utilization statistics.
+/// Real-time overlay capacity and utilization statistics (64-byte cache-line aligned).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OuwfOverlayStatsReply {
@@ -135,6 +136,7 @@ pub struct OuwfOverlayStatsReply {
     pub tier2_disk_max_bytes: u64,  // Total pre-allocated swap file capacity
     pub dirty_radix_nodes: u64,     // Active in-memory LBA translation entries
     pub overflow_drop_count: u64,   // Number of writes rejected due to 100% capacity
+    pub _reserved: u64,             // Pads to exact 64-byte boundary
 }
 
 const _: () = assert!(core::mem::size_of::<OuwfOverlayStatsReply>() == 64);
@@ -151,7 +153,7 @@ pub struct OuwfSetStateReq {
 }
 
 const _: () = assert!(core::mem::size_of::<OuwfSetStateReq>() == 16);
-const _: () = assert!(core::mem::align_of::<OuwfSetStateReq>() == 8);
+const _: () = assert!(core::mem::align_of::<OuwfSetStateReq>() == 4);
 
 /// Configuration parameters for Tier 1 and Tier 2 storage.
 #[repr(C)]
@@ -194,7 +196,7 @@ pub struct OuwfAntiTamperReq {
 }
 
 const _: () = assert!(core::mem::size_of::<OuwfAntiTamperReq>() == 16);
-const _: () = assert!(core::mem::align_of::<OuwfAntiTamperReq>() == 8);
+const _: () = assert!(core::mem::align_of::<OuwfAntiTamperReq>() == 4);
 ```
 
 ---

@@ -1,0 +1,35 @@
+//! OpenUWF Protocol & Shared Types
+//!
+//! Author: Ernedin Zajko <ezajko@root.ba>
+//!
+//! Provides the shared binary ABI contracts (`#[repr(C)]`), Win32 IOCTL definitions,
+//! Session 0 Named Pipe IPC wire protocol, and typed configuration schemas for OpenUWF.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
+pub mod config;
+pub mod error;
+pub mod ioctl;
+pub mod ipc;
+
+// Re-export primary types for ergonomic usage
+pub use config::{
+    AuthConfig, ExamConfig, MaintenanceConfig, OpenUwfConfig, OverlayConfig, ServiceConfig,
+    WatchdogConfig,
+};
+pub use error::{ConfigError, OuwfError, ProtocolError};
+pub use ioctl::{
+    ctl_code, OuwfAntiTamperReq, OuwfBasicReply, OuwfExtentReq, OuwfOverlayConfigReq,
+    OuwfOverlayStatsReply, OuwfSetStateReq, OuwfStatusReply, FILE_ANY_ACCESS,
+    FILE_DEVICE_OPENUWF, FILE_READ_DATA, FILE_READ_WRITE_ACCESS, FILE_WRITE_DATA,
+    IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT, IOCTL_OUWF_COMMIT_EXTENTS, IOCTL_OUWF_GET_OVERLAY_STATS,
+    IOCTL_OUWF_GET_STATUS, IOCTL_OUWF_SET_ANTITAMPER, IOCTL_OUWF_SET_NEXT_STATE,
+    IOCTL_OUWF_SET_OVERLAY_CONFIG, METHOD_BUFFERED, OUWF_PROTOCOL_MAGIC, OUWF_PROTOCOL_VERSION,
+};
+pub use ipc::{
+    decode_header, decode_payload, encode_frame, FilterStatusDto, IpcHeader, IpcMessageType,
+    IpcRequest, IpcResponse, OverlayTelemetryDto, VolumeStatusDto, OUWF_IPC_FRAME_HEADER_SIZE,
+    OUWF_IPC_MAGIC, OUWF_IPC_VERSION,
+};

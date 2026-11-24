@@ -1,0 +1,114 @@
+//! Unit tests for configuration validation and TOML serialization (Zero Hardcoding)
+//!
+//! Author: Ernedin Zajko <ezajko@root.ba>
+
+use openuwf_protocol::*;
+
+#[test]
+fn test_default_config_validity() {
+    let config = OpenUwfConfig::default();
+    assert!(config.validate().is_ok());
+
+    assert_eq!(config.service.pipe_name, r"\\.\pipe\OpenUWF_IPC");
+    assert_eq!(config.overlay.warning_threshold_percent, 80);
+    assert_eq!(config.overlay.critical_reboot_threshold_percent, 92);
+    assert_eq!(config.watchdog.poll_interval_ms, 2000);
+}
+
+#[test]
+fn test_overlay_threshold_validation() {
+    let mut config = OverlayConfig::default();
+
+    // Inverted thresholds: warning >= critical must fail
+    config.warning_threshold_percent = 95;
+    config.critical_reboot_threshold_percent = 90;
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "warning_threshold must be strictly less than critical_reboot_threshold"
+        ))
+    );
+
+    // Critical threshold > 98% must fail
+    config.warning_threshold_percent = 80;
+    config.critical_reboot_threshold_percent = 99;
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "critical_reboot_threshold cannot exceed 98% to prevent BSOD"
+        ))
+    );
+
+    // Tier 1 cache below 128 MB must fail
+    config.critical_reboot_threshold_percent = 92;
+    config.tier1_ram_cache_bytes = 64 * 1024 * 1024; // 64 MB
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "tier1_ram_cache_bytes must be at least 128 MB"
+        ))
+    );
+}
+
+#[test]
+fn test_service_config_pipe_validation() {
+    let mut config = ServiceConfig::default();
+
+    // Invalid pipe name prefix
+    config.pipe_name = String::from("invalid_pipe_name");
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "pipe_name must start with \\\\.\\pipe\\"
+        ))
+    );
+
+    // Invalid client count (0)
+    config.pipe_name = String::from(r"\\.\pipe\TestPipe");
+    config.max_concurrent_ipc_clients = 0;
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "max_concurrent_ipc_clients must be between 1 and 128"
+        ))
+    );
+}
+
+#[test]
+fn test_watchdog_config_validation() {
+    let mut config = WatchdogConfig::default();
+
+    // Polling under 250ms must fail
+    config.poll_interval_ms = 100;
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "poll_interval_ms cannot be lower than 250ms to prevent CPU saturation"
+        ))
+    );
+
+    // Critical reboot delay under 10s must fail
+    config.poll_interval_ms = 1000;
+    config.critical_reboot_delay_seconds = 5;
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "critical_reboot_delay_seconds must be at least 10s"
+        ))
+    );
+}
+
+#[test]
+fn test_toml_roundtrip_serialization() {
+    let config = OpenUwfConfig::default();
+    let toml_str = toml::to_string_pretty(&config).expect("TOML serialization must succeed");
+
+    assert!(toml_str.contains("pipe_name"));
+    assert!(toml_str.contains("warning_threshold_percent = 80"));
+
+    let deserialized: OpenUwfConfig =
+        toml::from_str(&toml_str).expect("TOML deserialization must succeed");
+
+    assert_eq!(config, deserialized);
+    assert!(deserialized.validate().is_ok());
+}
