@@ -163,6 +163,8 @@
 - **Citations & References:**
   - [docs/specs/07-lockfree-adaptive-radix-overlay.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/07-lockfree-adaptive-radix-overlay.md)
   - [Newton Ni et al., "Arctic: A Practical Lock-Free Adaptive Radix Tree", USENIX OSDI '26](https://www.usenix.org/system/files/osdi26-ni.pdf)
+  - [Arctic Open-Source Reference Implementation (Rust)](https://github.com/nwtnni/arctic)
+  - [Viktor Leis et al., "The Adaptive Radix Tree: ARTful Indexing for Main-Memory Databases", IEEE ICDE 2013](https://ieeexplore.ieee.org/document/6544830)
 
 ---
 
@@ -181,9 +183,6 @@
   - [docs/specs/06-hybrid-overlay-and-boot-immutability.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/06-hybrid-overlay-and-boot-immutability.md)
   - [Microsoft FSCTL_GET_RETRIEVAL_POINTERS Documentation](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_get_retrieval_pointers)
   - [Microsoft Storage Volumes Class GUID](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/system-defined-device-setup-classes-available-to-vendors)
-
-  - [Arctic Open-Source Reference Implementation (Rust)](https://github.com/nwtnni/arctic)
-  - [Viktor Leis et al., "The Adaptive Radix Tree: ARTful Indexing for Main-Memory Databases", IEEE ICDE 2013](https://ieeexplore.ieee.org/document/6544830)
 
 
 
