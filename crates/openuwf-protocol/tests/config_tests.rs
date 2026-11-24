@@ -43,7 +43,7 @@ fn test_mtls_config_validation() {
             "mTLS ca_certificate_path cannot be empty when mTLS is enabled"
         ))
     );
-    config.ca_certificate_path = String::from(r"C:\certs\ca.crt");
+    config.ca_certificate_path = String::from(r"%ProgramData%\OpenUWF\certs\ca.crt");
 
     // Missing server certificate path
     config.server_certificate_path = String::new();
@@ -53,7 +53,7 @@ fn test_mtls_config_validation() {
             "mTLS server_certificate_path cannot be empty when mTLS is enabled"
         ))
     );
-    config.server_certificate_path = String::from(r"C:\certs\node.crt");
+    config.server_certificate_path = String::from(r"%ProgramData%\OpenUWF\certs\node.crt");
 
     // Missing server private key path
     config.server_private_key_path = String::new();
@@ -63,6 +63,24 @@ fn test_mtls_config_validation() {
             "mTLS server_private_key_path cannot be empty when mTLS is enabled"
         ))
     );
+}
+
+#[test]
+fn test_expand_system_path() {
+    let template = r"%SystemDrive%\openuwf_swap.bin";
+    let expanded = expand_system_path(template);
+    assert!(!expanded.contains("%SystemDrive%"));
+    assert!(expanded.ends_with(r"\openuwf_swap.bin"));
+
+    let cert_template = r"%ProgramData%\OpenUWF\certs\ca.crt";
+    let expanded_cert = expand_system_path(cert_template);
+    assert!(!expanded_cert.contains("%ProgramData%"));
+    assert!(expanded_cert.ends_with(r"\OpenUWF\certs\ca.crt"));
+
+    let script_template = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe";
+    let expanded_script = expand_system_path(script_template);
+    assert!(!expanded_script.contains("%SystemRoot%"));
+    assert!(expanded_script.ends_with(r"\System32\WindowsPowerShell\v1.0\powershell.exe"));
 }
 
 #[test]

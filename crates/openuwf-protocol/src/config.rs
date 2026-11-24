@@ -104,7 +104,7 @@ impl Default for OverlayConfig {
             overlay_type: 2, // Hybrid
             tier1_ram_cache_bytes: 1024 * 1024 * 1024,      // 1 GB
             tier2_swap_file_bytes: 20 * 1024 * 1024 * 1024, // 20 GB
-            swap_file_path: String::from(r"C:\openuwf_swap.bin"),
+            swap_file_path: String::from(r"%SystemDrive%\openuwf_swap.bin"),
             warning_threshold_percent: 80,
             critical_reboot_threshold_percent: 92,
         }
@@ -215,7 +215,7 @@ impl Default for MaintenanceConfig {
             scheduled_cron: String::from("0 2 * * 3"), // 02:00 AM every Wednesday
             jitter_max_seconds: 900,                   // 15 minutes randomized delay
             script_runner_path: String::from(
-                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe",
             ),
             execution_timeout_seconds: 1800, // 30 minutes
         }
@@ -280,9 +280,9 @@ impl Default for MtlsConfig {
         Self {
             enabled: false,
             listen_port: 8443,
-            ca_certificate_path: String::from(r"C:\ProgramData\OpenUWF\certs\ca.crt"),
-            server_certificate_path: String::from(r"C:\ProgramData\OpenUWF\certs\node.crt"),
-            server_private_key_path: String::from(r"C:\ProgramData\OpenUWF\certs\node.key"),
+            ca_certificate_path: String::from(r"%ProgramData%\OpenUWF\certs\ca.crt"),
+            server_certificate_path: String::from(r"%ProgramData%\OpenUWF\certs\node.crt"),
+            server_private_key_path: String::from(r"%ProgramData%\OpenUWF\certs\node.key"),
             require_client_cert: true,
             allowed_client_common_names: Vec::new(),
         }
@@ -313,4 +313,26 @@ impl MtlsConfig {
         }
         Ok(())
     }
+}
+
+/// Safely expands system environment variable templates (e.g. `%SystemDrive%`, `%SystemRoot%`, `%ProgramData%`).
+///
+/// Prevents hardcoding drive letters (`C:\`) by dynamically resolving system locations.
+#[cfg(feature = "std")]
+pub fn expand_system_path(raw_path: &str) -> String {
+    let mut expanded = raw_path.to_string();
+
+    let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    let system_root = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("WINDIR"))
+        .unwrap_or_else(|_| format!("{system_drive}\\Windows"));
+    let program_data = std::env::var("ProgramData")
+        .unwrap_or_else(|_| format!("{system_drive}\\ProgramData"));
+
+    expanded = expanded.replace("%SystemDrive%", &system_drive);
+    expanded = expanded.replace("%SystemRoot%", &system_root);
+    expanded = expanded.replace("%WINDIR%", &system_root);
+    expanded = expanded.replace("%ProgramData%", &program_data);
+
+    expanded
 }

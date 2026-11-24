@@ -15,6 +15,8 @@ pub mod ioctl;
 pub mod ipc;
 
 // Re-export primary types for ergonomic usage
+#[cfg(feature = "std")]
+pub use config::expand_system_path;
 pub use config::{
     AuthConfig, ExamConfig, MaintenanceConfig, MtlsConfig, OpenUwfConfig, OverlayConfig,
     ServiceConfig, WatchdogConfig,

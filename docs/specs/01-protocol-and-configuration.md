@@ -351,11 +351,21 @@ pub struct OverlayTelemetryDto {
 
 ---
 
-## 4. Universal Configuration Schemas (Zero Hardcoding)
+## 4. Universal Configuration Schemas (Zero Hardcoding & Dynamic Path Expansion)
 
 Every configuration block supports serialization (TOML/JSON), environment overrides, explicit validation, and documented `Default` implementations.
 
-### 4.1 Root Configuration (`OpenUwfConfig`)
+### 4.1 Strict Prohibition of Hardcoded Drive Letters & Paths
+In accordance with the **Zero Hardcoding Mandate**, configuration defaults and user settings **must never hardcode drive letter `C:\` or absolute OS filesystem roots**. Windows installations frequently reside on alternate drive letters (`D:\`, `X:\` in WinPE, dual-boot, or VHD boot).
+
+All filesystem paths in OpenUWF configuration support **System Environment Variable Templates** (e.g. `%SystemDrive%`, `%ProgramData%`, `%SystemRoot%`, `%WINDIR%`). OpenUWF provides safe, deterministic runtime resolution via `expand_system_path()`.
+
+Standard template placeholders:
+- `%SystemDrive%`: Target operating system drive letter (e.g. `C:`, `D:`).
+- `%ProgramData%`: Centralized application data root (e.g. `%SystemDrive%\ProgramData`).
+- `%SystemRoot%`: Operating system root directory (e.g. `%SystemDrive%\Windows`).
+
+### 4.2 Root Configuration (`OpenUwfConfig`)
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -449,7 +459,7 @@ impl Default for OverlayConfig {
             overlay_type: 2, // Hybrid
             tier1_ram_cache_bytes: 1024 * 1024 * 1024,      // 1 GB
             tier2_swap_file_bytes: 20 * 1024 * 1024 * 1024, // 20 GB
-            swap_file_path: String::from(r"C:\openuwf_swap.bin"),
+            swap_file_path: String::from(r"%SystemDrive%\openuwf_swap.bin"),
             warning_threshold_percent: 80,
             critical_reboot_threshold_percent: 92,
         }
@@ -539,8 +549,10 @@ impl Default for MaintenanceConfig {
         Self {
             scheduled_cron: String::from("0 2 * * 3"), // 02:00 AM every Wednesday
             jitter_max_seconds: 900,                   // 15 minutes randomized delay
-            script_runner_path: String::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
-            execution_timeout_seconds: 1800,           // 30 minutes
+            script_runner_path: String::from(
+                r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe",
+            ),
+            execution_timeout_seconds: 1800, // 30 minutes
         }
     }
 }
@@ -596,9 +608,9 @@ impl Default for MtlsConfig {
         Self {
             enabled: false,
             listen_port: 8443,
-            ca_certificate_path: String::from(r"C:\ProgramData\OpenUWF\certs\ca.crt"),
-            server_certificate_path: String::from(r"C:\ProgramData\OpenUWF\certs\node.crt"),
-            server_private_key_path: String::from(r"C:\ProgramData\OpenUWF\certs\node.key"),
+            ca_certificate_path: String::from(r"%ProgramData%\OpenUWF\certs\ca.crt"),
+            server_certificate_path: String::from(r"%ProgramData%\OpenUWF\certs\node.crt"),
+            server_private_key_path: String::from(r"%ProgramData%\OpenUWF\certs\node.key"),
             require_client_cert: true,
             allowed_client_common_names: Vec::new(),
         }
