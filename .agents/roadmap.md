@@ -75,6 +75,7 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
 - [ ] **Task 3.3:** Configure `SERVICE_BOOT_START` attachment for system partition (`C:`).
 - [ ] **Task 3.4:** Suppress Fast Startup (`HiberbootEnabled = 0`) and intercept power hibernation IRPs.
 - [ ] **Task 3.5:** Implement Thaw-for-N-Reboots counter persistence.
+- [ ] **Task 3.6:** Upgrade in-memory translation engine to Lock-Free Adaptive Radix Tree (Arctic architecture, Spec 07) for high-IOPS NVMe scaling and sparse 64-bit LBA indexing.
 
 ---
 

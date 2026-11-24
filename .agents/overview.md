@@ -147,4 +147,24 @@
   - [Microsoft Storage Filter Drivers Architecture](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/storage-filter-drivers)
   - [Microsoft ExAllocatePool2 Reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exallocatepool2)
 
+---
+
+### ADR-009: Lock-Free Adaptive Radix Tree (Arctic Architecture) for High-IOPS NVMe Scaling
+- **Date:** 2026-11-24
+- **Status:** Accepted (Roadmap: Milestone 3 & Production Driver Layer)
+- **Context:**
+  Modern enterprise workstations and hypervisor VMs utilize PCIe 4.0/5.0 NVMe storage subsystems capable of exceeding 1,000,000 IOPS with 16–64 concurrent CPU cores. Under these workloads, traditional kernel synchronization (single `KSPIN_LOCK` or `ERESOURCE`) causes core serialization at `DISPATCH_LEVEL`, latency spikes, and read starvation. Furthermore, indexing a sparse 64-bit LBA space across multi-terabyte drives with a fixed multi-level radix table either imposes rigid capacity boundaries (such as the 4 GB PoC limit) or wastes non-paged kernel pool memory on unallocated intermediate levels.
+- **Decision:** Adopt the **Arctic Lock-Free Adaptive Radix Tree (ART)** architecture (published in USENIX OSDI '26 by Newton Ni et al.) as the production scaling model for `openuwf.sys`:
+  - **Dynamic Node Adaptation:** Nodes adapt dynamically between `Node4`, `Node16` (SIMD-accelerated), `Node48`, and `Node256` based on key density, minimizing non-paged pool footprint across sparse 64-bit disk LBA ranges.
+  - **Freezing-Based Coordination Protocol:** Writers coordinate structural adaptations (node growth and splitting) without mutexes or spinlocks by marking target nodes as *frozen* (immutable) and cooperatively completing node migrations via atomic Compare-And-Swap (CAS).
+  - **Wait-Free Linearizable Reads:** Storage read requests (`IRP_MJ_READ`) traverse atomic pointers without acquiring locks, retrying, or waiting on concurrent writes.
+  - **Kernel-Mode SMR Pipeline:** Adapts user-mode Safe Memory Reclamation to Windows Non-Paged Pool (`ExAllocatePool2` with tag `'FWUO'`) using Windows interlocked S-Lists (`SLIST_HEADER`) synchronized with DPC quiescent intervals.
+  - **Phased Deployment:** Milestone 2 maintains the deterministic Two-Level Radix Table (ADR-008) for rapid baseline verification on partition `D:`. Milestone 3 upgrades the core translation engine to the Arctic Lock-Free ART architecture for full multi-terabyte system drive (`C:`) deployment.
+- **Citations & References:**
+  - [docs/specs/07-lockfree-adaptive-radix-overlay.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/07-lockfree-adaptive-radix-overlay.md)
+  - [Newton Ni et al., "Arctic: A Practical Lock-Free Adaptive Radix Tree", USENIX OSDI '26](https://www.usenix.org/system/files/osdi26-ni.pdf)
+  - [Arctic Open-Source Reference Implementation (Rust)](https://github.com/nwtnni/arctic)
+  - [Viktor Leis et al., "The Adaptive Radix Tree: ARTful Indexing for Main-Memory Databases", IEEE ICDE 2013](https://ieeexplore.ieee.org/document/6544830)
+
+
 
