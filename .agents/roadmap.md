@@ -40,14 +40,14 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
   - Atomic Git commit: `feat(ouwfctl): implement administrative CLI argument parser and IPC client`.
 
 ### Phase 1.3: Session 0 System Service & Native UWF Backend
-- [ ] **Task 1.3.1 (Specification):**
+- [x] **Task 1.3.1 (Specification):**
   - Author formal specification: `docs/specs/03-service-and-native-backend.md`.
   - Specify `WriteFilterBackend` trait and generic `MaintenanceRunner` hook.
-- [ ] **Task 1.3.2 (Test Design & Implementation):**
+- [x] **Task 1.3.2 (Test Design & Implementation):**
   - Implement Named Pipe IPC server with DACL security enforcement.
   - Implement `NativeMsUwfBackend` querying `root\standardcimv2\embedded`.
   - Implement abstract `MaintenanceRunner` (script trigger).
-- [ ] **Task 1.3.3 (Verification & Commit):**
+- [x] **Task 1.3.3 (Verification & Commit):**
   - Atomic Git commit: `feat(service): implement Session 0 service with native UWF backend`.
 
 ### Phase 1.4: Native Win32 Administration UI (`OpenUWF-UI`)

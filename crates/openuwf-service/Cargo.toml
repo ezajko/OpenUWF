@@ -1,0 +1,20 @@
+[package]
+name = "openuwf-service"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Session 0 SYSTEM Windows Service, IPC Server & Management Engine for OpenUWF"
+
+[dependencies]
+openuwf-protocol = { path = "../openuwf-protocol" }
+clap = { workspace = true }
+serde = { workspace = true, features = ["std"] }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+
+[dev-dependencies]

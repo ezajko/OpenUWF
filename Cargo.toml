@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/openuwf-protocol",
     "crates/ouwfctl",
+    "crates/openuwf-service",
 ]
 
 [workspace.package]
