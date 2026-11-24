@@ -16,8 +16,8 @@ pub mod ipc;
 
 // Re-export primary types for ergonomic usage
 pub use config::{
-    AuthConfig, ExamConfig, MaintenanceConfig, OpenUwfConfig, OverlayConfig, ServiceConfig,
-    WatchdogConfig,
+    AuthConfig, ExamConfig, MaintenanceConfig, MtlsConfig, OpenUwfConfig, OverlayConfig,
+    ServiceConfig, WatchdogConfig,
 };
 pub use error::{ConfigError, OuwfError, ProtocolError};
 pub use ioctl::{

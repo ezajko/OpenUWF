@@ -3,7 +3,7 @@
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 #[cfg(not(feature = "std"))]
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,7 @@ pub struct OpenUwfConfig {
     pub auth: AuthConfig,
     pub maintenance: MaintenanceConfig,
     pub exam: ExamConfig,
+    pub mtls: MtlsConfig,
 }
 
 impl Default for OpenUwfConfig {
@@ -29,6 +30,7 @@ impl Default for OpenUwfConfig {
             auth: AuthConfig::default(),
             maintenance: MaintenanceConfig::default(),
             exam: ExamConfig::default(),
+            mtls: MtlsConfig::default(),
         }
     }
 }
@@ -41,6 +43,7 @@ impl OpenUwfConfig {
         self.auth.validate()?;
         self.maintenance.validate()?;
         self.exam.validate()?;
+        self.mtls.validate()?;
         Ok(())
     }
 }
@@ -256,6 +259,57 @@ impl ExamConfig {
             return Err(ConfigError::InvalidValue(
                 "process_poll_interval_ms cannot be below 20ms",
             ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MtlsConfig {
+    pub enabled: bool,
+    pub listen_port: u16,
+    pub ca_certificate_path: String,
+    pub server_certificate_path: String,
+    pub server_private_key_path: String,
+    pub require_client_cert: bool,
+    pub allowed_client_common_names: Vec<String>,
+}
+
+impl Default for MtlsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen_port: 8443,
+            ca_certificate_path: String::from(r"C:\ProgramData\OpenUWF\certs\ca.crt"),
+            server_certificate_path: String::from(r"C:\ProgramData\OpenUWF\certs\node.crt"),
+            server_private_key_path: String::from(r"C:\ProgramData\OpenUWF\certs\node.key"),
+            require_client_cert: true,
+            allowed_client_common_names: Vec::new(),
+        }
+    }
+}
+
+impl MtlsConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.enabled {
+            if self.listen_port == 0 {
+                return Err(ConfigError::InvalidValue("mTLS listen_port cannot be 0"));
+            }
+            if self.ca_certificate_path.is_empty() {
+                return Err(ConfigError::InvalidValue(
+                    "mTLS ca_certificate_path cannot be empty when mTLS is enabled",
+                ));
+            }
+            if self.server_certificate_path.is_empty() {
+                return Err(ConfigError::InvalidValue(
+                    "mTLS server_certificate_path cannot be empty when mTLS is enabled",
+                ));
+            }
+            if self.server_private_key_path.is_empty() {
+                return Err(ConfigError::InvalidValue(
+                    "mTLS server_private_key_path cannot be empty when mTLS is enabled",
+                ));
+            }
         }
         Ok(())
     }

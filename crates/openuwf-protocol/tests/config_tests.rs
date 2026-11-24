@@ -13,6 +13,56 @@ fn test_default_config_validity() {
     assert_eq!(config.overlay.warning_threshold_percent, 80);
     assert_eq!(config.overlay.critical_reboot_threshold_percent, 92);
     assert_eq!(config.watchdog.poll_interval_ms, 2000);
+    assert!(!config.mtls.enabled);
+    assert_eq!(config.mtls.listen_port, 8443);
+}
+
+#[test]
+fn test_mtls_config_validation() {
+    let mut config = MtlsConfig::default();
+    // Default disabled state is always valid
+    assert!(config.validate().is_ok());
+
+    // Enable mTLS with valid defaults
+    config.enabled = true;
+    assert!(config.validate().is_ok());
+
+    // Invalid port 0
+    config.listen_port = 0;
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue("mTLS listen_port cannot be 0"))
+    );
+    config.listen_port = 8443;
+
+    // Missing CA certificate path
+    config.ca_certificate_path = String::new();
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "mTLS ca_certificate_path cannot be empty when mTLS is enabled"
+        ))
+    );
+    config.ca_certificate_path = String::from(r"C:\certs\ca.crt");
+
+    // Missing server certificate path
+    config.server_certificate_path = String::new();
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "mTLS server_certificate_path cannot be empty when mTLS is enabled"
+        ))
+    );
+    config.server_certificate_path = String::from(r"C:\certs\node.crt");
+
+    // Missing server private key path
+    config.server_private_key_path = String::new();
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::InvalidValue(
+            "mTLS server_private_key_path cannot be empty when mTLS is enabled"
+        ))
+    );
 }
 
 #[test]
