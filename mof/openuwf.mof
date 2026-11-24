@@ -150,3 +150,44 @@ class UWF_Overlay
     [Description("Sets the critical reboot threshold percentage")]
     uint32 SetCriticalThreshold([in] uint32 Percentage);
 };
+
+// ----------------------------------------------------------------------------
+// 6. OpenUWF_Lockdown Class Definition
+// ----------------------------------------------------------------------------
+[dynamic, provider("OpenUwfWmiProvider"), Description("OpenUWF Workstation Lockdown and Security Framework Management")]
+class OpenUWF_Lockdown
+{
+    [key, read, Description("Unique singleton identifier")]
+    string Id;
+
+    [read, Description("Current lockdown state: UNLOCKED, VALIDATING, LOCKED, BREAK_GLASS, TERMINATING")]
+    string State;
+
+    [read, Description("Name of currently applied LockdownProfile (if active)")]
+    string ActiveProfile;
+
+    [read, Description("Seconds remaining for current timed session (0 if indefinite)")]
+    uint32 SecondsRemaining;
+
+    [Description("Applies a named or custom lockdown profile")]
+    uint32 ApplyProfile(
+        [in, Description("Target profile name or raw TOML/JSON configuration")] string ProfilePayload
+    );
+
+    [Description("Releases active lockdown session with administrative credentials")]
+    uint32 ReleaseLockdown(
+        [in, Description("Optional authorization token or passphrase")] string AuthToken
+    );
+
+    [Description("Emergency break-glass unlock via proctor PIN or TOTP")]
+    uint32 BreakGlass(
+        [in, Description("Emergency secret or one-time token")] string Secret
+    );
+
+    [Description("Executes pre-flight compliance check against profile")]
+    uint32 CheckReadiness(
+        [in, Description("Profile to validate against")] string ProfilePayload,
+        [out, Description("JSON serialized pre-flight verification report")] string ReportJson
+    );
+};
+

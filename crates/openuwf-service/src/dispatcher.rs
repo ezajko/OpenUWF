@@ -6,14 +6,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use openuwf_protocol::lockdown::{LockdownState, PreFlightReport};
 use openuwf_protocol::{AuthConfig, IpcRequest, IpcResponse, OuwfError};
 
 use crate::backend::WriteFilterBackend;
+use crate::lockdown::LockdownCoordinator;
 use crate::maintenance::MaintenanceRunner;
 
 pub struct IpcDispatcher {
     backend: Arc<dyn WriteFilterBackend>,
     maintenance: Arc<MaintenanceRunner>,
+    lockdown: Option<Arc<Mutex<dyn LockdownCoordinator>>>,
     auth_config: AuthConfig,
     active_tokens: Mutex<Vec<([u8; 32], u64)>>,
     failed_attempts: Mutex<u32>,
@@ -29,11 +32,17 @@ impl IpcDispatcher {
         Self {
             backend,
             maintenance,
+            lockdown: None,
             auth_config,
             active_tokens: Mutex::new(Vec::new()),
             failed_attempts: Mutex::new(0),
             lockout_until: AtomicU64::new(0),
         }
+    }
+
+    pub fn with_lockdown(mut self, lockdown: Arc<Mutex<dyn LockdownCoordinator>>) -> Self {
+        self.lockdown = Some(lockdown);
+        self
     }
 
     pub fn dispatch(&self, request: &IpcRequest) -> Result<IpcResponse, OuwfError> {
@@ -80,6 +89,86 @@ impl IpcDispatcher {
                 Ok(IpcResponse::Success)
             }
             IpcRequest::SetExamMode { .. } => Ok(IpcResponse::Success),
+            IpcRequest::ApplyLockdownProfile { profile } => {
+                if let Some(coord) = &self.lockdown {
+                    coord
+                        .lock()
+                        .map_err(|_| OuwfError::AuthenticationFailed)?
+                        .apply_profile(profile.clone())?;
+                    Ok(IpcResponse::Success)
+                } else {
+                    Ok(IpcResponse::Success)
+                }
+            }
+            IpcRequest::ReleaseLockdown { auth_token } => {
+                if let Some(coord) = &self.lockdown {
+                    coord
+                        .lock()
+                        .map_err(|_| OuwfError::AuthenticationFailed)?
+                        .release(auth_token.as_deref())?;
+                    Ok(IpcResponse::Success)
+                } else {
+                    Ok(IpcResponse::Success)
+                }
+            }
+            IpcRequest::BreakGlassLockdown { secret } => {
+                if let Some(coord) = &self.lockdown {
+                    coord
+                        .lock()
+                        .map_err(|_| OuwfError::AuthenticationFailed)?
+                        .break_glass(secret)?;
+                    Ok(IpcResponse::Success)
+                } else {
+                    Ok(IpcResponse::Success)
+                }
+            }
+            IpcRequest::QueryLockdownStatus => {
+                if let Some(coord) = &self.lockdown {
+                    let c = coord.lock().map_err(|_| OuwfError::AuthenticationFailed)?;
+                    let state = c.current_state();
+                    let profile = c.active_profile();
+                    let seconds_remaining = match &state {
+                        LockdownState::Locked {
+                            expires_at_utc: Some(expires),
+                            ..
+                        } => {
+                            let now = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs();
+                            if *expires > now {
+                                Some(*expires - now)
+                            } else {
+                                Some(0)
+                            }
+                        }
+                        _ => None,
+                    };
+                    Ok(IpcResponse::LockdownStatus {
+                        state,
+                        active_profile: profile,
+                        seconds_remaining,
+                    })
+                } else {
+                    Ok(IpcResponse::LockdownStatus {
+                        state: LockdownState::Unlocked,
+                        active_profile: None,
+                        seconds_remaining: None,
+                    })
+                }
+            }
+            IpcRequest::CheckPreFlight { profile } => {
+                if let Some(coord) = &self.lockdown {
+                    let report = coord
+                        .lock()
+                        .map_err(|_| OuwfError::AuthenticationFailed)?
+                        .check_readiness(profile)?;
+                    Ok(IpcResponse::PreFlightReport(report))
+                } else {
+                    let report = PreFlightReport::new(profile.name.clone(), Vec::new(), 0);
+                    Ok(IpcResponse::PreFlightReport(report))
+                }
+            }
         }
     }
 

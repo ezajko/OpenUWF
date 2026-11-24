@@ -1,0 +1,641 @@
+# OpenUWF Technical Specification: 09 — Generalized Workstation Lockdown Framework
+
+**Author:** Ernedin Zajko <ezajko@root.ba>  
+**Status:** Approved Formal Specification  
+**Subsystem:** `crates/openuwf-protocol`, `crates/openuwf-service`, `crates/openuwf-ctl`, `crates/openuwf-ui`  
+**Target:** Session 0 System Service, Session 1+ Desktop Shell, Windows 10/11 (Pro, Home, Enterprise)  
+
+---
+
+## 1. Executive Summary & Problem Statement
+
+Workstation state immutability via OpenUWF guarantees clean reboot-to-restore rollback across all Windows editions. However, operational environments such as **academic testing laboratories, public access kiosks, banking/financial teller terminals, cyber defense ranges, and secure multi-tenant workstations** require active runtime isolation and containment while the operating system is running.
+
+### 1.1 The Pitfalls of "Exam Mode" Monoliths
+Traditional academic lockdown utilities (e.g., Safe Exam Browser, Respondus LockDown Browser) and proprietary lab management suites (e.g., Faronics Anti-Executable, Deep Freeze Kiosk) treat workstation restriction as an inflexible, hardcoded, exam-specific silo. This approach introduces major engineering and operational deficiencies:
+1. **Domain Inflexibility:** Features like USB blocking or network restriction cannot be repurposed for public library terminals, conference presentation systems, or secure developer sandboxes.
+2. **Hardcoded Configurations:** Binary allowlists, timeout values, network URLs, and display resolutions are frequently hardcoded or locked behind proprietary cloud dashboards.
+3. **Fragile Host Hooks:** User-mode only hooks are easily bypassed via secondary virtualized subsystems (WSL2, Hyper-V, Sandboxie), secondary monitors, hardware capture cards, or network side-channels (DoH/DoT).
+
+### 1.2 The Generalized Lockdown Framework Solution
+OpenUWF addresses these challenges by introducing a **modular, profile-driven Workstation Lockdown Framework**.
+
+Rather than treating lockdown as a monolithic "Exam Mode", OpenUWF abstracts restriction into **seven orthogonal enforcement subdomains**. Specific operating scenarios (such as an academic exam, a public library kiosk, or a local software lab) are defined purely as declarative, typed configuration profiles (`LockdownProfile`) deserializable from TOML or JSON:
+
+$$\text{LockdownProfile} = \langle \mathcal{N}_{\text{Net}}, \mathcal{P}_{\text{Periph}}, \mathcal{E}_{\text{Exec}}, \mathcal{D}_{\text{Desktop}}, \mathcal{G}_{\text{Env}}, \mathcal{W}_{\text{Work}}, \mathcal{S}_{\text{Session}} \rangle$$
+
+All parameters strictly adhere to the **Zero Hardcoding Mandate**, guaranteeing that paths, ports, timeouts, thresholds, and limits are configurable with validated defaults.
+
+---
+
+## 2. Architecture & Subdomain Decomposition
+
+The Lockdown Framework is managed in Session 0 by `OpenUWFService.exe` and coordinated with Session 1+ user desktop sessions through secured IPC.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           Declarative Profile (TOML)                        │
+│                (e.g., academic-exam.toml, public-kiosk.toml)                 │
+└──────────────────────────────────────┬──────────────────────────────────────┘
+                                       │ Deserialization & Validation
+                                       ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│             LockdownCoordinator (Session 0 - OpenUWFService.exe)             │
+│                     State: UNLOCKED  <───>  LOCKED                          │
+└──────┬──────────┬──────────┬──────────┬──────────┬──────────┬───────────────┘
+       │          │          │          │          │          │
+       ▼          ▼          ▼          ▼          ▼          ▼
+ ┌──────────┐┌──────────┐┌──────────┐┌──────────┐┌──────────┐┌────────────────┐
+ │Subdomain ││Subdomain ││Subdomain ││Subdomain ││Subdomain ││ Subdomain 1.6: │
+ │1.1:      ││1.2:      ││1.3:      ││1.4:      ││1.5:      ││ Ephemeral      │
+ │Network   ││Peripheral││Process   ││Desktop   ││Environ-  ││ Workspace &    │
+ │Contain-  ││Control   ││Sentinel  ││Shell &   ││ment &    ││ Egress Emitter │
+ │ment (WFP)││(PnP/Dev) ││(ETW/Jobs)││Input Hook││Privacy   ││ (Scratchpad)   │
+ └──────────┘└──────────┘└──────────┘└──────────┘└──────────┘└────────────────┘
+```
+
+---
+
+## 3. Subdomain Specifications & Enforcement Mechanics
+
+### 3.1 Subdomain 1.1: Network Containment Engine (WFP)
+Enforces Layer 3 and Layer 4 stateful packet inspection in pure Rust using the Windows Filtering Platform (`fwpmu.dll`).
+
+1. **Traffic Filter Modes:**
+   - `AllowAll`: Engine is dormant.
+   - `BlockAllExceptWhitelist`: Default outbound and inbound action is `FWP_ACTION_BLOCK`. Only explicit IP CIDRs, FQDN caches, and essential system ports are permitted.
+   - `BlockBlacklisted`: Default outbound is permitted; configured subnets or ports are dropped.
+2. **DNS Hardening & Anti-Bypass Shield:**
+   - Forces all DNS resolution through designated local DNS servers (UDP/TCP 53).
+   - **DoH / DoT Suppression:** Explicitly blocks outbound traffic to well-known public DNS-over-HTTPS and DNS-over-TLS endpoints (Cloudflare `1.1.1.1`, Google `8.8.8.8`, Quad9 `9.9.9.9` on TCP 443 / TCP 853) to prevent bypassing local filtering.
+3. **Lateral Network Isolation (LAN Peer-to-Peer Block):**
+   - Automatically drops LLMNR (port 5355), NetBIOS Name Service (port 137), mDNS (port 5353), and subnet multicast/broadcast traffic, isolating workstations in the same room.
+4. **Tunnel & Proxy Suppression:**
+   - Blocks standard VPN ports (WireGuard UDP 51820, OpenVPN UDP 1194, IPsec IKEv2 UDP 500/4500) and proxy listener ports.
+
+### 3.2 Subdomain 1.2: Peripheral & Hardware Policy Engine
+Controls external hardware interfaces through Windows SetupAPI and PnP device notifications.
+
+1. **USB Storage Device Interception:**
+   - Registers for `GUID_DEVINTERFACE_DISK` notifications.
+   - Intercepts and rejects USB Mass Storage Class (`USBSTOR`) device instantiation.
+   - Strictly preserves Human Interface Devices (HID keyboards, mice, trackballs, assistive tech) and audio output devices.
+2. **Display Topology & Capture Card Guard:**
+   - Queries display topologies using `EnumDisplayMonitors` and `EnumDisplayDevicesW`.
+   - In single-display mode: detects secondary monitors, projector links, virtual display drivers, or HDMI capture cards (e.g., Elgato, Cam Link). Blanks unauthorized secondary displays or fails lockdown initialization.
+3. **Wireless & External Interfaces:**
+   - Blocks Bluetooth Object Exchange (OBEX) and Personal Area Networking (PAN).
+   - Blocks Wi-Fi Direct (Virtual Wi-Fi adapter ad-hoc grouping).
+   - Intercepts or disables the Windows Print Spooler (`spoolsv.exe`).
+
+### 3.3 Subdomain 1.3: Process Sentinel & Execution Containment Engine
+Monitors process creation in real-time, executing policy containment.
+
+1. **Execution Modes:**
+   - `AllowlistOnly`: Only explicitly declared binaries (by basename, path template, or SHA-256 hash) may execute. All other process creation attempts are terminated within 50 ms.
+   - `Denylist`: Prohibited binaries (chat clients, debuggers, screen recorders, cheating utilities) are terminated upon creation.
+   - `Disabled`: No process interception active.
+2. **Virtualization & Subsystem Containment (Anti-VM / Anti-WSL):**
+   - Detects and halts execution of virtualization processes: `vmwp.exe` (Hyper-V), `wsl.exe` / `vmmem` (WSL2), `WindowsSandboxClient.exe`, `VirtualBoxVM.exe`, `vmware-vmx.exe`.
+   - Optional bare-metal enforcement check: Inspects CPUID hypervisor bit and SMBIOS strings to verify the workstation is running on physical hardware.
+3. **Kiosk Process Watchdog:**
+   - In kiosk profiles, monitors the primary allowlisted application. If the process exits unexpectedly, the watchdog automatically restarts it within a configurable timeout.
+
+### 3.4 Subdomain 1.4: Desktop Shell & User Input Containment Engine
+Enforces desktop user interface containment in user sessions.
+
+1. **Low-Level Keyboard Hook (`WH_KEYBOARD_LL`):**
+   - Implemented in `OpenUWF-UI.exe` or session helper.
+   - Intercepts and swallows: `WinKey`, `Alt+Tab`, `Alt+F4`, `Ctrl+Esc`, `Ctrl+Shift+Esc`, `Alt+Space`, and `PrintScreen` (`VK_SNAPSHOT`).
+2. **System Policy Configuration:**
+   - Programmatically enforces policies under `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System`:
+     - `DisableTaskMgr = 1`
+     - `DisableLockWorkstation = 1`
+     - `DisableChangePassword = 1`
+     - `HideFastUserSwitching = 1`
+3. **Display Affinity & Anti-Screen Capture:**
+   - Calls `SetWindowDisplayAffinity(hwnd, WDA_MONITOR)` on the active shell/exam window. DWM renders the window as solid black to all screen-capture software (OBS Studio, Snipping Tool, Discord screen share).
+4. **Clipboard Quarantine:**
+   - Automatically empties the clipboard (`EmptyClipboard`) on window focus loss.
+5. **On-Screen Security Watermark:**
+   - Renders a semi-transparent watermark containing machine hostname, logged-in user, and active timestamp across the screen to deter physical smartphone photography.
+
+### 3.5 Subdomain 1.5: Environmental & Hardware Privacy Guard Engine
+Manages system hardware states for session integrity.
+
+1. **Microphone Mute Enforcement:**
+   - Uses Windows Core Audio APIs (`IAudioEndpointVolume::SetMute`) to mute all audio recording endpoints. Automatically re-mutes if unmuted by an application.
+2. **Power & Sleep Interception:**
+   - Calls `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)` to prevent standby, sleep, screensavers, or lid-close sleep actions.
+3. **Pre-Flight Readiness Check:**
+   - Provides a diagnostic pre-check (`ouwfctl lock check --profile <NAME>`) verifying write filter status, peripheral compliance, absence of prohibited processes, and gateway connectivity.
+
+### 3.6 Subdomain 1.6: Ephemeral Workspace Ingress & Egress Engine
+Facilitates controlled student/user file handling for technical exams and coding labs.
+
+1. **Scratchpad Workspace:**
+   - Dynamically provisions a clean working directory (e.g., `%SystemDrive%\LockdownWorkspace`) with no hardcoded paths.
+2. **Asset Ingress (Seeding):**
+   - Automatically extracts initial project templates or instructions from a local archive or network share.
+3. **Asset Egress (Submission & Archiving):**
+   - Upon session release, compresses the scratchpad into an encrypted SHA-256 tagged ZIP archive, transmits it to a configured HTTP/WebDAV/SMB endpoint, and purges the directory prior to the write filter reboot-restore.
+
+### 3.7 Subdomain 1.7: Session State Machine & Security Telemetry
+Coordinates state transitions and tamper auditing.
+
+```
+       ┌──────────┐
+       │ Unlocked │
+       └────┬─────┘
+            │ ApplyProfile(profile)
+            ▼
+       ┌──────────┐ Pre-flight fails
+       │Validating├─────────────────┐
+       └────┬─────┘                 │
+            │ Pre-flight passes     │
+            ▼                       │
+       ┌──────────┐                 │
+       │  Locked  │                 │
+       └──┬─┬─┬───┘                 │
+          │ │ │                     │
+ Timeout  │ │ │ Break-Glass         │
+ Expired  │ │ │ Token               │
+          │ │ └───────────┐         │
+          │ │ Release     │         │
+          │ │ Normal      │         │
+          ▼ ▼             ▼         ▼
+     ┌───────────┐ ┌────────────┐ ┌──────────┐
+     │Terminating│ │ BreakGlass │ │ Unlocked │
+     └─────┬─────┘ └──────┬─────┘ └──────────┘
+           │              │
+           ▼              ▼
+     [Reboot / Restore / Maintain]
+```
+
+---
+
+## 4. Rust Data Contracts & Configuration Structures
+
+The following typed structures are placed in `crates/openuwf-protocol/src/lockdown/`:
+
+### 4.1 Root Profile: `LockdownProfile`
+
+```rust
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LockdownProfile {
+    pub name: String,
+    pub description: String,
+    pub network: NetworkPolicy,
+    pub peripherals: PeripheralPolicy,
+    pub execution: ExecutionPolicy,
+    pub desktop: DesktopPolicy,
+    pub environment: EnvironmentPolicy,
+    pub workspace: WorkspacePolicy,
+    pub session: SessionPolicy,
+}
+```
+
+### 4.2 Network Policy Contracts (`network.rs`)
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TrafficFilterMode {
+    #[default]
+    AllowAll,
+    BlockAllExceptWhitelist,
+    BlockBlacklisted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetworkPolicy {
+    pub mode: TrafficFilterMode,
+    pub allowed_hosts: Vec<String>,
+    pub allowed_subnets: Vec<String>,
+    pub allowed_ports: Vec<u16>,
+    pub block_doh_dot: bool,
+    pub isolate_lan: bool,
+    pub block_vpn: bool,
+    pub internal_dns_servers: Vec<String>,
+}
+
+impl Default for NetworkPolicy {
+    fn default() -> Self {
+        Self {
+            mode: TrafficFilterMode::AllowAll,
+            allowed_hosts: Vec::new(),
+            allowed_subnets: Vec::new(),
+            allowed_ports: vec![53, 80, 443, 123],
+            block_doh_dot: true,
+            isolate_lan: true,
+            block_vpn: true,
+            internal_dns_servers: Vec::new(),
+        }
+    }
+}
+```
+
+### 4.3 Peripheral Policy Contracts (`peripheral.rs`)
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DisplayTopologyPolicy {
+    #[default]
+    AllowAny,
+    EnforceSingleDisplay,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeripheralPolicy {
+    pub block_usb_storage: bool,
+    pub allow_hid: bool,
+    pub display_policy: DisplayTopologyPolicy,
+    pub block_bluetooth_transfer: bool,
+    pub block_wifi_direct: bool,
+    pub block_print_spooler: bool,
+}
+
+impl Default for PeripheralPolicy {
+    fn default() -> Self {
+        Self {
+            block_usb_storage: true,
+            allow_hid: true,
+            display_policy: DisplayTopologyPolicy::EnforceSingleDisplay,
+            block_bluetooth_transfer: true,
+            block_wifi_direct: true,
+            block_print_spooler: true,
+        }
+    }
+}
+```
+
+### 4.4 Execution Policy Contracts (`process.rs`)
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ExecutionContainmentMode {
+    #[default]
+    Disabled,
+    AllowlistOnly,
+    Denylist,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitoredBinary {
+    pub executable_name: String,
+    pub path_pattern: Option<String>,
+    pub expected_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionPolicy {
+    pub mode: ExecutionContainmentMode,
+    pub binaries: Vec<MonitoredBinary>,
+    pub block_virtualization: bool,
+    pub enforce_bare_metal: bool,
+    pub kiosk_primary_binary: Option<String>,
+    pub auto_respawn_kiosk: bool,
+    pub respawn_delay_ms: u32,
+}
+
+impl Default for ExecutionPolicy {
+    fn default() -> Self {
+        Self {
+            mode: ExecutionContainmentMode::Disabled,
+            binaries: Vec::new(),
+            block_virtualization: true,
+            enforce_bare_metal: false,
+            kiosk_primary_binary: None,
+            auto_respawn_kiosk: false,
+            respawn_delay_ms: 1000,
+        }
+    }
+}
+```
+
+### 4.5 Desktop Policy Contracts (`desktop.rs`)
+
+```rust
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DesktopPolicy {
+    pub suppress_system_hotkeys: bool,
+    pub disable_task_manager: bool,
+    pub disable_lock_workstation: bool,
+    pub disable_change_password: bool,
+    pub hide_fast_user_switching: bool,
+    pub clear_clipboard_on_focus_loss: bool,
+    pub enable_display_affinity: bool,
+    pub enable_watermark: bool,
+    pub watermark_text_template: String,
+}
+
+impl Default for DesktopPolicy {
+    fn default() -> Self {
+        Self {
+            suppress_system_hotkeys: true,
+            disable_task_manager: true,
+            disable_lock_workstation: true,
+            disable_change_password: true,
+            hide_fast_user_switching: true,
+            clear_clipboard_on_focus_loss: true,
+            enable_display_affinity: true,
+            enable_watermark: false,
+            watermark_text_template: "{HOSTNAME} | {USERNAME} | {TIMESTAMP}".to_string(),
+        }
+    }
+}
+```
+
+### 4.6 Environment Policy Contracts (`environment.rs`)
+
+```rust
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentPolicy {
+    pub mute_microphones: bool,
+    pub prevent_sleep_and_display_off: bool,
+    pub max_audio_output_volume_pct: Option<u8>,
+}
+
+impl Default for EnvironmentPolicy {
+    fn default() -> Self {
+        Self {
+            mute_microphones: true,
+            prevent_sleep_and_display_off: true,
+            max_audio_output_volume_pct: None,
+        }
+    }
+}
+```
+
+### 4.7 Workspace Policy Contracts (`workspace.rs`)
+
+```rust
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspacePolicy {
+    pub enabled: bool,
+    pub scratchpad_path_template: String,
+    pub seed_archive_source: Option<String>,
+    pub submission_endpoint: Option<String>,
+    pub purge_on_exit: bool,
+}
+
+impl Default for WorkspacePolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scratchpad_path_template: "%SystemDrive%\\LockdownWorkspace".to_string(),
+            seed_archive_source: None,
+            submission_endpoint: None,
+            purge_on_exit: true,
+        }
+    }
+}
+```
+
+### 4.8 Session Policy & State Contracts (`session.rs`, `state.rs`)
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BreakGlassAuthMethod {
+    #[default]
+    AdminPassphrase,
+    ProctorPin,
+    TotpToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PostSessionAction {
+    #[default]
+    RebootAndRestore,
+    MaintainCurrentState,
+    RemainLocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionPolicy {
+    pub duration_minutes: u32,
+    pub warning_milestones_minutes: Vec<u32>,
+    pub break_glass_auth: BreakGlassAuthMethod,
+    pub break_glass_secret: Option<String>,
+    pub post_session_action: PostSessionAction,
+}
+
+impl Default for SessionPolicy {
+    fn default() -> Self {
+        Self {
+            duration_minutes: 0,
+            warning_milestones_minutes: vec![15, 5, 1],
+            break_glass_auth: BreakGlassAuthMethod::AdminPassphrase,
+            break_glass_secret: None,
+            post_session_action: PostSessionAction::RebootAndRestore,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LockdownState {
+    Unlocked,
+    Validating {
+        profile_name: String,
+    },
+    Locked {
+        profile_name: String,
+        started_at_utc: u64,
+        expires_at_utc: Option<u64>,
+    },
+    BreakGlass {
+        profile_name: String,
+        unlocked_by: String,
+        timestamp_utc: u64,
+    },
+    Terminating {
+        profile_name: String,
+        action: PostSessionAction,
+    },
+}
+```
+
+---
+
+## 5. Core Engine Trait Abstractions
+
+In `crates/openuwf-service/src/lockdown/traits.rs`:
+
+```rust
+use openuwf_protocol::lockdown::*;
+
+pub trait NetworkContainmentEngine: Send + Sync {
+    fn apply_policy(&mut self, policy: &NetworkPolicy) -> Result<(), LockdownError>;
+    fn clear_policy(&mut self) -> Result<(), LockdownError>;
+}
+
+pub trait PeripheralControlEngine: Send + Sync {
+    fn apply_policy(&mut self, policy: &PeripheralPolicy) -> Result<(), LockdownError>;
+    fn clear_policy(&mut self) -> Result<(), LockdownError>;
+}
+
+pub trait ProcessSentinelEngine: Send + Sync {
+    fn apply_policy(&mut self, policy: &ExecutionPolicy) -> Result<(), LockdownError>;
+    fn clear_policy(&mut self) -> Result<(), LockdownError>;
+}
+
+pub trait DesktopShellEngine: Send + Sync {
+    fn apply_policy(&mut self, policy: &DesktopPolicy) -> Result<(), LockdownError>;
+    fn clear_policy(&mut self) -> Result<(), LockdownError>;
+}
+
+pub trait EnvironmentGuardEngine: Send + Sync {
+    fn apply_policy(&mut self, policy: &EnvironmentPolicy) -> Result<(), LockdownError>;
+    fn clear_policy(&mut self) -> Result<(), LockdownError>;
+}
+
+pub trait WorkspaceManager: Send + Sync {
+    fn initialize_scratchpad(&self, policy: &WorkspacePolicy) -> Result<std::path::PathBuf, LockdownError>;
+    fn package_and_submit(&self, policy: &WorkspacePolicy) -> Result<String, LockdownError>;
+    fn purge_scratchpad(&self, policy: &WorkspacePolicy) -> Result<(), LockdownError>;
+}
+
+pub trait PreFlightChecker: Send + Sync {
+    fn check_readiness(&self, profile: &LockdownProfile) -> Result<PreFlightReport, LockdownError>;
+}
+
+pub trait LockdownCoordinator: Send + Sync {
+    fn current_state(&self) -> LockdownState;
+    fn apply_profile(&mut self, profile: LockdownProfile) -> Result<(), LockdownError>;
+    fn release(&mut self, auth_token: Option<&str>) -> Result<(), LockdownError>;
+    fn break_glass(&mut self, secret: &str) -> Result<(), LockdownError>;
+    fn tick(&mut self, current_time_utc: u64) -> Result<Option<SessionEvent>, LockdownError>;
+}
+```
+
+---
+
+## 6. IPC Protocol Extensions
+
+New variants added to `IpcRequest` and `IpcResponse` in `crates/openuwf-protocol/src/ipc.rs`:
+
+```rust
+// In IpcRequest:
+ApplyLockdownProfile {
+    profile: LockdownProfile,
+},
+ReleaseLockdown {
+    auth_token: Option<String>,
+},
+BreakGlassUnlock {
+    secret: String,
+},
+QueryLockdownStatus,
+CheckPreFlight {
+    profile: LockdownProfile,
+},
+
+// In IpcResponse:
+LockdownApplied {
+    profile_name: String,
+},
+LockdownReleased,
+LockdownStatusReport {
+    state: LockdownState,
+    active_profile: Option<LockdownProfile>,
+    seconds_remaining: Option<u64>,
+},
+PreFlightReportResult {
+    report: PreFlightReport,
+},
+```
+
+---
+
+## 7. WMI Management Schema (`root\openuwf`)
+
+The following modular class is registered via `mof/openuwf.mof`:
+
+```mof
+[
+    dynamic,
+    provider("OpenUwfWmiProvider"),
+    Description("OpenUWF Workstation Lockdown and Security Framework Management")
+]
+class OpenUWF_Lockdown
+{
+    [key, read, Description("Unique singleton identifier")]
+    String Id = "OpenUWF_Lockdown_Singleton";
+
+    [read, Description("Current lockdown state: UNLOCKED, VALIDATING, LOCKED, BREAK_GLASS, TERMINATING")]
+    String State;
+
+    [read, Description("Name of currently applied LockdownProfile (if active)")]
+    String ActiveProfile;
+
+    [read, Description("Seconds remaining for current timed session (0 if indefinite)")]
+    UInt32 SecondsRemaining;
+
+    [Description("Applies a named or custom lockdown profile")]
+    UInt32 ApplyProfile(
+        [in, Description("Target profile name or raw TOML/JSON configuration")] String ProfilePayload
+    );
+
+    [Description("Releases active lockdown session with administrative credentials")]
+    UInt32 ReleaseLockdown(
+        [in, Description("Optional authorization token or passphrase")] String AuthToken
+    );
+
+    [Description("Emergency break-glass unlock via proctor PIN or TOTP")]
+    UInt32 BreakGlass(
+        [in, Description("Emergency secret or one-time token")] String Secret
+    );
+
+    [Description("Executes pre-flight compliance check against profile")]
+    UInt32 CheckReadiness(
+        [in, Description("Profile to validate against")] String ProfilePayload,
+        [out, Description("JSON serialized pre-flight verification report")] String ReportJson
+    );
+};
+```
+
+---
+
+## 8. CLI User Experience (`ouwfctl lock`)
+
+The administrative CLI is extended with the `lock` command tree:
+
+```text
+ouwfctl lock [SUBCOMMAND] [OPTIONS]
+
+SUBCOMMANDS:
+  apply      Apply a declarative lockdown profile (from file or profile store)
+  release    Release the currently active lockdown session
+  status     Query live lockdown state, active profile, and timer
+  check      Execute pre-flight compliance check without applying profile
+  break-glass Perform emergency offline override unlock
+  list       List pre-configured profiles in the profile repository
+```
+
+### 8.1 Example Terminal Output: `ouwfctl lock status`
+
+```text
+================================================================================
+  OpenUWF Workstation Lockdown Status v1.0.0
+================================================================================
+  Status               : LOCKED (Session Active)
+  Active Profile       : academic-exam (Strict LMS Exam Lockdown)
+  Elapsed Time         : 00:42:15
+  Remaining Time       : 00:47:45 (Expires at 16:30:00 UTC)
+  
+[SUBDOMAIN ENFORCEMENT SUMMARY]
+  Network Containment  : ACTIVE (Mode: BlockAllExceptWhitelist, 2 hosts allowed)
+  Peripheral Control   : ACTIVE (USB Storage BLOCKED, Single Display ENFORCED)
+  Process Sentinel     : ACTIVE (Mode: AllowlistOnly, 3 binaries permitted)
+  Desktop Containment  : ACTIVE (Hotkeys SUPPRESSED, TaskMgr DISABLED)
+  Environment Guard    : ACTIVE (Microphone MUTED, Sleep SUPPRESSED)
+  Workspace Manager    : ACTIVE (Scratchpad: C:\LockdownWorkspace)
+================================================================================
+```
+
+---
+
+## 9. Verification & Architectural Decision Record
+
+This specification is recorded as **ADR-012: Generalized Workstation Lockdown Framework & Profile-Driven Containment** in `.agents/overview.md`.
+
+All implementations must follow strict TDD, zero hardcoding, zero warnings, and `#![forbid(unsafe_code)]` in all user-mode crates.

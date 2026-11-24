@@ -13,6 +13,7 @@ pub mod config;
 pub mod error;
 pub mod ioctl;
 pub mod ipc;
+pub mod lockdown;
 
 // Re-export primary types for ergonomic usage
 #[cfg(feature = "std")]
@@ -21,7 +22,7 @@ pub use config::{
     AuthConfig, ExamConfig, MaintenanceConfig, MtlsConfig, OpenUwfConfig, OverlayConfig,
     ServiceConfig, WatchdogConfig,
 };
-pub use error::{ConfigError, OuwfError, ProtocolError};
+pub use error::{ConfigError, LockdownError, OuwfError, ProtocolError};
 pub use ioctl::{
     crc32_ieee, ctl_code, OuwfAntiTamperReq, OuwfBasicReply, OuwfBootSuperblock, OuwfExtentReq,
     OuwfOverlayConfigReq, OuwfOverlayStatsReply, OuwfSetStateReq, OuwfStatusReply,
@@ -37,4 +38,11 @@ pub use ipc::{
     decode_header, decode_payload, encode_frame, FilterStatusDto, IpcHeader, IpcMessageType,
     IpcRequest, IpcResponse, OverlayTelemetryDto, VolumeStatusDto, OUWF_IPC_FRAME_HEADER_SIZE,
     OUWF_IPC_MAGIC, OUWF_IPC_VERSION,
+};
+pub use lockdown::{
+    BreakGlassAuthMethod, DesktopPolicy, DisplayTopologyPolicy, EnvironmentPolicy,
+    ExecutionContainmentMode, ExecutionPolicy, LockdownProfile, LockdownState, MonitoredBinary,
+    NetworkPolicy, PeripheralPolicy, PortRule, PostSessionAction, PreFlightCheckItem,
+    PreFlightReport, SessionPolicy, SessionTickOutcome, SessionViolation, TrafficFilterMode,
+    TransportProtocol, WorkspacePolicy,
 };

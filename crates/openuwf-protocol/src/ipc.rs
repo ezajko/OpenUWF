@@ -8,6 +8,7 @@ use alloc::{string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ProtocolError;
+use crate::lockdown::{LockdownProfile, LockdownState, PreFlightReport};
 
 pub const OUWF_IPC_MAGIC: [u8; 4] = *b"OUWF";
 pub const OUWF_IPC_VERSION: u16 = 1;
@@ -91,6 +92,19 @@ pub enum IpcRequest {
         allowed_lms_url: String,
         block_usb_storage: bool,
     },
+    ApplyLockdownProfile {
+        profile: LockdownProfile,
+    },
+    ReleaseLockdown {
+        auth_token: Option<String>,
+    },
+    BreakGlassLockdown {
+        secret: String,
+    },
+    QueryLockdownStatus,
+    CheckPreFlight {
+        profile: LockdownProfile,
+    },
 }
 
 /// Response payloads returned from Session 0 Service to user-mode clients.
@@ -103,6 +117,12 @@ pub enum IpcResponse {
     },
     Status(FilterStatusDto),
     OverlayTelemetry(OverlayTelemetryDto),
+    LockdownStatus {
+        state: LockdownState,
+        active_profile: Option<LockdownProfile>,
+        seconds_remaining: Option<u64>,
+    },
+    PreFlightReport(PreFlightReport),
     Error {
         code: u32,
         message: String,

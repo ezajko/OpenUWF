@@ -1,0 +1,61 @@
+//! Declarative Root Lockdown Profile (Zero Hardcoding)
+//!
+//! Author: Ernedin Zajko <ezajko@root.ba>
+
+#[cfg(not(feature = "std"))]
+use alloc::string::String;
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    desktop::DesktopPolicy, environment::EnvironmentPolicy, network::NetworkPolicy,
+    peripheral::PeripheralPolicy, process::ExecutionPolicy, session::SessionPolicy,
+    workspace::WorkspacePolicy,
+};
+use crate::error::ConfigError;
+
+/// Declarative profile combining all seven enforcement subdomains.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LockdownProfile {
+    pub name: String,
+    pub description: String,
+    pub network: NetworkPolicy,
+    pub peripherals: PeripheralPolicy,
+    pub execution: ExecutionPolicy,
+    pub desktop: DesktopPolicy,
+    pub environment: EnvironmentPolicy,
+    pub workspace: WorkspacePolicy,
+    pub session: SessionPolicy,
+}
+
+impl Default for LockdownProfile {
+    fn default() -> Self {
+        Self {
+            name: String::from("default-strict"),
+            description: String::from("Default strict workstation containment profile"),
+            network: NetworkPolicy::default(),
+            peripherals: PeripheralPolicy::default(),
+            execution: ExecutionPolicy::default(),
+            desktop: DesktopPolicy::default(),
+            environment: EnvironmentPolicy::default(),
+            workspace: WorkspacePolicy::default(),
+            session: SessionPolicy::default(),
+        }
+    }
+}
+
+impl LockdownProfile {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.name.is_empty() {
+            return Err(ConfigError::MissingRequired("name"));
+        }
+        self.network.validate()?;
+        self.peripherals.validate()?;
+        self.execution.validate()?;
+        self.desktop.validate()?;
+        self.environment.validate()?;
+        self.workspace.validate()?;
+        self.session.validate()?;
+        Ok(())
+    }
+}

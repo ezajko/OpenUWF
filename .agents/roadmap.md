@@ -87,12 +87,26 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
 
 ---
 
-## Milestone 5: Classroom Exam Mode & Workstation Lockdown (Weeks 11)
-- [ ] **Task 5.1:** Author formal specification `docs/specs/09-classroom-exam-lockdown.md`.
-- [ ] **Task 5.2:** Implement WFP Layer 3/4 network isolation engine in `openuwf-service`.
-- [ ] **Task 5.3:** Implement USB Mass Storage (`USBSTOR`) and removable media blocking.
-- [ ] **Task 5.4:** Implement process execution sentinel and anti-tamper monitoring.
-- [ ] **Task 5.5:** Implement exam session state machine and CLI controls (`ouwfctl exam`).
+## Milestone 5: Workstation Lockdown & Containment Framework (Weeks 11)
+- [x] **Task 5.1 (Research & Specification):**
+  - Author formal specification: `docs/specs/09-workstation-lockdown-framework.md`.
+  - Document ADR-012 in `.agents/overview.md`.
+- [ ] **Task 5.2 (Abstractions & Typed Contracts):**
+  - Implement typed `LockdownProfile` configuration models and subdomain contracts in `crates/openuwf-protocol/src/lockdown/`.
+  - Implement comprehensive serialization and boundary unit tests (TDD).
+- [ ] **Task 5.3 (Engine Traits & Coordinator State Machine):**
+  - Implement engine traits and `LockdownCoordinator` state machine in `crates/openuwf-service/src/lockdown/`.
+  - Implement mock engine harness and state transition tests.
+- [ ] **Task 5.4 (WFP Layer 3/4 Network Containment Engine):**
+  - Implement pure Rust WFP firewall, LMS whitelist, DoH/DoT suppression, and LAN lateral isolation in `openuwf-service`.
+- [ ] **Task 5.5 (Peripheral & Hardware Policy Engine):**
+  - Implement PnP `USBSTOR` blocking, display topology guard, and Bluetooth/spooler suppression.
+- [ ] **Task 5.6 (Process Sentinel & Desktop Shell Containment):**
+  - Implement process creation watcher, anti-VM (WSL/Hyper-V) containment, `WH_KEYBOARD_LL` hook, and system policy enforcement.
+- [ ] **Task 5.7 (Environment Guard & Workspace Ingress/Egress):**
+  - Implement Core Audio mic muting, power/sleep suppression, and ephemeral scratchpad manager with archive submission.
+- [ ] **Task 5.8 (Management Interfaces):**
+  - Implement `ouwfctl lock` CLI commands, IPC contracts, and `OpenUWF_Lockdown` WMI class.
 
 ---
 
