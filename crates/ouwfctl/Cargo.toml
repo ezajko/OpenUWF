@@ -1,0 +1,17 @@
+[package]
+name = "ouwfctl"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Administrative Command-Line Interface for OpenUWF"
+
+[dependencies]
+clap = { workspace = true }
+serde = { workspace = true, features = ["std"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+openuwf-protocol = { path = "../openuwf-protocol" }
+
+[dev-dependencies]

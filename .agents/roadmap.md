@@ -30,13 +30,13 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
   - Atomic Git commit: `feat(protocol): define shared IOCTL contracts and configuration types`.
 
 ### Phase 1.2: Command-Line Interface (`ouwfctl`)
-- [ ] **Task 1.2.1 (Specification & CLI UX):**
+- [x] **Task 1.2.1 (Specification & CLI UX):**
   - Author formal specification: `docs/specs/02-cli-ouwfctl.md`.
   - Define command hierarchy, JSON output schemas, and parameter validation.
-- [ ] **Task 1.2.2 (Test Design & Implementation):**
+- [x] **Task 1.2.2 (Test Design & Implementation):**
   - Implement CLI argument parser with `clap`.
   - Implement mock IPC client interface for unit testing without live service.
-- [ ] **Task 1.2.3 (Verification & Commit):**
+- [x] **Task 1.2.3 (Verification & Commit):**
   - Atomic Git commit: `feat(ouwfctl): implement administrative CLI argument parser and IPC client`.
 
 ### Phase 1.3: Session 0 System Service & Native UWF Backend
