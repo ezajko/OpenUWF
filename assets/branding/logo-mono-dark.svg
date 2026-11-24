@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- OpenUWF 1-Bit Monochrome Mark (White on Transparent for Dark Contexts) -->
+  <g transform="translate(128, 128)">
+    <path d="M0,-105 L82,-62 L82,20 C82,75 0,115 0,115 C0,115 -82,75 -82,20 L-82,-62 Z" 
+          fill="#FFFFFF" />
+    
+    <!-- Cutout in Transparent/Cut Shape (Dark stroke representing the snowflake negative space) -->
+    <g stroke="#000000" stroke-width="9" stroke-linecap="round">
+      <line x1="0" y1="-56" x2="0" y2="56" />
+      <line x1="-48.5" y1="-28" x2="48.5" y2="28" />
+      <line x1="-48.5" y1="28" x2="48.5" y2="-28" />
+      <path d="M-16,-39 L0,-56 L16,-39" fill="none" stroke-width="7" />
+      <path d="M-16,39 L0,56 L16,39" fill="none" stroke-width="7" />
+      <circle cx="0" cy="0" r="10" fill="#000000" />
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- OpenUWF Square App Icon & Repository Avatar -->
+  <!-- Background: Neutral Slate Container -->
+  <rect width="100%" height="100%" rx="112" fill="#18181B" />
+
+  <!-- Shield Base (Solid Cobalt) -->
+  <g transform="translate(256, 256)">
+    <path d="M0,-165 L128,-98 L128,32 C128,118 0,180 0,180 C0,180 -128,118 -128,32 L-128,-98 Z" 
+          fill="#0284C7" />
+    
+    <!-- Negative Space Cutout: Pure White Snowflake & Integrated Core -->
+    <g stroke="#FFFFFF" stroke-width="14" stroke-linecap="round">
+      <!-- Vertical Spoke -->
+      <line x1="0" y1="-88" x2="0" y2="88" />
+      <!-- Diagonal Spokes (60 deg) -->
+      <line x1="-76.2" y1="-44" x2="76.2" y2="44" />
+      <line x1="-76.2" y1="44" x2="76.2" y2="-44" />
+      <!-- Top & Bottom Branch Chevrons -->
+      <path d="M-26,-62 L0,-88 L26,-62" fill="none" stroke-width="11" />
+      <path d="M-26,62 L0,88 L26,62" fill="none" stroke-width="11" />
+      <!-- Center Hub -->
+      <circle cx="0" cy="0" r="16" fill="#FFFFFF" />
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- State 2: Thawed (Unprotected) — Native 32x32 Shell Notification Icon -->
+  <path d="M16,2 L28,8 L28,18 C28,25 16,30 16,30 C16,30 4,25 4,18 L4,8 Z" 
+        fill="#27272A" stroke="#D97706" stroke-width="2" />
+  <path d="M12,11 C12,6.5 19,6.5 19,11 L19,14" 
+        fill="none" stroke="#D97706" stroke-width="2" stroke-linecap="round" />
+  <rect x="10" y="14" width="12" height="9" rx="2" fill="#D97706" />
+  <circle cx="16" cy="18" r="1.5" fill="#27272A" />
+</svg>

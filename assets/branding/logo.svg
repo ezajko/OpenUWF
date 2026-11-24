@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 180" width="680" height="180">
+  <!-- OpenUWF Master Horizontal Brand Lockup -->
+  <!-- Shield Mark (Left) -->
+  <g transform="translate(90, 90)">
+    <path d="M0,-68 L52,-40 L52,14 C52,48 0,74 0,74 C0,74 -52,48 -52,14 L-52,-40 Z" 
+          fill="#0284C7" />
+    
+    <!-- Negative Space Cutout -->
+    <g stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round">
+      <line x1="0" y1="-36" x2="0" y2="36" />
+      <line x1="-31.2" y1="-18" x2="31.2" y2="18" />
+      <line x1="-31.2" y1="18" x2="31.2" y2="-18" />
+      <path d="M-10,-26 L0,-36 L10,-26" fill="none" stroke-width="4.5" />
+      <path d="M-10,26 L0,36 L10,26" fill="none" stroke-width="4.5" />
+      <circle cx="0" cy="0" r="6.5" fill="#FFFFFF" />
+    </g>
+  </g>
+
+  <!-- Typography / Wordmark (Right) -->
+  <g transform="translate(172, 54)">
+    <text x="0" y="42" 
+          font-family="'Inter', -apple-system, 'Segoe UI', system-ui, sans-serif" 
+          font-size="48" 
+          font-weight="800" 
+          letter-spacing="-0.5">
+      <tspan fill="#F4F4F5">Open</tspan><tspan fill="#38BDF8">UWF</tspan>
+    </text>
+
+    <text x="2" y="74" 
+          fill="#A1A1AA" 
+          font-family="'Segoe UI', -apple-system, sans-serif" 
+          font-size="14.5" 
+          font-weight="500" 
+          letter-spacing="0.2">
+      Unified Write Filter &amp; Workstation Lifecycle Suite
+    </text>
+
+    <text x="2" y="102" 
+          fill="#71717A" 
+          font-family="'Consolas', monospace" 
+          font-size="11" 
+          font-weight="600">
+      Pure Rust • Ring 0 Driver • Windows Pro &amp; Home
+    </text>
+  </g>
+</svg>
