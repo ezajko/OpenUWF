@@ -10,12 +10,14 @@ use openuwf_protocol::OpenUwfConfig;
 use crate::backend::{MockWriteFilterBackend, NativeMsUwfBackend, WriteFilterBackend};
 use crate::dispatcher::IpcDispatcher;
 use crate::maintenance::MaintenanceRunner;
+use crate::wmi::OpenUwfWmiDispatcher;
 
 pub struct OpenUwfService {
     pub config: OpenUwfConfig,
     pub backend: Arc<dyn WriteFilterBackend>,
     pub dispatcher: Arc<IpcDispatcher>,
     pub maintenance: Arc<MaintenanceRunner>,
+    pub wmi: Arc<OpenUwfWmiDispatcher>,
     pub stop_signal: Arc<AtomicBool>,
 }
 
@@ -33,6 +35,7 @@ impl OpenUwfService {
             maintenance.clone(),
             config.auth.clone(),
         ));
+        let wmi = Arc::new(OpenUwfWmiDispatcher::new(backend.clone(), config.clone()));
         let stop_signal = Arc::new(AtomicBool::new(false));
 
         Self {
@@ -40,6 +43,7 @@ impl OpenUwfService {
             backend,
             dispatcher,
             maintenance,
+            wmi,
             stop_signal,
         }
     }

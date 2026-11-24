@@ -7,6 +7,7 @@ pub mod dispatcher;
 pub mod maintenance;
 pub mod service;
 pub mod watchdog;
+pub mod wmi;
 
 pub use backend::{MockWriteFilterBackend, NativeMsUwfBackend, WriteFilterBackend};
 pub use dispatcher::IpcDispatcher;

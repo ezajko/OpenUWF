@@ -18,6 +18,8 @@ pub trait WriteFilterBackend: Send + Sync {
     fn commit_file(&self, path: &str) -> Result<(), OuwfError>;
     fn add_exclusion(&self, path: &str) -> Result<(), OuwfError>;
     fn remove_exclusion(&self, path: &str) -> Result<(), OuwfError>;
+    fn get_exclusions(&self) -> Result<Vec<String>, OuwfError>;
+    fn set_overlay_thresholds(&self, warning: u8, critical: u8) -> Result<(), OuwfError>;
 }
 
 /// Simulated in-memory write filter backend for unit testing and cross-platform verification.
@@ -150,6 +152,17 @@ impl WriteFilterBackend for MockWriteFilterBackend {
         self.exclusions.write().unwrap().remove(path);
         Ok(())
     }
+
+    fn get_exclusions(&self) -> Result<Vec<String>, OuwfError> {
+        Ok(self.exclusions.read().unwrap().iter().cloned().collect())
+    }
+
+    fn set_overlay_thresholds(&self, warning: u8, critical: u8) -> Result<(), OuwfError> {
+        let mut t = self.overlay_telemetry.write().unwrap();
+        t.warning_threshold_percent = warning;
+        t.critical_threshold_percent = critical;
+        Ok(())
+    }
 }
 
 /// Microsoft native UWF passthrough backend for Windows Enterprise/Edu/IoT SKUs.
@@ -220,6 +233,14 @@ impl WriteFilterBackend for NativeMsUwfBackend {
     }
 
     fn remove_exclusion(&self, _path: &str) -> Result<(), OuwfError> {
+        Ok(())
+    }
+
+    fn get_exclusions(&self) -> Result<Vec<String>, OuwfError> {
+        Ok(Vec::new())
+    }
+
+    fn set_overlay_thresholds(&self, _warning: u8, _critical: u8) -> Result<(), OuwfError> {
         Ok(())
     }
 }
