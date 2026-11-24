@@ -51,11 +51,11 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
   - Atomic Git commit: `feat(service): implement Session 0 service with native UWF backend`.
 
 ### Phase 1.4: Native Win32 Administration UI (`OpenUWF-UI`)
-- [ ] **Task 1.4.1 (Specification):**
+- [x] **Task 1.4.1 (Specification):**
   - Author formal specification: `docs/specs/04-win32-ui-winsafe.md`.
-- [ ] **Task 1.4.2 (Implementation):**
+- [x] **Task 1.4.2 (Implementation):**
   - Implement `winsafe` native dialogs, stealth hotkey (`Ctrl+Alt+Shift+U`), and IPC client.
-- [ ] **Task 1.4.3 (Verification & Commit):**
+- [x] **Task 1.4.3 (Verification & Commit):**
   - Atomic Git commit: `feat(ui): implement native Win32 administrative GUI with winsafe`.
 
 ---

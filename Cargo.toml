@@ -4,6 +4,7 @@ members = [
     "crates/openuwf-protocol",
     "crates/ouwfctl",
     "crates/openuwf-service",
+    "crates/openuwf-ui",
 ]
 
 [workspace.package]
