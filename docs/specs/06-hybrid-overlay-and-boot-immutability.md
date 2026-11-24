@@ -1,0 +1,231 @@
+# OpenUWF Technical Specification: 06 — Hybrid Overlay & Boot Immutability
+
+**Author:** Ernedin Zajko <ezajko@root.ba>  
+**Status:** Approved Formal Specification  
+**Subsystem:** `crates/openuwf-protocol`, `crates/openuwf-driver`, `crates/openuwf-service`  
+**Target:** Ring 0 Kernel Volume Upper Filter Driver & Session 0 Service  
+
+---
+
+## 1. Executive Summary & Objectives
+
+Milestone 3 extends the OpenUWF state immutability framework from ephemeral RAM-only testing to full **Hybrid Storage Immutability** and **System Boot Protection** for `%SystemDrive%`.
+
+### Key Capabilities
+1. **Tier 2 Disk Swap File Allocation:** User-mode service pre-allocates a contiguous or clustered swap file (`%SystemDrive%\openuwf_swap.bin`) and resolves physical disk LCN extents via `FSCTL_GET_RETRIEVAL_POINTERS`.
+2. **Recursive Bypass via Direct LBA Spillover:** Driver spills dirty 4 KB blocks from Tier 1 (RAM) into Tier 2 (Disk Swap) by writing directly to underlying physical storage, bypassing `ntfs.sys` entirely with `SL_OVERRIDE_VERIFY_VOLUME`.
+3. **`SERVICE_BOOT_START` System Volume Protection:** Configures boot-time filter driver loading above the Storage Volume class (`{71A27CDD-812A-11D0-BEC7-08002BE2092F}`), intercepting filesystem initialization before Windows login.
+4. **Fast Startup Suppression:** Guarantees absolute reboot-to-restore clean slate by disabling Windows Fast Startup (`HiberbootEnabled = 0`) and intercepting `IRP_MJ_POWER` hibernation requests.
+5. **Persistent Boot Superblock & Thaw-for-N-Reboots Counter:** Maintains a crash-resilient, CRC32-validated state sector at the head of the swap file, decrementing thaw counters across hardware reboots.
+
+---
+
+## 2. Storage Architecture: Two-Tier Hybrid CoW Overlay
+
+```
+Incoming Write (IRP_MJ_WRITE)
+               │
+               ▼
+   ┌───────────────────────┐
+   │ Volume Filter Driver  │
+   │ (openuwf.sys)         │
+   └───────────┬───────────┘
+               │
+      Is Volume Frozen?
+      ├── NO  ──► Forward to LowerDeviceObject (Physical Disk)
+      └── YES ──► Check Tier 1 RAM Capacity
+                    │
+                    ├── RAM Available (Below spill threshold):
+                    │     Store in Tier 1 Radix RAM Cache (Non-Paged Pool)
+                    │
+                    └── RAM Saturating (Above spill threshold):
+                          Spill to Tier 2 Swap File (LCN Extents)
+                          Update Radix Table: Slot -> Tier 2 Disk LBA
+                          Issue direct write to LowerDeviceObject (SL_OVERRIDE_VERIFY_VOLUME)
+```
+
+### 2.1 Virtual-to-Physical Extent Mapping (`FSCTL_GET_RETRIEVAL_POINTERS`)
+The Session 0 service creates the swap file, expands it to `tier2_max_bytes` without zero-fill overhead using `SetFileValidData` (guarded by `SE_MANAGE_VOLUME_NAME`), and queries cluster extents using `FSCTL_GET_RETRIEVAL_POINTERS` ($0\text{x00090073}$):
+
+```c
+typedef struct {
+    LARGE_INTEGER StartingVcn;
+} STARTING_VCN_INPUT_BUFFER;
+
+typedef struct {
+    DWORD ExtentCount;
+    LARGE_INTEGER StartingVcn;
+    struct {
+        LARGE_INTEGER NextVcn;
+        LARGE_INTEGER Lcn;
+    } Extents[1];
+} RETRIEVAL_POINTERS_BUFFER;
+```
+
+#### Translation Formula
+For each extent $i$ with $\text{CurrentVcn}$, $\text{NextVcn}_i$, and $\text{Lcn}_i$:
+$$\text{ClusterCount}_i = \text{NextVcn}_i - \text{CurrentVcn}$$
+$$\text{PhysicalSector}_i = \text{Lcn}_i \times \frac{\text{BytesPerCluster}}{\text{BytesPerSector}}$$
+$$\text{PhysicalLba}_i = \text{PhysicalSector}_i$$
+$$\text{BlockCount}_i = \text{ClusterCount}_i \times \frac{\text{BytesPerCluster}}{4096}$$
+
+These extents are passed to `openuwf.sys` via `IOCTL_OUWF_ADD_SWAP_EXTENTS` or `OuwfSwapConfigReq`.
+
+---
+
+## 3. Persistent Boot Superblock Specification
+
+To support **Thaw-for-N-Reboots** without relying on a writable filesystem during frozen sessions, OpenUWF persists boot state inside the first 4,096-byte block of the swap file extent (Block 0 of Tier 2):
+
+### 3.1 Superblock Binary Layout (`#[repr(C)]`, 512 bytes)
+
+```rust
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OuwfBootSuperblock {
+    pub magic: u64,                 // 0x4F555746_53544154 ("OUWFSTAT")
+    pub version: u32,               // Protocol & Superblock version (1)
+    pub generation: u32,            // Monotonically increasing sequence number
+    pub is_active: u32,             // 1 = Protection Armed, 0 = Thawed
+    pub thaw_reboots_remaining: u32,// Countdown counter
+    pub protected_volume_mask: u32, // Bitmask of protected drive indices
+    pub reserved_flags: u32,        // Reserved feature flags
+    pub swap_extent_count: u32,     // Number of contiguous swap extents
+    pub tier1_max_bytes: u64,       // Configured Tier 1 limit
+    pub tier2_max_bytes: u64,       // Configured Tier 2 limit
+    pub last_shutdown_timestamp: u64, // Windows Epoch timestamp
+    pub checksum_crc32: u32,        // CRC32 of preceding 508 bytes
+}
+```
+
+```
+ 0x0000 ┌───────────────────────────────────────────────┐
+        │ Magic (0x4F555746_53544154 "OUWFSTAT")         │ 8 bytes
+ 0x0008 ├───────────────────────┬───────────────────────┤
+        │ Version (u32)         │ Generation (u32)      │ 8 bytes
+ 0x0010 ├───────────────────────┼───────────────────────┤
+        │ Is Active (u32)       │ Thaw Reboots Rem (u32)│ 8 bytes
+ 0x0018 ├───────────────────────┼───────────────────────┤
+        │ Volume Mask (u32)     │ Reserved Flags (u32)  │ 8 bytes
+ 0x0020 ├───────────────────────┼───────────────────────┤
+        │ Swap Extent Count     │ Padding (u32)         │ 8 bytes
+ 0x0028 ├───────────────────────┴───────────────────────┤
+        │ Tier 1 Max Bytes (u64)                        │ 8 bytes
+ 0x0030 ├───────────────────────────────────────────────┤
+        │ Tier 2 Max Bytes (u64)                        │ 8 bytes
+ 0x0038 ├───────────────────────────────────────────────┤
+        │ Last Shutdown Timestamp (u64)                 │ 8 bytes
+ 0x0040 ├───────────────────────────────────────────────┤
+        │ Reserved (444 bytes)                          │ 444 bytes
+ 0x01FC ├───────────────────────────────────────────────┤
+        │ Checksum CRC32 (u32)                          │ 4 bytes
+ 0x0200 └───────────────────────────────────────────────┘ (Total: 512 bytes)
+```
+
+### 3.2 Boot State Machine & Countdown Logic
+During `DriverEntry` / `AddDevice` on `%SystemDrive%`:
+1. Read Superblock from physical sector offset of swap file head.
+2. Validate `magic == 0x4F555746_53544154` and verify `checksum_crc32`.
+3. If valid:
+   - If `thaw_reboots_remaining > 0`:
+     - Decrement: `thaw_reboots_remaining -= 1`.
+     - Generation increment: `generation += 1`.
+     - If `thaw_reboots_remaining == 0`:
+       - `is_active = 1` (Re-arm protection automatically!).
+     - Else:
+       - `is_active = 0` (Remain thawed for this session).
+     - Recompute CRC32.
+     - Write updated Superblock directly to physical disk with `SL_OVERRIDE_VERIFY_VOLUME`.
+4. If invalid or corrupted:
+   - Fall back to fail-safe policy: arm protection immediately (`is_active = 1`).
+
+---
+
+## 4. Boot-Start Driver Registration & System Volume Attachment
+
+To guarantee immutability on `%SystemDrive%`, the driver must register as a boot-critical storage upper filter:
+
+### 4.1 Registry Service Configuration
+```ini
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\openuwf]
+"Type"=dword:00000001           ; SERVICE_KERNEL_DRIVER
+"Start"=dword:00000000          ; SERVICE_BOOT_START (Loaded by winload.efi)
+"ErrorControl"=dword:00000003   ; SERVICE_ERROR_CRITICAL
+"Group"="PnP Filter"
+"Tag"=dword:00000008
+"ImagePath"=hex(2):73,00,79,00,73,00,74,00,65,00,6d,00,33,00,32,00,5c,00,64,\
+  00,72,00,69,00,76,00,65,00,72,00,73,00,5c,00,6f,00,70,00,65,00,6e,00,75,\
+  00,77,00,66,00,2e,00,73,00,79,00,73,00,00,00 ; System32\drivers\openuwf.sys
+```
+
+### 4.2 Storage Volume Class Hook
+The driver adds itself to the `UpperFilters` multi-string value of the Storage Volume device class:
+```ini
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{71A27CDD-812A-11D0-BEC7-08002BE2092F}]
+"UpperFilters"=hex(7):6f,00,70,00,65,00,6e,00,75,00,77,00,66,00,00,00,00,00 ; REG_MULTI_SZ "openuwf"
+```
+
+---
+
+## 5. Fast Startup & Hibernation Suppression
+
+### 5.1 The Fast Startup Threat
+Windows 10/11 "Fast Startup" logs off user sessions and writes the kernel state directly to `hiberfil.sys`. Upon subsequent boot, `winload.efi` bypasses driver reinitialization and restores RAM from `hiberfil.sys`. This prevents clean-slate rollback and creates filesystem corruptions if the disk was modified.
+
+### 5.2 Mandatory Registry Setting
+OpenUWF enforces Fast Startup suppression:
+```ini
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Power]
+"HiberbootEnabled"=dword:00000000
+```
+
+### 5.3 Driver-Level Power IRP Interception
+In `openuwf.sys`, any incoming `IRP_MJ_POWER` with minor function `IRP_MN_SET_POWER` specifying `PowerSystemHibernate` on a protected system is converted or failed with `STATUS_NOT_SUPPORTED` unless explicitly authorized in maintenance mode.
+
+---
+
+## 6. IOCTL ABI Extensions for Hybrid Storage
+
+Additions to `openuwf-protocol`:
+
+```rust
+pub const IOCTL_OUWF_SET_SWAP_EXTENTS: u32 =
+    ctl_code(FILE_DEVICE_OPENUWF, 0x807, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+
+pub const IOCTL_OUWF_READ_SUPERBLOCK: u32 =
+    ctl_code(FILE_DEVICE_OPENUWF, 0x808, METHOD_BUFFERED, FILE_READ_DATA);
+
+pub const IOCTL_OUWF_WRITE_SUPERBLOCK: u32 =
+    ctl_code(FILE_DEVICE_OPENUWF, 0x809, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+
+/// Descriptor for a contiguous physical sector extent allocated to the swap file.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OuwfSwapExtentDescriptor {
+    pub virtual_block_start: u64,
+    pub physical_lba: u64,
+    pub block_count: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OuwfSwapConfigReq {
+    pub magic: u32,
+    pub extent_count: u32,
+    pub total_swap_bytes: u64,
+    pub extents: [OuwfSwapExtentDescriptor; 16],
+}
+```
+
+---
+
+## 7. Verification & Test Plan
+
+1. **Host-Side TDD Tests:**
+   - Swap extent translation tests (`VCN/LCN -> PhysicalLba -> 4 KB BlockIndex`).
+   - Superblock serialization, byte layout, CRC32 verification, and countdown simulation.
+   - Hybrid Tier 1 -> Tier 2 spillover logic unit tests.
+   - Fast Startup registry validator and `IRP_MJ_POWER` dispatch tests.
+2. **End-to-End Simulation Tests:**
+   - Multi-boot countdown test: configure `thaw_reboots_remaining = 2`, simulate 3 reboots, verify thaw on reboots 1 and 2, and automatic re-freeze on reboot 3.
+   - Spillover stress test: write past Tier 1 RAM threshold, verify dirty blocks migrate to Tier 2 disk extents with correct physical LBAs, and verify instant rollback restores pristine state.
