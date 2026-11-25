@@ -1,0 +1,68 @@
+;
+; OpenUWF Kernel Filter Driver Setup Information (Windows 10/11 x64)
+; Author: Ernedin Zajko <ezajko@root.ba>
+; License: GPL-3.0-or-later
+;
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = "ActivityMonitor"
+ClassGuid   = {b86dff51-a31e-4bac-b3cf-e8cfe75c9fc2}
+Provider    = %ProviderString%
+DriverVer   = 11/25/2026,0.1.0.0
+CatalogFile = openuwf.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir          = 12
+OpenUWF.DriverFiles     = 12            ;%windir%\system32\drivers
+
+[SourceDisksNames]
+1 = %DiskId1%,,,
+
+[SourceDisksFiles]
+openuwf.sys = 1,,
+
+[DefaultInstall.NTamd64]
+OptionDesc = %ServiceDescription%
+CopyFiles  = OpenUWF.DriverFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService = %ServiceName%,,OpenUWF.Service
+
+[DefaultUninstall.NTamd64]
+LegacyUninstall = 1
+DelFiles        = OpenUWF.DriverFiles
+
+[DefaultUninstall.NTamd64.Services]
+DelService = %ServiceName%,0x200
+
+[OpenUWF.DriverFiles]
+openuwf.sys
+
+[OpenUWF.Service]
+DisplayName      = %ServiceName%
+Description      = %ServiceDescription%
+ServiceBinary    = %12%\openuwf.sys
+Dependencies     = "FltMgr"
+ServiceType      = 2                            ; SERVICE_FILE_SYSTEM_DRIVER
+StartType        = 0                            ; SERVICE_BOOT_START
+ErrorControl     = 1                            ; SERVICE_ERROR_NORMAL
+LoadOrderGroup   = "FSFilter Activity Monitor"
+AddReg           = OpenUWF.AddRegistry
+
+[OpenUWF.AddRegistry]
+HKR,"Parameters","SupportedFeatures",0x00010001,0x3
+HKR,"Instances","DefaultInstance",0x00000000,%DefaultInstance%
+HKR,"Instances\"%Instance1.Name%,"Altitude",0x00000000,%Instance1.Altitude%
+HKR,"Instances\"%Instance1.Name%,"Flags",0x00010001,%Instance1.Flags%
+
+[Strings]
+ProviderString     = "OpenUWF Project"
+ServiceDescription = "OpenUWF Hybrid Write Filter Driver"
+ServiceName        = "openuwf"
+DiskId1            = "OpenUWF Installation Media"
+DefaultInstance    = "OpenUWF Instance"
+Instance1.Name     = "OpenUWF Instance"
+Instance1.Altitude = "370050"
+Instance1.Flags    = 0x0
