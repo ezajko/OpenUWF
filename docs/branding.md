@@ -73,7 +73,7 @@ assets/branding/
 | **State: Thawed** | Utilitarian Amber | `#D97706` | `217, 119, 6` | Filter suspended, maintenance mode |
 | **State: Warning**| Subdued Ochre | `#EAB308` | `234, 179, 8` | Overlay consumption > 80% threshold |
 | **State: Critical**| Brick Crimson | `#DC2626` | `220, 38, 38` | Overlay full (100%), writes throttled |
-| **State: Exam** | Slate Violet | `#7C3AED` | `124, 58, 237` | Classroom Mode, WFP network airgap |
+| **State: Exam / Lockdown** | Slate Violet | `#7C3AED` | `124, 58, 237` | Workstation Lockdown active (e.g., Academic Exam profile, WFP airgap) |
 | **Text Primary** | Crisp White | `#F4F4F5` | `244, 244, 245` | High-contrast headers |
 | **Text Secondary**| Cool Muted Gray | `#A1A1AA` | `161, 161, 170` | Subtitles, descriptions |
 
@@ -81,12 +81,12 @@ assets/branding/
 
 ## 5. Windows System Tray (Notification Area) State Matrix
 
-`OpenUwfUI.exe` sits in the Windows Notification Area across Session 0 and user desktop sessions. It communicates real-time filter health via 5 discrete states:
+`openuwf-ui.exe` (`OpenUWF-UI`) sits in the Windows Notification Area across user desktop sessions. It communicates real-time filter and lockdown health via 5 discrete states:
 
 ```
 ┌──────────────┬──────────────┬──────────────┬──────────────┬──────────────┐
-│    FROZEN    │    THAWED    │   WARNING    │   CRITICAL   │  EXAM LOCK   │
-│ (PROTECTED)  │(MAINTENANCE) │ (OVERLAY >80)│  (FULL 100%) │(AIRGAP KIOSK)│
+│    FROZEN    │    THAWED    │   WARNING    │   CRITICAL   │   LOCKDOWN   │
+│ (PROTECTED)  │(MAINTENANCE) │ (OVERLAY >80)│  (FULL 100%) │(PROFILE LOCK)│
 │   #0284C7    │   #D97706    │   #EAB308    │   #DC2626    │   #7C3AED    │
 │  Solid Blue  │ Dashed Outline│ Solid Ochre  │  Solid Red   │ Solid Purple │
 │  + Snowflake │  + Open Lock │+ Exclamation │  + Halt Bar  │+ Airgap Key  │
@@ -105,15 +105,15 @@ assets/branding/
 4. **Critical (`tray-critical.ico`):**
    - *Status:* Overlay exhausted (`STATUS_DISK_FULL`).
    - *Behavior:* 100% overlay quota exhausted. Sector writes throttled or rejected. Immediate workstation reboot required.
-5. **Exam Lock (`tray-exam.ico`):**
-   - *Status:* Classroom Lockdown Mode.
-   - *Behavior:* Milestone 5 active: Windows Filtering Platform (WFP) network airgap enforced, `USBSTOR` mass storage blocked, shell locked into kiosk testing environment.
+5. **Workstation Lockdown (`tray-exam.ico`):**
+   - *Status:* Workstation Lockdown Framework active (e.g., `academic-exam` or kiosk profile).
+   - *Behavior:* Milestone 5 active: Windows Filtering Platform (WFP) network containment enforced, `USBSTOR` / hardware ID rules applied, shell/hotkey containment active, and Windows Update services suspended.
 
 ---
 
 ## 6. Windows Shell Resource Integration Guide
 
-To link the compiled `.ico` binaries into Windows executables (`ouwfctl.exe` and `OpenUwfUI.exe`):
+To link the compiled `.ico` binaries into Windows executables (`ouwfctl.exe` and `openuwf-ui.exe`):
 
 ### 1. Resource Script (`resource.rc`)
 ```rc
