@@ -1,0 +1,87 @@
+name = "academic-exam"
+description = "Strict LMS examination lockdown profile"
+version = "1.0.0"
+
+[network]
+mode = "BlockAllExceptWhitelist"
+allowed_hosts = ["lms.university.edu"]
+allowed_subnets = ["10.10.20.0/24"]
+blocked_hosts = []
+blocked_subnets = []
+block_doh_dot = true
+isolate_lan = true
+block_vpn = true
+internal_dns_servers = ["10.10.0.2"]
+wfp_sublayer_weight = 65000
+blocked_port_rules = []
+
+[[network.allowed_port_rules]]
+protocol = "Tcp"
+port = 443
+description = "HTTPS LMS traffic"
+
+[peripherals]
+block_usb_storage = true
+allow_hid_devices = true
+display_policy = "EnforceSingleDisplay"
+block_bluetooth_transfer = true
+block_wifi_direct = true
+block_screen_capture_devices = true
+block_print_spooler = true
+pnp_check_interval_ms = 500
+allowed_device_ids = []
+blocked_device_ids = []
+allowed_usb_classes = []
+blocked_usb_classes = []
+
+[execution]
+mode = "AllowlistOnly"
+block_virtualization = true
+enforce_bare_metal = false
+kiosk_primary_binary = "exam-browser.exe"
+auto_respawn_kiosk = true
+respawn_delay_ms = 500
+poll_interval_ms = 250
+max_kill_latency_ms = 1000
+
+[[execution.binaries]]
+executable_name = "exam-browser.exe"
+description = "Primary Examination Browser"
+
+[desktop]
+suppress_system_hotkeys = true
+disable_task_manager = true
+disable_lock_workstation = true
+disable_change_password = true
+hide_fast_user_switching = true
+clear_clipboard_on_focus_loss = true
+enable_display_affinity = true
+enable_watermark = true
+watermark_text_template = "{HOSTNAME} | {USERNAME} | {TIMESTAMP}"
+watermark_opacity = 0.15
+
+[environment]
+mute_microphones = true
+lock_microphone_mute = true
+prevent_sleep_and_display_off = true
+max_audio_output_volume_pct = 50
+
+[workspace]
+enabled = true
+scratchpad_path_template = '%SystemDrive%\LockdownWorkspace'
+purge_on_exit = true
+max_scratchpad_bytes = 1073741824
+
+[updates]
+block_windows_update = true
+pause_bits_service = true
+block_delivery_optimization = true
+suppress_reboot_notifications = true
+
+[session]
+duration_minutes = 90
+warning_milestones_minutes = [15, 5, 1]
+break_glass_auth = "ProctorPin"
+post_session_action = "RebootAndRestore"
+tick_interval_seconds = 5
+break_glass_secret = "replace_with_sha256_hex_digest"

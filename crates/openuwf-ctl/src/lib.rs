@@ -6,6 +6,7 @@
 
 pub mod cli;
 pub mod executor;
+pub mod fleet;
 pub mod output;
 pub mod transport;
 

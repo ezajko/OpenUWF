@@ -10,12 +10,12 @@ use sha2::{Digest, Sha256};
 use openuwf_protocol::lockdown::LockdownProfile;
 use openuwf_protocol::{
     expand_system_path, FilterStatusDto, IpcRequest, IpcResponse, OuwfError, OverlayTelemetryDto,
-    ServiceConfig,
+    RemoteFleetCommand, ServiceConfig,
 };
 
 use crate::cli::{
     Cli, Commands, ExamAction, ExcludeAction, FleetAction, LockAction, MaintenanceAction,
-    VolumeAction,
+    RemoteActionKind, VolumeAction,
 };
 use crate::output::CliOutput;
 use crate::transport::IpcTransport;
@@ -309,6 +309,128 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
         },
         Commands::Fleet(args) => match &args.action {
             FleetAction::Status => IpcRequest::GetStatus,
+            FleetAction::Discover {
+                bind,
+                multicast,
+                listen_ms,
+                max_packets,
+            } => {
+                let mcast = if multicast.trim().is_empty() {
+                    None
+                } else {
+                    Some(multicast.as_str())
+                };
+                return match crate::fleet::discover_beacons(bind, mcast, *listen_ms, *max_packets) {
+                    Ok(nodes) => {
+                        if cli.json {
+                            let out = CliOutput::ok(nodes);
+                            ExecutionResult {
+                                exit_code: EXIT_SUCCESS,
+                                message: serde_json::to_string_pretty(&out).unwrap_or_default(),
+                            }
+                        } else if nodes.is_empty() {
+                            ExecutionResult {
+                                exit_code: EXIT_SUCCESS,
+                                message: String::from("No OpenUWF fleet beacons discovered.\n"),
+                            }
+                        } else {
+                            let mut s = String::from("Discovered OpenUWF Workstations:\n");
+                            for n in nodes {
+                                s.push_str(&format!(
+                                    "  {:<18} {:<15} {:<7} RAM:{:>4.1}% Disk:{:>4.1}% Lock:{}\n",
+                                    n.hostname,
+                                    n.ip_address,
+                                    n.filter_state,
+                                    n.tier1_ram_pct,
+                                    n.tier2_disk_pct,
+                                    n.lockdown_state
+                                ));
+                            }
+                            ExecutionResult {
+                                exit_code: EXIT_SUCCESS,
+                                message: s,
+                            }
+                        }
+                    }
+                    Err(err) => format_error(cli.json, EXIT_GENERAL_ERROR, err),
+                };
+            }
+            FleetAction::Send {
+                target,
+                key_id,
+                secret,
+                action,
+                immediate,
+                delay_seconds,
+                dry_run,
+            } => {
+                if secret.trim().is_empty() {
+                    return format_error(
+                        cli.json,
+                        EXIT_INVALID_ARGUMENT,
+                        "Fleet signing secret cannot be empty".into(),
+                    );
+                }
+                let cmd = match action {
+                    RemoteActionKind::Query => RemoteFleetCommand::QueryTelemetry,
+                    RemoteActionKind::Protect => RemoteFleetCommand::SetProtection {
+                        enable: true,
+                        immediate: *immediate,
+                    },
+                    RemoteActionKind::Unprotect => RemoteFleetCommand::SetProtection {
+                        enable: false,
+                        immediate: *immediate,
+                    },
+                    RemoteActionKind::ReleaseLock => {
+                        RemoteFleetCommand::ReleaseLockdown { auth_token: None }
+                    }
+                    RemoteActionKind::Reboot => RemoteFleetCommand::RebootWorkstation {
+                        delay_seconds: *delay_seconds,
+                    },
+                };
+                let now = crate::fleet::current_unix_utc();
+                let env =
+                    crate::fleet::build_and_sign_envelope(cmd, key_id, secret.as_bytes(), now, now);
+                if *dry_run {
+                    let msg = if cli.json {
+                        let out = CliOutput::ok(env);
+                        serde_json::to_string_pretty(&out).unwrap_or_default()
+                    } else {
+                        serde_json::to_string_pretty(&env).unwrap_or_default()
+                    };
+                    return ExecutionResult {
+                        exit_code: EXIT_SUCCESS,
+                        message: msg,
+                    };
+                }
+                let Some(dest) = target.as_deref() else {
+                    return format_error(
+                        cli.json,
+                        EXIT_INVALID_ARGUMENT,
+                        "--target <HOST:PORT> is required unless --dry-run is set".into(),
+                    );
+                };
+                return match crate::fleet::send_signed_envelope(dest, &env, cli.timeout) {
+                    Ok(res) => {
+                        let code = if res.accepted {
+                            EXIT_SUCCESS
+                        } else {
+                            EXIT_GENERAL_ERROR
+                        };
+                        let msg = if cli.json {
+                            let out = CliOutput::ok(res);
+                            serde_json::to_string_pretty(&out).unwrap_or_default()
+                        } else {
+                            format!("[FLEET] accepted={} message={}", res.accepted, res.message)
+                        };
+                        ExecutionResult {
+                            exit_code: code,
+                            message: msg,
+                        }
+                    }
+                    Err(err) => format_error(cli.json, EXIT_GENERAL_ERROR, err),
+                };
+            }
         },
     };
 

@@ -127,8 +127,64 @@ pub struct FleetArgs {
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum FleetAction {
-    #[command(about = "Display fleet telemetry & mTLS endpoint status")]
+    #[command(about = "Display local fleet telemetry & mTLS endpoint status")]
     Status,
+    #[command(about = "Listen for UDP fleet discovery beacons on the network")]
+    Discover {
+        #[arg(long, default_value = "0.0.0.0:9555", help = "Local UDP bind address")]
+        bind: String,
+        #[arg(
+            long,
+            default_value = "239.255.77.88",
+            help = "IPv4 multicast group to join (empty to disable)"
+        )]
+        multicast: String,
+        #[arg(
+            long,
+            default_value_t = 2000,
+            help = "Discovery listen window in milliseconds"
+        )]
+        listen_ms: u64,
+        #[arg(long, default_value_t = 64, help = "Maximum beacon packets to inspect")]
+        max_packets: usize,
+    },
+    #[command(about = "Sign and optionally dispatch a remote fleet management command")]
+    Send {
+        #[arg(
+            long,
+            help = "Target workstation host:port (omit with --dry-run to print signed envelope)"
+        )]
+        target: Option<String>,
+        #[arg(long, default_value = "admin-cli", help = "Signer key identifier")]
+        key_id: String,
+        #[arg(
+            long,
+            env = "OUWF_FLEET_KEY",
+            help = "Shared HMAC/SHA-256 fleet signing key"
+        )]
+        secret: String,
+        #[arg(
+            long,
+            value_enum,
+            help = "Remote command to execute: query, protect, unprotect, release-lock, reboot"
+        )]
+        action: RemoteActionKind,
+        #[arg(long, help = "Apply immediately (for protect/unprotect)")]
+        immediate: bool,
+        #[arg(long, default_value_t = 5, help = "Delay in seconds (for reboot)")]
+        delay_seconds: u32,
+        #[arg(long, help = "Print the signed JSON envelope without sending over TCP")]
+        dry_run: bool,
+    },
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteActionKind {
+    Query,
+    Protect,
+    Unprotect,
+    ReleaseLock,
+    Reboot,
 }
 
 #[derive(Args, Debug, Clone, PartialEq)]
