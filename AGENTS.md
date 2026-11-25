@@ -45,7 +45,8 @@ Every agent, contributor, and automated subsystem interacting with this reposito
    - Every architectural choice, trade-off, and discarded alternative must be logged in `.agents/overview.md` (or dedicated ADRs) complete with full URL citations, API references, and rationale.
 9. **Idiomatic & Safe Rust:**
    - Enforce idiomatic, type-driven Rust (newtypes, RAII, ownership semantics, zero-cost abstractions).
-   - Enforce `#![forbid(unsafe_code)]` across all user-mode crates.
+   - Enforce `#![forbid(unsafe_code)]` across all pure user-mode crates (`openuwf-protocol`, `openuwf-service`, `openuwf-ctl`, `openuwf-ui`).
+   - Isolate all user-mode Win32/COM/WFP/SetupAPI/IOCTL FFI into `crates/openuwf-win32` (`#![deny(unsafe_code)]` with explicit 4-point `// SAFETY:` comments on every FFI call).
    - In kernel mode (`openuwf-driver`), isolate `unsafe` strictly to FFI and driver hardware boundaries. Every single `unsafe` block must be accompanied by an explicit `// SAFETY:` justification detailing invariants, pointer validity, alignment, and IRQL level.
    - All code must pass `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` with zero warnings.
 
@@ -93,9 +94,10 @@ OpenUWF/
 │   └── specs/                       # Numbered, approved subsystem specifications
 ├── crates/                          # Rust workspace crates
 │   ├── openuwf-protocol/            # #[no_std] IOCTL codes, shared structs, IPC contracts
-│   ├── openuwf-driver/              # Ring 0 WDM/KMDF Volume Upper Filter Driver (#[no_std])
+│   ├── openuwf-driver/              # Ring 0 Hybrid Volume Upper Filter + FltMgr Minifilter (#[no_std])
+│   ├── openuwf-win32/               # Audited Win32/COM/WFP/SetupAPI/IOCTL FFI shim crate
 │   ├── openuwf-service/             # Session 0 SYSTEM Service, IPC server, WMI provider
-│   ├── openuwf-ui/                  # Native Win32 GUI console (winsafe)
+│   ├── openuwf-ui/                  # Native Win32 GUI console & Session 1 agent (winsafe)
 │   └── openuwf-ctl/                 # Administrative CLI utility (ouwfctl)
 └── mof/
     └── openuwf.mof                  # WMI schema definitions

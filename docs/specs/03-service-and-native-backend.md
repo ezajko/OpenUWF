@@ -171,3 +171,23 @@ In accordance with ADR-004, package management is unopinionated and abstracted:
    - Verify safe operation when overlay consumption is within normal operating ranges (<80%).
 4. **Maintenance Execution Tests:**
    - Verify `MaintenanceRunner` executes scripts, handles timeout limits, and properly captures process output.
+
+---
+
+## 9. Architectural Revisions (2026-11-25 Audit — ADR-013 & ADR-014)
+
+1. **Configuration Persistence (`ConfigStore`) & Registry Parameters:**
+   - `openuwf-service` resolves its TOML configuration file in strict priority order: `--config <PATH>` -> `OUWF_CONFIG_PATH` -> `%ProgramData%\OpenUWF\config.toml`. Supports `--init-config` to write validated defaults with `SYSTEM` + `Administrators` ACLs.
+   - Malformed or semantically invalid config files fail startup deterministically.
+   - Runtime configuration mutations perform an atomic temp-write + rename and, when `C:` is Frozen, synchronously persist via `CommitFile` / persistent exclusion so settings survive reboot.
+   - Boot-critical driver state (`next_enabled`, `thaw_reboots_remaining`, swap extent layout) is synchronized with `HKLM\SYSTEM\CurrentControlSet\Services\openuwf\Parameters`.
+2. **Service Runtime Wiring & FFI Isolation:**
+   - `crates/openuwf-service` enforces `#![forbid(unsafe_code)]`; all Win32/SCM/NamedPipe/WMI/WFP/SetupAPI calls live in `crates/openuwf-win32`.
+   - `main.rs` wires `windows-service` SCM dispatcher (`StartPending`, `Running`, `StopPending`, `Stopped`) and a `Ctrl+C` console signal handler, spawning the Named Pipe IPC server, `OverlayWatchdog` background loop (real toast + `InitiateSystemShutdownExW`), and decoupled WMI registration (`IWbemDecoupledRegistrar`).
+3. **Two-Endpoint Named Pipe IPC & Token Impersonation:**
+   - Admin pipe (`\\.\pipe\OpenUWF_IPC`, SDDL `D:(A;;GA;;;SY)(A;;GA;;;BA)`) authenticates callers via `ImpersonateNamedPipeClient` + `CheckTokenMembership(WinBuiltinAdministratorsSid)`, enforcing `AuthConfig` challenge-response + `active_tokens` verification when passphrase auth is enabled.
+   - Read-only telemetry pipe (`ServiceConfig.telemetry_pipe_name`) allows non-admin interactive sessions (`openuwf-ui`) to query `GetStatus`, `GetOverlayTelemetry`, and `QueryLockdownStatus` safely.
+4. **Backend Trait & Drivers:**
+   - `WriteFilterBackend` includes `get_exclusions()` and `set_overlay_thresholds(warning, critical)`.
+   - `OpenUwfDriverBackend` communicates with `openuwf.sys` via `IOCTL_OUWF_*` (`openuwf-win32`); `NativeMsUwfBackend` maps WMI `root\standardcimv2\embedded` only for operations supported natively by `uwfflt.sys` (returning explicit `Unsupported` errors for immediate disarm without reboot).
+   - `MaintenanceRunner` spawns `script_runner_path` with `execution_timeout_seconds`, captures stdout/stderr, arms/restores protection, and triggers reboot.

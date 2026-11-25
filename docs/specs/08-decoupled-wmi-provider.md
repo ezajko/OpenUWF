@@ -411,3 +411,24 @@ Write-Host "Disk Swap Used (MB):" ($Overlay.Tier2DiskUsedBytes / 1MB)
 7. **Microsoft `windows-rs` Project.**  
    *Implementing COM Interfaces in Rust via `windows::core::implement`.*  
    [GitHub: microsoft/windows-rs](https://github.com/microsoft/windows-rs)
+
+---
+
+## 8. Architectural Revisions (2026-11-25 Audit — ADR-013 & ADR-014)
+
+1. **COM Activation & Security (`openuwf-win32`):**
+   - `CLSID_WbemDecoupledRegistrar` is an in-process COM class and must be instantiated with **`CLSCTX_INPROC_SERVER`** (not `CLSCTX_LOCAL_SERVER`).
+   - `OpenUWFService.exe` must call `CoInitializeSecurity` prior to registering the decoupled provider so `Wmiprvse.exe` callbacks and `CoImpersonateClient()` succeed.
+   - All COM FFI lives in `crates/openuwf-win32` (`#![deny(unsafe_code)]`), keeping `crates/openuwf-service` strictly `#![forbid(unsafe_code)]`.
+2. **Namespace SDDL Enforcement:**
+   - `mof/openuwf.mof` must include the `__SystemSecurity` namespace SDDL setup (or `openuwf-service` applies it programmatically) restricting method execution to `Administrators` and `SYSTEM`, paired with `CoImpersonateClient()` + `CheckTokenMembership` inside `ExecMethodAsync`.
+3. **Method & Key Semantics:**
+   - `UWF_Volume` lookup matches the composite key `(CurrentSession, DriveLetter)` rather than `DriveLetter` alone, and `extract_drive_letter` returns `WBEM_E_INVALID_PARAMETER` if missing instead of defaulting to `'C'`.
+   - `UWF_Volume.CommitFileDeletion` routes to a dedicated deletion-commit backend operation (via the Minifilter layer, ADR-013), not `commit_file`.
+   - `UWF_Filter.ResetSettings` clears exclusions, resets overlay thresholds, and clears volume protections in addition to resetting protection/thaw countdown.
+   - `UWF_Filter.RestartSystem` and `ShutdownSystem` invoke Win32 `InitiateSystemShutdownExW` via `openuwf-win32`.
+   - `OpenUWF_Lockdown` (defined in `mof/openuwf.mof` and Spec 09) is a first-class class in `root\openuwf`; `UWF_OverlayConfig` is deferred/not exposed in v1.
+4. **Backend Trait Alignment:**
+   - `OpenUwfWmiDispatcher` consumes `WriteFilterBackend::{get_status, get_overlay_telemetry, thaw_for_reboots, set_protection(bool, bool)}` and `LockdownCoordinator`.
+5. **Drop-In Compatibility Scope:**
+   - `root\openuwf` is an OpenUWF-native CIM namespace (with `SetThawReboots`, byte-granular `UWF_Overlay`, and `OpenUWF_Lockdown`); enterprise scripts targeting Microsoft's `root\standardcimv2\embedded` must be adapted to `root\openuwf`.

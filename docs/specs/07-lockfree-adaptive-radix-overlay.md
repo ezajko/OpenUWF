@@ -208,3 +208,20 @@ To maintain stability and adhere to our incremental delivery methodology:
 4. **Microsoft Corporation.**  
    *Writing Storage Upper Filter Drivers & Kernel Synchronization Guidelines.*  
    [Microsoft Learn: Storage Filter Drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/storage-filter-drivers)
+
+---
+
+## 8. Architectural Revision (2026-11-25 Audit — Revised ADR-009)
+
+> [!IMPORTANT]
+> **Superseded Concurrency & Memory Model:** Per revised **ADR-009**, the custom lock-free ART freezing protocol, background `SLIST_HEADER` reclamation without RCU epochs, and unguarded kernel SSE4.2/AVX2 `_mm_cmpeq_epi8` intrinsics in Sections 2–4 are **superseded** for Ring 0 production safety.
+
+1. **Sharded `EX_SPIN_LOCK` Index:**
+   - Replace `writer_lock: AtomicBool` and unsafe pointer-traversal SMR with a **64- or 256-shard radix/hash map** keyed by `BlockIndex` (`u64`), where each shard is protected by a Windows **`EX_SPIN_LOCK`** (`ExAcquireSpinLockShared` for `IRP_MJ_READ`, `ExAcquireSpinLockExclusive` for `IRP_MJ_WRITE` / Tier 2 eviction).
+   - `EX_SPIN_LOCK` is legal at `IRQL <= DISPATCH_LEVEL`, supports concurrent multi-core shared readers, and eliminates Use-After-Free hazards without custom epoch reclamation.
+2. **`LOOKASIDE_LIST_EX` Non-Paged Slab Pool:**
+   - Fixed 4 KB `Tier1` block buffers and index entries are allocated from a pre-initialized **`LOOKASIDE_LIST_EX`** (`ExInitializeLookasideListEx`, tag `'FWUO'`), avoiding `ntoskrnl` global pool lock contention and enforcing strict capacity bounds across both data blocks and index metadata.
+3. **No Unguarded Kernel SIMD:**
+   - Remove `_mm_cmpeq_epi8` in Ring 0 to prevent x64 FPU/XMM state corruption.
+4. **Unified Tier 1 + Tier 2 Accounting:**
+   - `OverlayCache` metrics track both Tier 1 RAM bytes, index metadata bytes, and Tier 2 disk swap blocks under a unified capacity budget.

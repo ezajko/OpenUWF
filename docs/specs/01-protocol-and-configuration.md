@@ -698,3 +698,30 @@ pub enum ConfigError {
 3. **Configuration Validation Tests:**
    - Test default configurations produce valid states (`validate().is_ok()`).
    - Boundary tests for threshold inversions (`warning >= critical`) and dangerous limits.
+
+---
+
+## 7. Architectural Revisions (2026-11-25 Audit — ADR-013 & ADR-014)
+
+The following amendments supersede earlier conflicting definitions in Sections 2–5:
+
+1. **IOCTL Range & Superblock Extensions:**
+   - Function codes span `0x800`–`0x809` (`0x807` `IOCTL_OUWF_SET_SWAP_EXTENTS`, `0x808` `IOCTL_OUWF_READ_SUPERBLOCK`, `0x809` `IOCTL_OUWF_WRITE_SUPERBLOCK`).
+   - `OuwfSwapExtentDescriptor` and `OuwfBootSuperblock` (4K-aligned dual-slot A/B format for 4Kn compatibility) are part of the canonical protocol ABI.
+2. **IPC Framing, Bounds & Lockdown Variants:**
+   - `IpcHeader` framing enforces `OUWF_IPC_FRAME_HEADER_SIZE = 16` and `OUWF_MAX_PAYLOAD_SIZE` (configurable upper bound, default 16 MB) *before* buffer allocation to prevent OOM DoS.
+   - `IpcRequest` includes `ApplyLockdownProfile`, `ReleaseLockdown`, `BreakGlassLockdown`, `QueryLockdownStatus`, and `CheckPreFlight`. `SetExamMode` and `ExamConfig` are deprecated aliases retained solely for backward compatibility and route through `LockdownProfile`.
+   - `IpcResponse` includes `LockdownStatus` and `PreFlightReport`.
+3. **Authentication Model (ADR-014):**
+   - Primary authentication for elevated local clients (`ouwfctl`, WMI) uses Windows token impersonation (`ImpersonateNamedPipeClient` + `CheckTokenMembership(WinBuiltinAdministratorsSid)`).
+   - When optional passphrase authentication (`AuthConfig`) is enabled, `AuthConfig` stores a salted **Argon2id / PBKDF2-HMAC-SHA256** verifier (`passphrase_hash`) and `IpcMessageType::AuthChallenge` / `AuthResponse` carry a server-issued 32-byte nonce; unsalted client-side `SHA-256` pass-the-hash is prohibited.
+   - Authenticated non-admin sessions carry an explicit `session_token: [u8; 32]` (or per-connection authenticated state) validated on every privileged `IpcRequest`.
+4. **`ServiceConfig` & Validation Completeness:**
+   - `ServiceConfig` replaces `IpcConfig` and includes `pipe_name`, `telemetry_pipe_name` (read-only status pipe accessible to interactive users), `driver_device_name`, `wmi_namespace`, `profiles_dir` (default `%ProgramData%\OpenUWF\profiles`), `log_level`, `max_concurrent_ipc_clients`, and `max_frame_size_bytes`.
+   - `ServiceConfig::validate()` validates `log_level`, `driver_device_name`, `wmi_namespace`, and `profiles_dir`.
+   - `OverlayConfig::validate()` validates `overlay_type <= 2` and non-empty `swap_file_path`.
+   - `AuthConfig::validate()` validates `max_failed_attempts > 0` and `lockout_duration_seconds > 0`.
+   - `MaintenanceConfig::validate()` validates `script_runner_path` and `scheduled_cron`.
+5. **Domain Errors & `#![forbid(unsafe_code)]`:**
+   - `OuwfError` defines `Config(ConfigError)`, `Protocol(ProtocolError)`, and `Lockdown(LockdownError)`.
+   - `crates/openuwf-protocol` enforces `#![forbid(unsafe_code)]` across the entire crate (replacing raw pointer casts in `crc32` with safe `bytemuck`/field serialization).

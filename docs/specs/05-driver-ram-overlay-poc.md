@@ -161,3 +161,19 @@ Every `unsafe` block in `crates/openuwf-driver` must follow this mandatory invar
    - Attach filter driver to non-system partition `D:`.
    - Write test files, verify presence in user space.
    - Disarm filter or reboot machine without commit: verify files vanish and partition returns to byte-identical initial state.
+
+---
+
+## 8. Architectural Revisions (2026-11-25 Audit — ADR-013)
+
+1. **Hybrid Filesystem Minifilter (`FltMgr`) + Volume Overlay (ADR-013):**
+   - Because a volume filter below `ntfs.sys` has no visibility into NTFS paths, `$MFT`, `$Bitmap`, or `$I30` indexes, file/directory exclusions (`AddExclusion`) and live commits (`CommitFile`, `CommitFileDeletion`) are handled by a **Filesystem Minifilter (`FltRegisterFilter`)** layer above `ntfs.sys`, preventing NTFS metadata split-brain.
+2. **WDM Device Stack & PnP Correctness:**
+   - Control Device Object (`\Device\OpenUWFControl`) and Filter Device Objects (FiDOs) must be strictly separated in `IRP_MJ_DEVICE_CONTROL` dispatch via device extension tag.
+   - FiDO `DeviceType` must match `LowerDeviceObject->DeviceType` (not hardcoded `FILE_DEVICE_DISK_FILE_SYSTEM`).
+   - `IRP_MJ_PNP` must handle `IRP_MN_REMOVE_DEVICE` (`IoDetachDevice` + `IoDeleteDevice`) and `IRP_MN_SURPRISE_REMOVAL`.
+   - `IRP_MJ_FLUSH_BUFFERS` (`0x09`) must be registered and forwarded/handled.
+   - `IRP_MJ_READ` spanning multiple blocks or unaligned offsets must register an `IoSetCompletionRoutine` to splice dirty overlay blocks into the completed MDL buffer.
+3. **Kernel Allocator & `// SAFETY:` Compliance:**
+   - Production Windows builds use `ExAllocatePool2(POOL_FLAG_NON_PAGED, ..., 'FWUO')` (or `LOOKASIDE_LIST_EX`) and assert zero non-paged leaks on `DriverUnload`.
+   - Every `unsafe` block in `crates/openuwf-driver` must carry the 4-point `// SAFETY:` template.

@@ -181,3 +181,23 @@ pub trait IpcTransport: Send + Sync {
 3. **JSON Formatting Tests:**
    - Verify `--json` output conforms to schema for all command variants.
    - Verify errors produce valid JSON with expected exit codes.
+
+---
+
+## 7. Architectural Revisions (2026-11-25 Audit — ADR-014)
+
+1. **Crate Layout & Safety:**
+   - Crate path is `crates/openuwf-ctl` (binary `ouwfctl`), enforcing `#![forbid(unsafe_code)]`.
+2. **Command & Flag Alignment:**
+   - `ouwfctl lock` (`apply`, `release`, `status`, `check`, `break-glass`, `list`) is part of the canonical CLI grammar (`Spec 09 §8`); `ouwfctl exam` is a deprecated alias.
+   - `ouwfctl status` queries both `GetStatus` and `GetOverlayTelemetry` so `--json` and `--verbose` include live Tier 1 / Tier 2 overlay metrics and `uptime_seconds`.
+   - `ouwfctl maintenance run` supports `--timeout <SEC>`.
+   - `ouwfctl thaw --reboots <N>` validates `N > 0`.
+3. **Authentication & `--password-stdin`:**
+   - Local elevated administrators authenticate automatically via Windows Named Pipe token impersonation (`ImpersonateNamedPipeClient`); `--password` / `--password-stdin` are only required when `AuthConfig.require_authentication` enforces passphrase challenge-response. When `--password-stdin` is passed, `ouwfctl` reads the passphrase from `stdin` (trimmed) and executes the challenge-response handshake.
+4. **JSON Stream & Error Code Fidelity:**
+   - When `--json` is specified, **both** successes and errors are printed exclusively to `stdout` as `CliOutput<T>` (never `stderr`).
+   - `CliOutput.error.code` preserves the underlying service error code (e.g., `401`), while the process exit code maps `401` / `OuwfError::AccountLockedOut` to `EXIT_AUTH_FAILED (2)` and `0x80070070` to `EXIT_OVERLAY_FULL (5)`.
+5. **Overlapped Named Pipe Timeout & Zero Hardcoding:**
+   - `NamedPipeTransport` uses `openuwf-win32` (`WaitNamedPipeW` + `FILE_FLAG_OVERLAPPED`) to honor `timeout_secs` on connect, write, and read, and increments a monotonic `sequence_id` per frame.
+   - CLI defaults (`pipe`, `timeout`) come from a typed `CliConfig::default()` struct, and `lock list` queries the service / `profiles_dir` rather than a hardcoded list.

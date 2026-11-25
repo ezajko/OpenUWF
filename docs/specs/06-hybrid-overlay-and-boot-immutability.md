@@ -229,3 +229,20 @@ pub struct OuwfSwapConfigReq {
 2. **End-to-End Simulation Tests:**
    - Multi-boot countdown test: configure `thaw_reboots_remaining = 2`, simulate 3 reboots, verify thaw on reboots 1 and 2, and automatic re-freeze on reboot 3.
    - Spillover stress test: write past Tier 1 RAM threshold, verify dirty blocks migrate to Tier 2 disk extents with correct physical LBAs, and verify instant rollback restores pristine state.
+
+---
+
+## 8. Architectural Revisions (2026-11-25 Audit — ADR-013)
+
+1. **Preserve `StorageVolume\UpperFilters`:**
+   - Installation must **prepend/append** `"openuwf"` to `HKLM\SYSTEM\CurrentControlSet\Control\Class\{71A27CDD-812A-11CF-BEC7-08002BE2092F}\UpperFilters` rather than overwriting, preserving `volsnap` (VSS) and `fvevol` (BitLocker).
+2. **Boot-Phase Discovery & 4K-Aligned Dual-Slot Superblock:**
+   - Disk I/O must **not** be issued during `DriverEntry` or `AddDevice` (prior to `IRP_MN_START_DEVICE`). Boot-critical parameters (`next_enabled`, `thaw_reboots_remaining`, swap extent layout) are read from `HKLM\SYSTEM\CurrentControlSet\Services\openuwf\Parameters` at `SERVICE_BOOT_START`, and any raw superblock I/O executes post-`IRP_MN_START_DEVICE` using **sector-aligned (4096-byte for 4Kn)** A/B dual-slot CRC32 blocks outside the Tier 2 spillover data range.
+   - `OuwfBootSuperblock::transition_reboot` increments `generation` only when `thaw_reboots_remaining > 0`. On checksum failure, fail-safe logs an error and boots safely rather than locking into an unrecoverable Frozen loop.
+3. **Tier 2 Swap Extents & `IOCTL_OUWF_SET_SWAP_EXTENTS`:**
+   - Canonical IOCTL name is `IOCTL_OUWF_SET_SWAP_EXTENTS` (`0x807`) (superseding `ADD_SWAP_EXTENTS` typo in §2.1).
+   - `FSCTL_GET_RETRIEVAL_POINTERS` yields **volume-relative LCNs**, converted to volume byte offsets (`StartingOffset`) for `LowerDeviceObject` in the volume stack. Hardcoded `[OuwfSwapExtentDescriptor; 16]` is replaced by a variable-length extent buffer.
+   - Tier 1 saturation actively evicts cold/LRU Tier 1 RAM blocks to Tier 2 swap (using `CacheSlot::spill_to_disk`) rather than only routing newly allocated blocks.
+   - Note: `SL_OVERRIDE_VERIFY_VOLUME` does not bypass NTFS (the volume filter is already below `ntfs.sys`); swap file must be pinned/unfragmented and protected from `defrag`/TRIM by the Minifilter layer (ADR-013).
+4. **Scoped `IRP_MJ_POWER` Hibernation Suppression:**
+   - `IRP_MJ_POWER` rejects **only** `IRP_MN_SET_POWER` when `SystemState == PowerSystemHibernate` while Frozen (`STATUS_NOT_SUPPORTED`). All other Power IRPs (display/idle/shutdown) pass through normally.

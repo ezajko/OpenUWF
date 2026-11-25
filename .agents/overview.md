@@ -149,22 +149,19 @@
 
 ---
 
-### ADR-009: Lock-Free Adaptive Radix Tree (Arctic Architecture) for High-IOPS NVMe Scaling
-- **Date:** 2026-11-24
-- **Status:** Accepted (Roadmap: Milestone 3 & Production Driver Layer)
+### ADR-009: Sharded `EX_SPIN_LOCK` + `LOOKASIDE_LIST_EX` Overlay Index (Superseding Custom SMR/SIMD ART)
+- **Date:** 2026-11-24 (Revised: 2026-11-25)
+- **Status:** Accepted (Revised)
 - **Context:**
-  Modern enterprise workstations and hypervisor VMs utilize PCIe 4.0/5.0 NVMe storage subsystems capable of exceeding 1,000,000 IOPS with 16–64 concurrent CPU cores. Under these workloads, traditional kernel synchronization (single `KSPIN_LOCK` or `ERESOURCE`) causes core serialization at `DISPATCH_LEVEL`, latency spikes, and read starvation. Furthermore, indexing a sparse 64-bit LBA space across multi-terabyte drives with a fixed multi-level radix table either imposes rigid capacity boundaries (such as the 4 GB PoC limit) or wastes non-paged kernel pool memory on unallocated intermediate levels.
-- **Decision:** Adopt the **Arctic Lock-Free Adaptive Radix Tree (ART)** architecture (published in USENIX OSDI '26 by Newton Ni et al.) as the production scaling model for `openuwf.sys`:
-  - **Dynamic Node Adaptation:** Nodes adapt dynamically between `Node4`, `Node16` (SIMD-accelerated), `Node48`, and `Node256` based on key density, minimizing non-paged pool footprint across sparse 64-bit disk LBA ranges.
-  - **Freezing-Based Coordination Protocol:** Writers coordinate structural adaptations (node growth and splitting) without mutexes or spinlocks by marking target nodes as *frozen* (immutable) and cooperatively completing node migrations via atomic Compare-And-Swap (CAS).
-  - **Wait-Free Linearizable Reads:** Storage read requests (`IRP_MJ_READ`) traverse atomic pointers without acquiring locks, retrying, or waiting on concurrent writes.
-  - **Kernel-Mode SMR Pipeline:** Adapts user-mode Safe Memory Reclamation to Windows Non-Paged Pool (`ExAllocatePool2` with tag `'FWUO'`) using Windows interlocked S-Lists (`SLIST_HEADER`) synchronized with DPC quiescent intervals.
-  - **Phased Deployment:** Milestone 2 maintains the deterministic Two-Level Radix Table (ADR-008) for rapid baseline verification on partition `D:`. Milestone 3 upgrades the core translation engine to the Arctic Lock-Free ART architecture for full multi-terabyte system drive (`C:`) deployment.
+  Modern NVMe workloads exceed 1M IOPS across 16–64 cores, causing single-spinlock contention at `DISPATCH_LEVEL`. An initial design (Arctic Lock-Free ART) proposed wait-free pointer traversal with background `SLIST_HEADER` reclamation and SSE4.2/AVX2 `_mm_cmpeq_epi8` in `Node16`. Architectural audit revealed three kernel soundness hazards: (1) flushing `SLIST_HEADER` without an epoch/RCU grace period causes Use-After-Free BSODs when a `PASSIVE_LEVEL` `IRP_MJ_READ` is preempted mid-traversal; (2) SSE/AVX instructions in Windows x64 kernel mode corrupt FPU/SIMD state unless wrapped in `KeSaveExtendedProcessorState` per hop; (3) per-block `ExAllocatePool2` calls serialize on `ntoskrnl` global pool locks.
+- **Decision:** Replace the custom SMR/SIMD ART with a **Sharded Radix/Hash Table** guarded by Windows **`EX_SPIN_LOCK`** (`ExAcquireSpinLockShared` / `ExAcquireSpinLockExclusive`, valid at `DISPATCH_LEVEL`) and backed by **`LOOKASIDE_LIST_EX`** for pre-allocated 4 KB non-paged blocks:
+  - **Multi-Core Read Scaling:** `ExAcquireSpinLockShared` permits concurrent reader access across shards without mutual exclusion between readers, and sharding (e.g., 64 or 256 shards keyed by LBA) minimizes writer contention.
+  - **Zero SMR UAF & Zero Illegal SIMD:** Standard lifetime rules under `EX_SPIN_LOCK` guarantee memory safety without deferred reclamation races or FPU state corruption.
+  - **O(1) Slab Allocation:** `LOOKASIDE_LIST_EX` provides per-CPU lockless allocation/freeing for fixed 4 KB `Tier1` blocks and index nodes.
 - **Citations & References:**
   - [docs/specs/07-lockfree-adaptive-radix-overlay.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/07-lockfree-adaptive-radix-overlay.md)
-  - [Newton Ni et al., "Arctic: A Practical Lock-Free Adaptive Radix Tree", USENIX OSDI '26](https://www.usenix.org/system/files/osdi26-ni.pdf)
-  - [Arctic Open-Source Reference Implementation (Rust)](https://github.com/nwtnni/arctic)
-  - [Viktor Leis et al., "The Adaptive Radix Tree: ARTful Indexing for Main-Memory Databases", IEEE ICDE 2013](https://ieeexplore.ieee.org/document/6544830)
+  - [Microsoft Learn: ExAcquireSpinLockShared](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exacquirespinlockshared)
+  - [Microsoft Learn: ExInitializeLookasideListEx](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exinitializelookasidelistex)
 
 ---
 
@@ -225,6 +222,35 @@
   - [Microsoft Learn: SetWindowDisplayAffinity](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
   - [Microsoft Learn: SetThreadExecutionState](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate)
   - [Microsoft Learn: Configure Automatic Updates using Registry](https://learn.microsoft.com/en-us/windows/deployment/update/waas-wu-settings#configure-automatic-updates-by-editing-the-registry)
+
+---
+
+### ADR-013: Hybrid Filesystem Minifilter (`FltMgr`) + Volume Overlay Architecture
+- **Date:** 2026-11-25
+- **Status:** Accepted (Amends ADR-001 & ADR-010)
+- **Context:**
+  A pure Volume Upper Filter operating below `ntfs.sys` only observes block-level `(StartingOffset, Length)` I/O and has no visibility into file paths, directories, `$MFT`, `$Bitmap`, `$LogFile`, or `$I30` indexes. Attempting to implement `AddExclusion` or `CommitFile` / `CommitFileDeletion` via user-mode `FSCTL_GET_RETRIEVAL_POINTERS` and raw LBA passthrough causes NTFS metadata split-brain on reboot, fails on directory exclusions, and breaks when files grow or are replaced. Additionally, overwriting `StorageVolume\UpperFilters` deletes `volsnap` (VSS) and `fvevol` (BitLocker), and 512-byte unaligned superblock I/O fails on 4Kn drives.
+- **Decision:** Adopt the **Hybrid Minifilter + Volume Overlay** architecture (matching Microsoft `uwfflt.sys` / `uwfs.sys`):
+  1. **Filesystem Minifilter Layer (`FltRegisterFilter`):** Handles path-based file/directory exclusions (`AddExclusion`) and synchronous live file/deletion commits (`CommitFile`, `CommitFileDeletion`) cleanly above `ntfs.sys`, ensuring NTFS metadata and data remain consistent.
+  2. **Volume Overlay Layer:** Preserves existing `StorageVolume\UpperFilters` (`volsnap`, `fvevol`) by appending/prepending `openuwf`, matches `LowerDeviceObject->DeviceType`, handles `IRP_MN_REMOVE_DEVICE` / `IRP_MN_SURPRISE_REMOVAL`, and restricts `IRP_MJ_POWER` suppression strictly to `IRP_MN_SET_POWER` + `PowerSystemHibernate`.
+  3. **Boot-Phase State & 4K Alignment:** Boot-critical parameters (`next_enabled`, `thaw_reboots_remaining`, swap extent configuration) are stored in `HKLM\SYSTEM\CurrentControlSet\Services\openuwf\Parameters` (readable at `SERVICE_BOOT_START` before NTFS mounts) paired with 4K-aligned A/B dual-slot CRC32 superblocks.
+- **Citations & References:**
+  - [Microsoft Learn: File System Minifilter Drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/file-system-minifilter-drivers)
+  - [Microsoft Learn: Unified Write Filter (UWF) Architecture](https://learn.microsoft.com/en-us/windows/configuration/unified-write-filter/)
+
+---
+
+### ADR-014: Isolated Win32 FFI (`openuwf-win32`), Token Impersonation, Session 0/1 Split & `ConfigStore`
+- **Date:** 2026-11-25
+- **Status:** Accepted
+- **Context:**
+  Audit of Specs 01–04 and 08–09 revealed: (1) `#![forbid(unsafe_code)]` cannot coexist with direct `windows` crate FFI calls in `openuwf-service`/`openuwf-ui`; (2) `OpenUWFService.exe` runs in Session 0 (`SYSTEM`) and therefore cannot install `WH_KEYBOARD_LL` hooks, clear Session 1 clipboards, write `HKCU` for interactive users, or call `SetWindowDisplayAffinity` on foreign windows; (3) Named Pipe SDDL `D:(A;;GA;;;SY)(A;;GA;;;BA)` blocks non-admin UI clients while making static `--password` hashes redundant for elevated `ouwfctl`; (4) `OpenUwfService` lacked persistent TOML configuration loading/saving (`ConfigStore`).
+- **Decision:**
+  1. **FFI Isolation:** Move all user-mode Win32/COM/WFP/SetupAPI/SCM/IOCTL FFI into `crates/openuwf-win32` (`#![deny(unsafe_code)]` + 4-point `// SAFETY:` comments), allowing `protocol`, `service`, `ctl`, and `ui` to enforce `#![forbid(unsafe_code)]`.
+  2. **Authentication:** Use Windows token impersonation (`ImpersonateNamedPipeClient` + `CheckTokenMembership`) for elevated admin RPCs, separate a read-only telemetry pipe for non-admin `openuwf-ui` status display, and replace unsalted SHA-256 passphrases with Argon2id/PBKDF2 challenge-response when passphrase auth is enabled.
+  3. **Session 0 / Session 1 Split:** Session 0 (`openuwf-service`) enforces WFP, PnP/USB, Process Sentinel, `HKLM`/`HKEY_USERS\<SID>` policies, Power Policy (lid-close), and `WaaSMedicSvc`/UpdateOrchestrator suppression; Session 1 (`openuwf-ui`) enforces `WH_KEYBOARD_LL`, clipboard clearing, and `WDA_MONITOR` on OpenUWF UI/watermark surfaces.
+  4. **`ConfigStore` Persistence:** Resolve `config.toml` via `--config` -> `OUWF_CONFIG_PATH` -> `%ProgramData%\OpenUWF\config.toml`, store `profiles_dir` in `ServiceConfig`, and perform atomic writes + overlay exclusion/commit so configuration changes survive Frozen reboots.
+
 
 
 

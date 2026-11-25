@@ -682,4 +682,24 @@ SUBCOMMANDS:
 
 This specification is recorded as **ADR-012: Generalized Workstation Lockdown Framework & Profile-Driven Containment** in `.agents/overview.md`.
 
-All implementations must follow strict TDD, zero hardcoding, zero warnings, and `#![forbid(unsafe_code)]` in all user-mode crates.
+All implementations must follow strict TDD, zero hardcoding, zero warnings, and `#![forbid(unsafe_code)]` in all pure user-mode crates (`openuwf-protocol`, `openuwf-service`, `openuwf-ctl`, `openuwf-ui`), with Win32 FFI isolated in `crates/openuwf-win32` (ADR-014).
+
+---
+
+## 10. Architectural Revisions (2026-11-25 Audit — ADR-014)
+
+1. **Session 0 vs. Session 1 Enforcement Split:**
+   - **Session 0 (`openuwf-service` via `openuwf-win32`):** Enforces WFP Layer 3/4 rules, PnP/USB policies, Process Sentinel, `HKLM` and `HKEY_USERS\<User-SID>` policies (`HideFastUserSwitching` is `HKLM`, not `HKCU`), Power Policy (`GUID_LIDSWITCH_STATE_CHANGE` / `powercfg` for lid-close), and Windows Update containment.
+   - **Session 1 (`openuwf-ui` via `openuwf-win32`):** Enforces `WH_KEYBOARD_LL` (on a dedicated hook thread; `Ctrl+Alt+Del` handled via policy/Shell Launcher), `EmptyClipboard()` on `WinSta0`, and `SetWindowDisplayAffinity(WDA_MONITOR)` + watermark on OpenUWF-owned overlay/kiosk windows.
+2. **Windows Update Containment Hardening (Subdomain 1.7):**
+   - In addition to `wuauserv`, `UsoSvc`, `BITS`, and `DoSvc`, containment must suppress **`WaaSMedicSvc`** (acquiring registry ownership/ACL from `TrustedInstaller` where required) and disable `\Microsoft\Windows\UpdateOrchestrator` and `WaaSMedic` scheduled tasks so Windows 10/11 does not auto-heal update services mid-session.
+   - Document that `Policies\WindowsUpdate\AU` registry keys are ignored on Windows Home SKUs; service + task suppression is the primary enforcement mechanism on Home.
+3. **Break-Glass, Release & `Terminating` State Machine Security:**
+   - `BreakGlass`: `SessionPolicy` stores `break_glass_secret_hash` (SHA-256 / Argon2id). Verification must use constant-time comparison; if `break_glass_secret_hash` is `None`, break-glass unlock is **disabled** and returns `LockdownError::Unauthorized` (eliminating open bypass).
+   - `release(auth_token)`: validates `auth_token` when required by policy.
+   - `Terminating` state: on timer expiration in `tick()`, the coordinator clears all subdomain policies, calls `workspace.package_and_submit()` *before* network teardown/purge (ensuring `submission_endpoint` remains reachable), calls `purge_scratchpad` if `purge_on_exit`, and dispatches `PostSessionAction`.
+4. **Policy Contract & API Alignment:**
+   - `NetworkPolicy` adds `blocked_hosts`, `blocked_subnets`, and `blocked_port_rules` for `TrafficFilterMode::BlockBlacklisted`, and `WfpNetworkContainmentEngine` resolves `allowed_hosts`.
+   - `PeripheralPolicy` handles `DisplayTopologyPolicy::EnforceMirrorOnly` alongside `EnforceSingleDisplay`.
+   - Canonical names match code: `allowed_port_rules`, `allow_hid_devices`, `IpcRequest::BreakGlassLockdown`, and `LockdownCoordinator::tick(...) -> Result<SessionTickOutcome, LockdownError>`.
+   - `WorkspacePolicy` adds optional `encryption_key_id` / `archive_format` for encrypted ZIP egress, and recommends placing `%SystemDrive%\LockdownWorkspace` on an excluded path (via Minifilter, ADR-013) or dedicated volume to avoid overlay exhaustion.

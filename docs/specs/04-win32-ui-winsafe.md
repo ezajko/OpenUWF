@@ -239,3 +239,20 @@ impl UiState {
    - Test hotkey bitmask validation.
 3. **IPC Dispatching Tests:**
    - Test UI state controller dispatching `Authenticate`, `GetStatus`, `ThawForReboots`, and `CommitFile` requests to a `MockIpcTransport`.
+
+---
+
+## 7. Architectural Revisions (2026-11-25 Audit — ADR-014)
+
+1. **Privilege & Named Pipe Separation:**
+   - `openuwf-ui` runs in the interactive user session (Session 1+) with standard user privileges. It connects to `ServiceConfig.telemetry_pipe_name` for read-only status/tray icon updates (`Frozen`, `Thawed`, `Warning`, `Critical`, `Lockdown`).
+   - Privileged state mutations (`Enable`, `Disable`, `Thaw`, `Commit`, `Exclusions`, `Lockdown`) require either UAC elevation or validated `AuthConfig` challenge-response over the admin pipe, tracking `session_token` and `expires_at_utc` in `UiState`.
+2. **Session 1 Lockdown Companion Role (ADR-014):**
+   - Because Session 0 (`openuwf-service`) cannot interact with `WinSta0\Default`, `openuwf-ui` acts as the Session 1 enforcement agent for:
+     - `WH_KEYBOARD_LL` hotkey suppression (dedicated hook thread so pipe I/O never trips `LowLevelHooksTimeout`; `Ctrl+Alt+Del` handled via policy/Shell Launcher, not hook).
+     - `EmptyClipboard()` on focus loss.
+     - `SetWindowDisplayAffinity(WDA_MONITOR)` and transparent watermark rendering on OpenUWF's own owned overlay/kiosk windows.
+3. **Stealth Lifecycle, Tray & Safety:**
+   - `crates/openuwf-ui` enforces `#![forbid(unsafe_code)]`; tray (`Shell_NotifyIconW`) and Win32 hooks are wrapped safely via `openuwf-win32` / `winsafe`.
+   - Respects `UiConfig.stealth_mode` (`SW_HIDE` on startup unless `--show` is passed), `WM_CLOSE` hiding to tray, `WM_HOTKEY` summoning `AuthModal`/`Dashboard`, and `WM_TIMER` driven by `UiConfig.telemetry_refresh_ms`.
+   - `ClassroomExam` tab is updated to **Workstation Lockdown** tab driving `LockdownProfile` selection, pre-flight check, and break-glass recovery.
