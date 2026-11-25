@@ -44,6 +44,12 @@ pub trait WorkspaceManager: Send + Sync {
     fn purge_scratchpad(&self, policy: &WorkspacePolicy) -> Result<(), LockdownError>;
 }
 
+/// Subdomain 1.7: System Update Containment (Windows Update, BITS, DoSvc)
+pub trait UpdateContainmentEngine: Send + Sync {
+    fn apply_policy(&mut self, policy: &UpdatePolicy) -> Result<(), LockdownError>;
+    fn clear_policy(&mut self) -> Result<(), LockdownError>;
+}
+
 /// Pre-Flight Compliance Verification
 pub trait PreFlightChecker: Send + Sync {
     fn check_readiness(&self, profile: &LockdownProfile) -> Result<PreFlightReport, LockdownError>;

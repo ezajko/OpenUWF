@@ -20,9 +20,9 @@ Traditional academic lockdown utilities (e.g., Safe Exam Browser, Respondus Lock
 ### 1.2 The Generalized Lockdown Framework Solution
 OpenUWF addresses these challenges by introducing a **modular, profile-driven Workstation Lockdown Framework**.
 
-Rather than treating lockdown as a monolithic "Exam Mode", OpenUWF abstracts restriction into **seven orthogonal enforcement subdomains**. Specific operating scenarios (such as an academic exam, a public library kiosk, or a local software lab) are defined purely as declarative, typed configuration profiles (`LockdownProfile`) deserializable from TOML or JSON:
+Rather than treating lockdown as a monolithic "Exam Mode", OpenUWF abstracts restriction into **eight orthogonal enforcement subdomains**. Specific operating scenarios (such as an academic exam, a public library kiosk, or a local software lab) are defined purely as declarative, typed configuration profiles (`LockdownProfile`) deserializable from TOML or JSON:
 
-$$\text{LockdownProfile} = \langle \mathcal{N}_{\text{Net}}, \mathcal{P}_{\text{Periph}}, \mathcal{E}_{\text{Exec}}, \mathcal{D}_{\text{Desktop}}, \mathcal{G}_{\text{Env}}, \mathcal{W}_{\text{Work}}, \mathcal{S}_{\text{Session}} \rangle$$
+$$\text{LockdownProfile} = \langle \mathcal{N}_{\text{Net}}, \mathcal{P}_{\text{Periph}}, \mathcal{E}_{\text{Exec}}, \mathcal{D}_{\text{Desktop}}, \mathcal{G}_{\text{Env}}, \mathcal{W}_{\text{Work}}, \mathcal{U}_{\text{Update}}, \mathcal{S}_{\text{Session}} \rangle$$
 
 All parameters strictly adhere to the **Zero Hardcoding Mandate**, guaranteeing that paths, ports, timeouts, thresholds, and limits are configurable with validated defaults.
 
@@ -42,16 +42,14 @@ The Lockdown Framework is managed in Session 0 by `OpenUWFService.exe` and coord
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │             LockdownCoordinator (Session 0 - OpenUWFService.exe)             │
 │                     State: UNLOCKED  <───>  LOCKED                          │
-└──────┬──────────┬──────────┬──────────┬──────────┬──────────┬───────────────┘
-       │          │          │          │          │          │
-       ▼          ▼          ▼          ▼          ▼          ▼
- ┌──────────┐┌──────────┐┌──────────┐┌──────────┐┌──────────┐┌────────────────┐
- │Subdomain ││Subdomain ││Subdomain ││Subdomain ││Subdomain ││ Subdomain 1.6: │
- │1.1:      ││1.2:      ││1.3:      ││1.4:      ││1.5:      ││ Ephemeral      │
- │Network   ││Peripheral││Process   ││Desktop   ││Environ-  ││ Workspace &    │
- │Contain-  ││Control   ││Sentinel  ││Shell &   ││ment &    ││ Egress Emitter │
- │ment (WFP)││(PnP/Dev) ││(ETW/Jobs)││Input Hook││Privacy   ││ (Scratchpad)   │
- └──────────┘└──────────┘└──────────┘└──────────┘└──────────┘└────────────────┘
+└─┬──────┬──────────┬──────────┬──────────┬──────────┬──────────┬───────────┬─┘
+  │      │          │          │          │          │          │           │
+  ▼      ▼          ▼          ▼          ▼          ▼          ▼           ▼
+┌────┐┌──────┐ ┌──────────┐┌──────────┐┌──────────┐┌──────────┐┌──────┐ ┌────────────┐
+│1.1 ││1.2   │ │1.3       ││1.4       ││1.5       ││1.6       ││1.7   │ │1.8         │
+│Net ││Periph│ │Process   ││Desktop   ││Environ-  ││Workspace ││Update│ │Session     │
+│WFP ││PnP   │ │Sentinel  ││Shell/Hook││ment/Audio││Scratchpad││Svc/AU│ │State/Timer │
+└────┘└──────┘ └──────────┘└──────────┘└──────────┘└──────────┘└──────┘ └────────────┘
 ```
 
 ---
@@ -140,7 +138,24 @@ Facilitates controlled student/user file handling for technical exams and coding
 3. **Asset Egress (Submission & Archiving):**
    - Upon session release, compresses the scratchpad into an encrypted SHA-256 tagged ZIP archive, transmits it to a configured HTTP/WebDAV/SMB endpoint, and purges the directory prior to the write filter reboot-restore.
 
-### 3.7 Subdomain 1.7: Session State Machine & Security Telemetry
+### 3.7 Subdomain 1.7: System Update Containment Engine
+Controls Windows Update, Delivery Optimization, and Background Transfer services to prevent overlay bloat and mid-session reboots.
+
+1. **Service Control Manager (SCM) State Suspension:**
+   - Temporarily sets start types to `SERVICE_DISABLED` or stops active background tasks for:
+     - `wuauserv` (Windows Update Agent)
+     - `UsoSvc` (Update Session Orchestrator)
+     - `BITS` (Background Intelligent Transfer Service)
+     - `DoSvc` (Delivery Optimization)
+2. **Registry AU Policy Enforcement:**
+   - Enforces key values under `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU`:
+     - `NoAutoUpdate = 1`
+     - `AUOptions = 1` (Never check for updates)
+     - `NoAutoRebootWithLoggedOnUsers = 1` (Prevents forced restarts with active users)
+3. **Bandwidth & Overlay Saturation Shield:**
+   - Prevents multi-gigabyte cumulative update downloads from filling the write-filter overlay or creating reboot rollback loops.
+
+### 3.8 Subdomain 1.8: Session State Machine & Security Telemetry
 Coordinates state transitions and tamper auditing.
 
 ```
@@ -191,6 +206,7 @@ pub struct LockdownProfile {
     pub desktop: DesktopPolicy,
     pub environment: EnvironmentPolicy,
     pub workspace: WorkspacePolicy,
+    pub updates: UpdatePolicy,
     pub session: SessionPolicy,
 }
 ```
@@ -391,7 +407,30 @@ impl Default for WorkspacePolicy {
 }
 ```
 
-### 4.8 Session Policy & State Contracts (`session.rs`, `state.rs`)
+### 4.8 System Update Policy Contracts (`update.rs`)
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePolicy {
+    pub block_windows_update: bool,
+    pub pause_bits_service: bool,
+    pub block_delivery_optimization: bool,
+    pub suppress_reboot_notifications: bool,
+}
+
+impl Default for UpdatePolicy {
+    fn default() -> Self {
+        Self {
+            block_windows_update: true,
+            pause_bits_service: true,
+            block_delivery_optimization: true,
+            suppress_reboot_notifications: true,
+        }
+    }
+}
+```
+
+### 4.9 Session Policy & State Contracts (`session.rs`, `state.rs`)
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -492,6 +531,11 @@ pub trait WorkspaceManager: Send + Sync {
     fn initialize_scratchpad(&self, policy: &WorkspacePolicy) -> Result<std::path::PathBuf, LockdownError>;
     fn package_and_submit(&self, policy: &WorkspacePolicy) -> Result<String, LockdownError>;
     fn purge_scratchpad(&self, policy: &WorkspacePolicy) -> Result<(), LockdownError>;
+}
+
+pub trait UpdateContainmentEngine: Send + Sync {
+    fn apply_policy(&mut self, policy: &UpdatePolicy) -> Result<(), LockdownError>;
+    fn clear_policy(&mut self) -> Result<(), LockdownError>;
 }
 
 pub trait PreFlightChecker: Send + Sync {

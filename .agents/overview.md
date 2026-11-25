@@ -209,20 +209,22 @@
 - **Status:** Accepted
 - **Context:**
   Restricting runtime environments (e.g. academic exams, public library kiosks, secure dev sandboxes, banking terminals) has traditionally been implemented as monolithic, hardcoded utilities (e.g. "Exam Mode"). Such tools suffer from domain inflexibility, hardcoded parameters, and bypasses via unmonitored subsystems (WSL2, Hyper-V, secondary displays, DoH/DoT).
-- **Decision:** Architect a **Generalized Workstation Lockdown Framework** decomposed into **seven orthogonal enforcement subdomains**:
+- **Decision:** Architect a **Generalized Workstation Lockdown Framework** decomposed into **eight orthogonal enforcement subdomains**:
   1. **Network Containment Engine:** WFP Layer 3/4 firewall, destination whitelisting, DoH/DoT drop, LAN peer-to-peer isolation (LLMNR, NetBIOS, mDNS drop), VPN/proxy drop.
   2. **Peripheral & Hardware Policy Engine:** PnP `USBSTOR` blocking, single display enforcement (secondary monitor/capture card blanking), Bluetooth OBEX/PAN block, print spooler suppression.
   3. **Process Sentinel & Containment Engine:** Allowlist/denylist modes, anti-virtualization (WSL/Hyper-V/Sandboxie suppression), kiosk process auto-respawn watchdog.
   4. **Desktop Shell & User Input Engine:** Low-level keyboard hook (`WH_KEYBOARD_LL`) suppressing system shortcuts, policy registry enforcements (`DisableTaskMgr`, `HideFastUserSwitching`), `SetWindowDisplayAffinity(WDA_MONITOR)` anti-capture, clipboard clearing on focus loss.
   5. **Environmental & Hardware Privacy Guard:** Core Audio microphone muting, power/sleep suppression (`SetThreadExecutionState`), pre-flight compliance check engine (`ouwfctl lock check`).
   6. **Ephemeral Workspace Ingress/Egress Engine:** Dynamic scratchpad directory, starter asset seeding, post-session encrypted packaging and submission before reboot wipe.
-  7. **Session State Machine & Security Telemetry:** Transition lifecycle (`Unlocked`, `Validating`, `Locked`, `BreakGlass`, `Terminating`), countdown timers, break-glass authentication (proctor PIN/TOTP), tamper-evident audit ledger.
+  7. **System Update Containment Engine:** Service Control Manager interception (`wuauserv`, `UsoSvc`, `BITS`, `DoSvc` suppression), AU registry policies (`NoAutoUpdate`, `NoAutoRebootWithLoggedOnUsers`) preventing overlay bloat, bandwidth starvation, and mid-session reboots.
+  8. **Session State Machine & Security Telemetry:** Transition lifecycle (`Unlocked`, `Validating`, `Locked`, `BreakGlass`, `Terminating`), countdown timers, break-glass authentication (proctor PIN/TOTP), tamper-evident audit ledger.
   All configurations are declaratively specified via typed `LockdownProfile` models conforming to the **Zero Hardcoding Mandate**.
 - **Citations & References:**
   - [docs/specs/09-workstation-lockdown-framework.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/09-workstation-lockdown-framework.md)
   - [Microsoft Learn: Windows Filtering Platform (WFP)](https://learn.microsoft.com/en-us/windows/win32/fwp/windows-filtering-platform-start-page)
   - [Microsoft Learn: SetWindowDisplayAffinity](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
   - [Microsoft Learn: SetThreadExecutionState](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate)
+  - [Microsoft Learn: Configure Automatic Updates using Registry](https://learn.microsoft.com/en-us/windows/deployment/update/waas-wu-settings#configure-automatic-updates-by-editing-the-registry)
 
 
 

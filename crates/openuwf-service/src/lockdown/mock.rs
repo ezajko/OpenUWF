@@ -126,6 +126,23 @@ impl WorkspaceManager for MockWorkspaceManager {
 }
 
 #[derive(Debug, Default)]
+pub struct MockUpdateEngine {
+    pub applied_policy: Mutex<Option<UpdatePolicy>>,
+}
+
+impl UpdateContainmentEngine for MockUpdateEngine {
+    fn apply_policy(&mut self, policy: &UpdatePolicy) -> Result<(), LockdownError> {
+        *self.applied_policy.lock().unwrap() = Some(policy.clone());
+        Ok(())
+    }
+
+    fn clear_policy(&mut self) -> Result<(), LockdownError> {
+        *self.applied_policy.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct MockPreFlightChecker {
     pub force_failure: AtomicBool,
 }

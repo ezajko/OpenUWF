@@ -128,6 +128,16 @@ fn test_environment_policy_volume_boundary() {
 }
 
 #[test]
+fn test_update_policy_defaults() {
+    let updates = UpdatePolicy::default();
+    assert!(updates.block_windows_update);
+    assert!(updates.pause_bits_service);
+    assert!(updates.block_delivery_optimization);
+    assert!(updates.suppress_reboot_notifications);
+    assert!(updates.validate().is_ok());
+}
+
+#[test]
 fn test_workspace_policy_scratchpad_path_requirement() {
     let mut ws = WorkspacePolicy::default();
     assert!(ws.validate().is_ok());
@@ -226,6 +236,12 @@ fn test_toml_deserialization_full_profile() {
         purge_on_exit = true
         max_scratchpad_bytes = 5368709120
 
+        [updates]
+        block_windows_update = true
+        pause_bits_service = true
+        block_delivery_optimization = true
+        suppress_reboot_notifications = true
+
         [session]
         duration_minutes = 90
         warning_milestones_minutes = [15, 5, 1]
@@ -245,6 +261,7 @@ fn test_toml_deserialization_full_profile() {
     assert_eq!(profile.execution.binaries[0].executable_name, "msedge.exe");
     assert!(profile.desktop.enable_watermark);
     assert!(profile.workspace.enabled);
+    assert!(profile.updates.block_windows_update);
     assert_eq!(profile.session.duration_minutes, 90);
     assert_eq!(profile.session.break_glass_auth, BreakGlassAuthMethod::ProctorPin);
     assert!(profile.validate().is_ok());

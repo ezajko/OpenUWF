@@ -24,6 +24,7 @@ fn create_test_coordinator() -> StandardLockdownCoordinator {
         Box::new(MockDesktopShell::default()),
         Box::new(MockEnvironmentGuard::default()),
         Box::new(MockWorkspaceManager::default()),
+        Box::new(MockUpdateEngine::default()),
         Box::new(MockPreFlightChecker::default()),
     )
 }
@@ -71,6 +72,7 @@ fn test_coordinator_preflight_failure_aborts_application() {
         Box::new(MockDesktopShell::default()),
         Box::new(MockEnvironmentGuard::default()),
         Box::new(MockWorkspaceManager::default()),
+        Box::new(MockUpdateEngine::default()),
         Box::new(pre_flight),
     );
 
@@ -93,6 +95,7 @@ fn test_coordinator_subdomain_enforcement_failure_rolls_back() {
         Box::new(MockDesktopShell::default()),
         Box::new(MockEnvironmentGuard::default()),
         Box::new(MockWorkspaceManager::default()),
+        Box::new(MockUpdateEngine::default()),
         Box::new(MockPreFlightChecker::default()),
     );
 

@@ -20,6 +20,7 @@ pub struct StandardLockdownCoordinator {
     desktop: Box<dyn DesktopShellEngine>,
     environment: Box<dyn EnvironmentGuardEngine>,
     workspace: Box<dyn WorkspaceManager>,
+    updates: Box<dyn UpdateContainmentEngine>,
     pre_flight: Box<dyn PreFlightChecker>,
     violations: Mutex<Vec<SessionViolation>>,
     last_notified_milestone: Option<u32>,
@@ -33,6 +34,7 @@ impl StandardLockdownCoordinator {
         desktop: Box<dyn DesktopShellEngine>,
         environment: Box<dyn EnvironmentGuardEngine>,
         workspace: Box<dyn WorkspaceManager>,
+        updates: Box<dyn UpdateContainmentEngine>,
         pre_flight: Box<dyn PreFlightChecker>,
     ) -> Self {
         Self {
@@ -44,6 +46,7 @@ impl StandardLockdownCoordinator {
             desktop,
             environment,
             workspace,
+            updates,
             pre_flight,
             violations: Mutex::new(Vec::new()),
             last_notified_milestone: None,
@@ -139,8 +142,20 @@ impl LockdownCoordinator for StandardLockdownCoordinator {
             return Err(e);
         }
 
+        if let Err(e) = self.updates.apply_policy(&profile.updates) {
+            let _ = self.updates.clear_policy();
+            let _ = self.environment.clear_policy();
+            let _ = self.desktop.clear_policy();
+            let _ = self.execution.clear_policy();
+            let _ = self.peripherals.clear_policy();
+            let _ = self.network.clear_policy();
+            self.state = LockdownState::Unlocked;
+            return Err(e);
+        }
+
         if profile.workspace.enabled {
             if let Err(e) = self.workspace.initialize_scratchpad(&profile.workspace) {
+                let _ = self.updates.clear_policy();
                 let _ = self.environment.clear_policy();
                 let _ = self.desktop.clear_policy();
                 let _ = self.execution.clear_policy();
@@ -186,6 +201,7 @@ impl LockdownCoordinator for StandardLockdownCoordinator {
             }
         }
 
+        let _ = self.updates.clear_policy();
         let _ = self.environment.clear_policy();
         let _ = self.desktop.clear_policy();
         let _ = self.execution.clear_policy();
@@ -226,6 +242,7 @@ impl LockdownCoordinator for StandardLockdownCoordinator {
         }
 
         // Emergency unlock releases all barriers immediately
+        let _ = self.updates.clear_policy();
         let _ = self.environment.clear_policy();
         let _ = self.desktop.clear_policy();
         let _ = self.execution.clear_policy();

@@ -13,6 +13,7 @@ pub mod profile;
 pub mod report;
 pub mod session;
 pub mod state;
+pub mod update;
 pub mod workspace;
 
 pub use desktop::DesktopPolicy;
@@ -24,4 +25,5 @@ pub use profile::LockdownProfile;
 pub use report::{PreFlightCheckItem, PreFlightReport};
 pub use session::{BreakGlassAuthMethod, PostSessionAction, SessionPolicy};
 pub use state::{LockdownState, SessionTickOutcome, SessionViolation};
+pub use update::UpdatePolicy;
 pub use workspace::WorkspacePolicy;

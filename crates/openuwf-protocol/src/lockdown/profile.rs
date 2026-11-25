@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use super::{
     desktop::DesktopPolicy, environment::EnvironmentPolicy, network::NetworkPolicy,
     peripheral::PeripheralPolicy, process::ExecutionPolicy, session::SessionPolicy,
-    workspace::WorkspacePolicy,
+    update::UpdatePolicy, workspace::WorkspacePolicy,
 };
 use crate::error::ConfigError;
 
-/// Declarative profile combining all seven enforcement subdomains.
+/// Declarative profile combining all eight enforcement subdomains.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LockdownProfile {
     pub name: String,
@@ -25,6 +25,7 @@ pub struct LockdownProfile {
     pub desktop: DesktopPolicy,
     pub environment: EnvironmentPolicy,
     pub workspace: WorkspacePolicy,
+    pub updates: UpdatePolicy,
     pub session: SessionPolicy,
 }
 
@@ -39,6 +40,7 @@ impl Default for LockdownProfile {
             desktop: DesktopPolicy::default(),
             environment: EnvironmentPolicy::default(),
             workspace: WorkspacePolicy::default(),
+            updates: UpdatePolicy::default(),
             session: SessionPolicy::default(),
         }
     }
@@ -55,6 +57,7 @@ impl LockdownProfile {
         self.desktop.validate()?;
         self.environment.validate()?;
         self.workspace.validate()?;
+        self.updates.validate()?;
         self.session.validate()?;
         Ok(())
     }

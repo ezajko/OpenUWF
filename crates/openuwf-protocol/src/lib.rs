@@ -44,5 +44,5 @@ pub use lockdown::{
     ExecutionContainmentMode, ExecutionPolicy, LockdownProfile, LockdownState, MonitoredBinary,
     NetworkPolicy, PeripheralPolicy, PortRule, PostSessionAction, PreFlightCheckItem,
     PreFlightReport, SessionPolicy, SessionTickOutcome, SessionViolation, TrafficFilterMode,
-    TransportProtocol, WorkspacePolicy,
+    TransportProtocol, UpdatePolicy, WorkspacePolicy,
 };
