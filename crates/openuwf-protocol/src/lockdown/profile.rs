@@ -51,6 +51,15 @@ impl LockdownProfile {
         if self.name.trim().is_empty() {
             return Err(ConfigError::MissingRequired("name"));
         }
+        if self.name.contains('/')
+            || self.name.contains('\\')
+            || self.name.contains("..")
+            || self.name.contains('\0')
+        {
+            return Err(ConfigError::InvalidValue(
+                "profile name cannot contain path separators, '..', or NUL bytes",
+            ));
+        }
         self.network.validate()?;
         self.peripherals.validate()?;
         self.execution.validate()?;

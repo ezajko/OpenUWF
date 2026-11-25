@@ -77,3 +77,77 @@ fn test_service_error_response_exit_code() {
     let res = execute_command(&cli, &mut transport);
     assert_eq!(res.exit_code, EXIT_GENERAL_ERROR);
 }
+
+#[test]
+fn test_preflight_failure_json_output_and_whitespace_rejections() {
+    use clap::Parser;
+    use openuwf_ctl::cli::Cli;
+    use openuwf_ctl::executor::{execute_command, EXIT_INVALID_ARGUMENT, EXIT_OVERLAY_FULL};
+    use openuwf_ctl::output::CliOutput;
+    use openuwf_ctl::transport::IpcTransport;
+    use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
+    use openuwf_protocol::lockdown::{PreFlightCheckItem, PreFlightReport};
+    use openuwf_protocol::OuwfError;
+
+    struct StaticTransport<F: FnMut() -> Result<IpcResponse, OuwfError> + Send + Sync>(F);
+    impl<F: FnMut() -> Result<IpcResponse, OuwfError> + Send + Sync> IpcTransport
+        for StaticTransport<F>
+    {
+        fn transact(&mut self, _req: &IpcRequest) -> Result<IpcResponse, OuwfError> {
+            (self.0)()
+        }
+    }
+
+    // Whitespace-only commit / exclude paths rejected
+    let cli_commit = Cli::try_parse_from(["ouwfctl", "commit", "   "]).unwrap();
+    let mut t1 = StaticTransport(|| Ok(IpcResponse::Success));
+    assert_eq!(
+        execute_command(&cli_commit, &mut t1).exit_code,
+        EXIT_INVALID_ARGUMENT
+    );
+
+    let cli_excl = Cli::try_parse_from(["ouwfctl", "exclude", "add", "   "]).unwrap();
+    assert_eq!(
+        execute_command(&cli_excl, &mut t1).exit_code,
+        EXIT_INVALID_ARGUMENT
+    );
+
+    // PreFlightReport failure in --json mode must report success: false and exit_code: 1
+    let report = PreFlightReport::new(
+        "exam".into(),
+        vec![PreFlightCheckItem {
+            name: "WFP".into(),
+            passed: false,
+            message: "Driver missing".into(),
+        }],
+        0,
+    );
+    let cli_check =
+        Cli::try_parse_from(["ouwfctl", "--json", "lock", "check", "--profile", "exam"]).unwrap();
+    let mut t_fail = StaticTransport(|| Ok(IpcResponse::PreFlightReport(report.clone())));
+    let res = execute_command(&cli_check, &mut t_fail);
+    assert_eq!(res.exit_code, 1);
+    let parsed: CliOutput<PreFlightReport> = serde_json::from_str(&res.message).unwrap();
+    assert!(!parsed.success);
+    assert_eq!(parsed.exit_code, 1);
+    assert!(parsed.error.is_some());
+
+    // OverlayExhausted & 0x80070070 map to EXIT_OVERLAY_FULL (5)
+    let cli_status = Cli::try_parse_from(["ouwfctl", "disable"]).unwrap();
+    let mut t_ov = StaticTransport(|| Err(OuwfError::OverlayExhausted));
+    assert_eq!(
+        execute_command(&cli_status, &mut t_ov).exit_code,
+        EXIT_OVERLAY_FULL
+    );
+
+    let mut t_err_ov = StaticTransport(|| {
+        Ok(IpcResponse::Error {
+            code: 0x80070070,
+            message: "Disk full".into(),
+        })
+    });
+    assert_eq!(
+        execute_command(&cli_status, &mut t_err_ov).exit_code,
+        EXIT_OVERLAY_FULL
+    );
+}

@@ -165,36 +165,38 @@ impl PnpPeripheralControlEngine {
 
         let mut monitors = self.connected_monitors.lock().unwrap();
         monitors.retain(|m| m.device_name != monitor_entry.device_name);
-        monitors.push(monitor_entry);
 
         if let Some(p) = &*policy_guard {
             if is_capture {
                 self.violations.lock().unwrap().push(SessionViolation {
                     timestamp_utc: Self::current_timestamp(),
                     subdomain: String::from("Peripherals"),
-                    target: monitors.last().unwrap().device_name.clone(),
+                    target: monitor_entry.device_name.clone(),
                     action_taken: String::from("REJECT_CAPTURE_CARD"),
                     details: String::from("HDMI video capture card or dummy display plug detected"),
                 });
                 return Ok(false);
             }
 
-            if p.display_policy == DisplayTopologyPolicy::EnforceSingleDisplay && monitors.len() > 1
+            if p.display_policy == DisplayTopologyPolicy::EnforceSingleDisplay
+                && !monitors.is_empty()
             {
+                let count = monitors.len() + 1;
                 self.violations.lock().unwrap().push(SessionViolation {
                     timestamp_utc: Self::current_timestamp(),
                     subdomain: String::from("Peripherals"),
-                    target: format!("MonitorsCount:{}", monitors.len()),
+                    target: format!("MonitorsCount:{}", count),
                     action_taken: String::from("VIOLATION_SECONDARY_DISPLAY"),
                     details: format!(
                         "Multiple monitors connected ({}) while EnforceSingleDisplay is active",
-                        monitors.len()
+                        count
                     ),
                 });
                 return Ok(false);
             }
         }
 
+        monitors.push(monitor_entry);
         Ok(true)
     }
 

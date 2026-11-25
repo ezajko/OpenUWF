@@ -112,6 +112,9 @@ impl WriteFilterBackend for MockWriteFilterBackend {
 
     fn protect_volume(&self, drive_letter: char) -> Result<(), OuwfError> {
         let drive = drive_letter.to_ascii_uppercase();
+        if !drive.is_ascii_alphabetic() {
+            return Err(OuwfError::InvalidVolume(drive_letter));
+        }
         let mut vols = self.protected_volumes.write().unwrap();
         vols.insert(
             drive,

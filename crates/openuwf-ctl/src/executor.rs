@@ -201,7 +201,7 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
             }
         },
         Commands::Commit { path } => {
-            if path.is_empty() {
+            if path.trim().is_empty() {
                 return format_error(
                     cli.json,
                     EXIT_INVALID_ARGUMENT,
@@ -214,7 +214,7 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
         }
         Commands::Exclude(args) => match &args.action {
             ExcludeAction::Add { path } => {
-                if path.is_empty() {
+                if path.trim().is_empty() {
                     return format_error(
                         cli.json,
                         EXIT_INVALID_ARGUMENT,
@@ -224,7 +224,7 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                 IpcRequest::AddExclusion { path: path.clone() }
             }
             ExcludeAction::Remove { path } => {
-                if path.is_empty() {
+                if path.trim().is_empty() {
                     return format_error(
                         cli.json,
                         EXIT_INVALID_ARGUMENT,
@@ -599,13 +599,25 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
         }
         IpcResponse::PreFlightReport(report) => {
             if cli.json {
-                let out = CliOutput::ok(report.clone());
+                let (exit_code, out) = if report.is_ready {
+                    (EXIT_SUCCESS, CliOutput::ok(report.clone()))
+                } else {
+                    (
+                        EXIT_GENERAL_ERROR,
+                        CliOutput {
+                            version: String::from("1.0.0"),
+                            success: false,
+                            exit_code: EXIT_GENERAL_ERROR,
+                            data: Some(report.clone()),
+                            error: Some(crate::output::CliErrorOutput {
+                                code: EXIT_GENERAL_ERROR,
+                                message: String::from("Pre-flight compliance checks failed"),
+                            }),
+                        },
+                    )
+                };
                 ExecutionResult {
-                    exit_code: if report.is_ready {
-                        EXIT_SUCCESS
-                    } else {
-                        EXIT_GENERAL_ERROR
-                    },
+                    exit_code,
                     message: serde_json::to_string_pretty(&out).unwrap_or_default(),
                 }
             } else {

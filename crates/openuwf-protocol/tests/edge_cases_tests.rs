@@ -119,3 +119,139 @@ fn test_lockdown_profile_edge_cases() {
     net.allowed_hosts.push(String::new());
     assert!(net.validate().is_err());
 }
+
+#[test]
+fn test_ioctl_bitmasking_and_all_codes_distinct() {
+    use openuwf_protocol::ioctl::*;
+    use std::collections::HashSet;
+
+    // Out-of-range fields must be masked and not bleed into adjacent bitfields
+    let clean = ctl_code(0x8000, 0x801, 0x0, 0x3);
+    let dirty = ctl_code(0x1_8000, 0x1801, 0x4, 0x7);
+    assert_eq!(clean, dirty);
+
+    let codes = [
+        IOCTL_OUWF_GET_STATUS,
+        IOCTL_OUWF_GET_OVERLAY_STATS,
+        IOCTL_OUWF_SET_NEXT_STATE,
+        IOCTL_OUWF_SET_OVERLAY_CONFIG,
+        IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT,
+        IOCTL_OUWF_COMMIT_EXTENTS,
+        IOCTL_OUWF_SET_ANTITAMPER,
+        IOCTL_OUWF_SET_SWAP_EXTENTS,
+        IOCTL_OUWF_WRITE_SUPERBLOCK,
+        IOCTL_OUWF_READ_SUPERBLOCK,
+    ];
+    let unique: HashSet<u32> = codes.into_iter().collect();
+    assert_eq!(unique.len(), 10);
+}
+
+#[test]
+fn test_superblock_corrupted_transition_and_generation_wrap() {
+    use openuwf_protocol::ioctl::OuwfBootSuperblock;
+
+    // Corrupted superblock with thaw_reboots_remaining > 0 must NOT launder its CRC
+    let mut sb = OuwfBootSuperblock::default();
+    sb.thaw_reboots_remaining = 3;
+    sb.update_checksum();
+    sb.magic = 0xDEAD_BEEF;
+    let bad_crc = sb.checksum_crc32;
+    assert!(!sb.transition_reboot());
+    assert_eq!(sb.checksum_crc32, bad_crc);
+    assert_eq!(sb.thaw_reboots_remaining, 3);
+
+    // Valid single-reboot thaw re-arms active on transition, and generation wraps cleanly
+    let mut valid_sb = OuwfBootSuperblock::default();
+    valid_sb.generation = u32::MAX;
+    valid_sb.thaw_reboots_remaining = 1;
+    valid_sb.is_active = 0;
+    valid_sb.update_checksum();
+    assert!(valid_sb.transition_reboot());
+    assert_eq!(valid_sb.generation, 0);
+    assert_eq!(valid_sb.thaw_reboots_remaining, 0);
+    assert_eq!(valid_sb.is_active, 1);
+    assert!(valid_sb.is_valid());
+}
+
+#[test]
+fn test_ipc_trailing_bytes_smuggling_and_zero_len_rejected() {
+    use openuwf_protocol::ipc::*;
+
+    let payload = postcard::to_allocvec(&IpcRequest::GetStatus).unwrap();
+    let mut smuggled = payload.clone();
+    smuggled.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&OUWF_IPC_MAGIC);
+    frame.extend_from_slice(&OUWF_IPC_VERSION.to_le_bytes());
+    frame.extend_from_slice(&(IpcMessageType::Request as u16).to_le_bytes());
+    frame.extend_from_slice(&(smuggled.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&1u32.to_le_bytes());
+
+    let header = decode_header(frame[..16].try_into().unwrap()).unwrap();
+    assert!(decode_payload::<IpcRequest>(&header, &smuggled).is_err());
+
+    // Zero-length payload must be rejected at header decode
+    let mut zero_hdr = [0u8; 16];
+    zero_hdr[0..4].copy_from_slice(&OUWF_IPC_MAGIC);
+    zero_hdr[4..6].copy_from_slice(&OUWF_IPC_VERSION.to_le_bytes());
+    zero_hdr[6..8].copy_from_slice(&(IpcMessageType::Request as u16).to_le_bytes());
+    assert!(decode_header(&zero_hdr).is_err());
+}
+
+#[test]
+fn test_config_and_lockdown_hardening_edge_cases() {
+    use openuwf_protocol::config::{expand_system_path, OverlayConfig, ServiceConfig};
+    use openuwf_protocol::lockdown::{
+        DesktopPolicy, ExecutionPolicy, LockdownProfile, PeripheralPolicy,
+    };
+
+    // Prefix-only pipe names & identical telemetry pipe must be rejected
+    let mut svc = ServiceConfig::default();
+    svc.pipe_name = String::from(r"\\.\pipe\");
+    assert!(svc.validate().is_err());
+
+    let mut svc2 = ServiceConfig::default();
+    svc2.telemetry_pipe_name = svc2.pipe_name.clone();
+    assert!(svc2.validate().is_err());
+
+    // Hybrid overlay with 0 swap bytes rejected
+    let mut ov = OverlayConfig::default();
+    ov.tier2_swap_file_bytes = 0;
+    assert!(ov.validate().is_err());
+
+    // Case-insensitive env var expansion without double expansion
+    let expanded = expand_system_path(r"%systemdrive%\openuwf\%SYSTEMROOT%\%UNKNOWN%");
+    assert!(!expanded.contains("%systemdrive%"));
+    assert!(!expanded.contains("%SYSTEMROOT%"));
+    assert!(expanded.contains("%UNKNOWN%"));
+
+    // PeripheralPolicy: blocked_usb_classes overrides allow_hid_devices, and *both* wildcard works
+    let mut periph = PeripheralPolicy::default();
+    periph.allow_hid_devices = true;
+    periph.blocked_usb_classes.push(0x03); // USB_CLASS_HID
+    assert!(!periph.is_device_permitted(r"USB\VID_1234&PID_5678", Some(0x03)));
+
+    periph.blocked_usb_classes.clear();
+    periph.blocked_device_ids.push(String::from("*VID_DEAD*"));
+    assert!(!periph.is_device_permitted(r"USB\VID_DEAD&PID_BEEF\123", None));
+
+    // ExecutionPolicy: whitespace kiosk_primary_binary rejected when auto_respawn_kiosk=true
+    let mut exec = ExecutionPolicy::default();
+    exec.auto_respawn_kiosk = true;
+    exec.kiosk_primary_binary = Some(String::from("   "));
+    assert!(exec.validate().is_err());
+
+    // DesktopPolicy: whitespace watermark template rejected when enabled
+    let mut desk = DesktopPolicy::default();
+    desk.enable_watermark = true;
+    desk.watermark_text_template = String::from("   ");
+    assert!(desk.validate().is_err());
+
+    // LockdownProfile: path traversal in profile name rejected
+    let mut prof = LockdownProfile::default();
+    prof.name = String::from("../evil");
+    assert!(prof.validate().is_err());
+    prof.name = String::from("sub\\evil");
+    assert!(prof.validate().is_err());
+}

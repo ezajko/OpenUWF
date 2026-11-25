@@ -53,6 +53,10 @@ impl UiState {
     pub fn lock(&mut self) {
         self.authenticated = false;
         self.session_token = None;
+        self.active_tab = ActiveTab::Dashboard;
+        self.status = None;
+        self.telemetry = None;
+        self.error_message = None;
     }
 
     pub fn unlock(&mut self, token: [u8; 32]) {
@@ -92,22 +96,39 @@ impl UiController {
         passphrase: &str,
         transport: &mut dyn IpcTransport,
     ) -> Result<(), OuwfError> {
+        if passphrase.is_empty() {
+            let mut state = self.state.lock().unwrap();
+            state.lock();
+            state.set_error(String::from("Passphrase cannot be empty"));
+            return Err(OuwfError::AuthenticationFailed);
+        }
         let mut hasher = Sha256::new();
         hasher.update(passphrase.as_bytes());
         let hash: [u8; 32] = hasher.finalize().into();
 
-        match transport.transact(&IpcRequest::Authenticate { token_hash: hash })? {
-            IpcResponse::Authenticated { session_token, .. } => {
+        match transport.transact(&IpcRequest::Authenticate { token_hash: hash }) {
+            Ok(IpcResponse::Authenticated { session_token, .. }) => {
                 let mut state = self.state.lock().unwrap();
                 state.unlock(session_token);
                 Ok(())
             }
-            IpcResponse::Error { message, .. } => {
+            Ok(IpcResponse::Error { message, .. }) => {
                 let mut state = self.state.lock().unwrap();
+                state.lock();
                 state.set_error(message);
                 Err(OuwfError::AuthenticationFailed)
             }
-            _ => Err(OuwfError::AuthenticationFailed),
+            Ok(_) => {
+                let mut state = self.state.lock().unwrap();
+                state.lock();
+                Err(OuwfError::AuthenticationFailed)
+            }
+            Err(e) => {
+                let mut state = self.state.lock().unwrap();
+                state.lock();
+                state.set_error(e.to_string());
+                Err(e)
+            }
         }
     }
 

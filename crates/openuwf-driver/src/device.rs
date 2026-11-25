@@ -159,7 +159,7 @@ impl ControlDeviceExtension {
             total_reads += vol.total_read_ops;
             total_writes += vol.total_write_ops;
             redirected_writes += vol.redirected_write_ops;
-            if vol.state == ProtectionState::Frozen {
+            if vol.state == ProtectionState::Frozen && vol.volume_index < 32 {
                 volume_mask |= 1 << vol.volume_index;
             }
         }
@@ -297,6 +297,10 @@ impl ControlDeviceExtension {
                 _padding: 0,
             };
         }
+
+        self.is_active = sb.is_active != 0;
+        self.thaw_reboots_remaining = sb.thaw_reboots_remaining;
+        self.next_boot_active = sb.thaw_reboots_remaining <= 1;
 
         for vol in &mut self.volumes {
             vol.load_superblock(*sb);

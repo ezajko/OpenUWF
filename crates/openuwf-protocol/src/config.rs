@@ -96,29 +96,46 @@ impl Default for ServiceConfig {
 
 impl ServiceConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.pipe_name.is_empty() || !self.pipe_name.starts_with(r"\\.\pipe\") {
+        if self.pipe_name.trim().is_empty()
+            || !self.pipe_name.starts_with(r"\\.\pipe\")
+            || self.pipe_name[r"\\.\pipe\".len()..].trim().is_empty()
+        {
             return Err(ConfigError::InvalidValue(
                 "pipe_name must start with \\\\.\\pipe\\",
             ));
         }
-        if self.telemetry_pipe_name.is_empty()
+        if self.telemetry_pipe_name.trim().is_empty()
             || !self.telemetry_pipe_name.starts_with(r"\\.\pipe\")
+            || self.telemetry_pipe_name[r"\\.\pipe\".len()..]
+                .trim()
+                .is_empty()
         {
             return Err(ConfigError::InvalidValue(
                 "telemetry_pipe_name must start with \\\\.\\pipe\\",
             ));
         }
-        if self.driver_device_name.is_empty() || !self.driver_device_name.starts_with(r"\\.\") {
+        if self.pipe_name == self.telemetry_pipe_name {
+            return Err(ConfigError::InvalidValue(
+                "pipe_name and telemetry_pipe_name must be distinct",
+            ));
+        }
+        if self.driver_device_name.trim().is_empty()
+            || !self.driver_device_name.starts_with(r"\\.\")
+            || self.driver_device_name[r"\\.\".len()..].trim().is_empty()
+        {
             return Err(ConfigError::InvalidValue(
                 "driver_device_name must start with \\\\.\\",
             ));
         }
-        if self.wmi_namespace.is_empty() || !self.wmi_namespace.starts_with(r"root\") {
+        if self.wmi_namespace.trim().is_empty()
+            || !self.wmi_namespace.starts_with(r"root\")
+            || self.wmi_namespace[r"root\".len()..].trim().is_empty()
+        {
             return Err(ConfigError::InvalidValue(
                 "wmi_namespace must start with root\\",
             ));
         }
-        if self.profiles_dir.is_empty() {
+        if self.profiles_dir.trim().is_empty() {
             return Err(ConfigError::MissingRequired("profiles_dir"));
         }
         if !matches!(
@@ -188,7 +205,12 @@ impl OverlayConfig {
                 "tier1_ram_cache_bytes must be at least 128 MB",
             ));
         }
-        if self.swap_file_path.is_empty() {
+        if (self.overlay_type == 1 || self.overlay_type == 2) && self.tier2_swap_file_bytes == 0 {
+            return Err(ConfigError::InvalidValue(
+                "tier2_swap_file_bytes must be > 0 for Disk or Hybrid overlay",
+            ));
+        }
+        if self.swap_file_path.trim().is_empty() {
             return Err(ConfigError::MissingRequired("swap_file_path"));
         }
         Ok(())
@@ -450,8 +472,6 @@ impl TelemetryConfig {
 /// Prevents hardcoding drive letters (`C:\`) by dynamically resolving system locations.
 #[cfg(feature = "std")]
 pub fn expand_system_path(raw_path: &str) -> String {
-    let mut expanded = raw_path.to_string();
-
     let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
     let system_root = std::env::var("SystemRoot")
         .or_else(|_| std::env::var("WINDIR"))
@@ -459,10 +479,33 @@ pub fn expand_system_path(raw_path: &str) -> String {
     let program_data =
         std::env::var("ProgramData").unwrap_or_else(|_| format!("{system_drive}\\ProgramData"));
 
-    expanded = expanded.replace("%SystemDrive%", &system_drive);
-    expanded = expanded.replace("%SystemRoot%", &system_root);
-    expanded = expanded.replace("%WINDIR%", &system_root);
-    expanded = expanded.replace("%ProgramData%", &program_data);
-
-    expanded
+    let mut out = String::with_capacity(raw_path.len());
+    let mut rest = raw_path;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('%') {
+            let var_name = &after_start[..end];
+            if var_name.eq_ignore_ascii_case("SystemDrive") {
+                out.push_str(&system_drive);
+            } else if var_name.eq_ignore_ascii_case("SystemRoot")
+                || var_name.eq_ignore_ascii_case("WINDIR")
+            {
+                out.push_str(&system_root);
+            } else if var_name.eq_ignore_ascii_case("ProgramData") {
+                out.push_str(&program_data);
+            } else {
+                out.push('%');
+                out.push_str(var_name);
+                out.push('%');
+            }
+            rest = &after_start[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
 }

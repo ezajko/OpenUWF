@@ -78,6 +78,36 @@ impl KernelExSpinLock {
     pub fn release_exclusive(&self) {
         self.state.store(0, Ordering::Release);
     }
+
+    pub fn lock_shared(&self) -> SharedSpinGuard<'_> {
+        self.acquire_shared();
+        SharedSpinGuard { lock: self }
+    }
+
+    pub fn lock_exclusive(&self) -> ExclusiveSpinGuard<'_> {
+        self.acquire_exclusive();
+        ExclusiveSpinGuard { lock: self }
+    }
+}
+
+pub struct SharedSpinGuard<'a> {
+    lock: &'a KernelExSpinLock,
+}
+
+impl Drop for SharedSpinGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.release_shared();
+    }
+}
+
+pub struct ExclusiveSpinGuard<'a> {
+    lock: &'a KernelExSpinLock,
+}
+
+impl Drop for ExclusiveSpinGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.release_exclusive();
+    }
 }
 
 struct OverlayShard {
@@ -176,13 +206,13 @@ impl ShardedOverlayMap {
         out_buf: &mut [u8; BLOCK_SIZE],
     ) -> Option<Result<u64, ()>> {
         let shard = self.shard_for(block_index);
-        shard.lock.acquire_shared();
+        let _guard = shard.lock.lock_shared();
         // SAFETY:
         // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap` owned by `shard`.
         // 2. Alignment: `BTreeMap` is properly aligned.
-        // 3. Thread Synchronization: `shard.lock` is held in shared mode (no concurrent writers).
-        // 4. Memory Ownership: Shared immutable borrow ends before `release_shared()`.
-        let result = unsafe {
+        // 3. Thread Synchronization: `shard.lock` is held in shared mode via RAII guard (no concurrent writers).
+        // 4. Memory Ownership: Shared immutable borrow ends before `_guard` drops.
+        unsafe {
             let map = &*shard.entries.get();
             map.get(&block_index).map(|slot| match &slot.location {
                 SlotLocation::Tier1Ram(ram) => {
@@ -191,9 +221,7 @@ impl ShardedOverlayMap {
                 }
                 SlotLocation::Tier2Disk { physical_lba } => Ok(*physical_lba),
             })
-        };
-        shard.lock.release_shared();
-        result
+        }
     }
 
     /// Updates an existing cached block in-place under an exclusive `EX_SPIN_LOCK`,
@@ -208,13 +236,13 @@ impl ShardedOverlayMap {
         F: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), E>,
     {
         let shard = self.shard_for(block_index);
-        shard.lock.acquire_exclusive();
+        let _guard = shard.lock.lock_exclusive();
         // SAFETY:
         // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap` owned by `shard`.
         // 2. Alignment: `BTreeMap` is properly aligned.
-        // 3. Thread Synchronization: `shard.lock` is held in exclusive mode.
-        // 4. Memory Ownership: Mutable borrow ends before `release_exclusive()`.
-        let res = unsafe {
+        // 3. Thread Synchronization: `shard.lock` is held in exclusive mode via RAII guard.
+        // 4. Memory Ownership: Mutable borrow ends before `_guard` drops.
+        unsafe {
             let map = &mut *shard.entries.get();
             if let Some(existing) = map.get_mut(&block_index) {
                 match &mut existing.location {
@@ -233,25 +261,24 @@ impl ShardedOverlayMap {
             } else {
                 Ok(None)
             }
-        };
-        shard.lock.release_exclusive();
-        res
+        }
     }
 
     /// Inserts a newly allocated `CacheSlot` under exclusive `EX_SPIN_LOCK`.
     pub fn insert(&self, block_index: u64, slot: CacheSlot) {
         let shard = self.shard_for(block_index);
-        shard.lock.acquire_exclusive();
-        // SAFETY:
-        // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
-        // 2. Alignment: `BTreeMap` is properly aligned.
-        // 3. Thread Synchronization: `shard.lock` is held in exclusive mode.
-        // 4. Memory Ownership: Ownership of `slot` moves into `map`.
-        let inserted = unsafe {
-            let map = &mut *shard.entries.get();
-            map.insert(block_index, slot).is_none()
+        let inserted = {
+            let _guard = shard.lock.lock_exclusive();
+            // SAFETY:
+            // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
+            // 2. Alignment: `BTreeMap` is properly aligned.
+            // 3. Thread Synchronization: `shard.lock` is held in exclusive mode via RAII guard.
+            // 4. Memory Ownership: Ownership of `slot` moves into `map`.
+            unsafe {
+                let map = &mut *shard.entries.get();
+                map.insert(block_index, slot).is_none()
+            }
         };
-        shard.lock.release_exclusive();
 
         if inserted {
             self.total_entries.fetch_add(1, Ordering::Relaxed);
@@ -269,36 +296,37 @@ impl ShardedOverlayMap {
         let start = self.fifo_seq.fetch_add(1, Ordering::Relaxed) % self.shards.len();
         for offset in 0..self.shards.len() {
             let shard = &self.shards[(start + offset) % self.shards.len()];
-            shard.lock.acquire_exclusive();
-            // SAFETY:
-            // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
-            // 2. Alignment: `BTreeMap` is properly aligned.
-            // 3. Thread Synchronization: `shard.lock` is held exclusively for this shard.
-            // 4. Memory Ownership: `spill_to_disk` releases the Tier 1 Box inside `CacheSlot`.
-            let outcome = unsafe {
-                let map = &mut *shard.entries.get();
-                let target_key = map
-                    .iter()
-                    .find(|(_, slot)| matches!(slot.location, SlotLocation::Tier1Ram(_)))
-                    .map(|(k, _)| *k);
+            let outcome = {
+                let _guard = shard.lock.lock_exclusive();
+                // SAFETY:
+                // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
+                // 2. Alignment: `BTreeMap` is properly aligned.
+                // 3. Thread Synchronization: `shard.lock` is held exclusively via RAII guard.
+                // 4. Memory Ownership: `spill_to_disk` releases the Tier 1 Box inside `CacheSlot`.
+                unsafe {
+                    let map = &mut *shard.entries.get();
+                    let target_key = map
+                        .iter()
+                        .find(|(_, slot)| matches!(slot.location, SlotLocation::Tier1Ram(_)))
+                        .map(|(k, _)| *k);
 
-                if let Some(key) = target_key {
-                    if let Some(slot) = map.get_mut(&key) {
-                        if let SlotLocation::Tier1Ram(ref ram) = slot.location {
-                            let swap_lba = spill_writer(key, ram.as_ref())?;
-                            slot.spill_to_disk(swap_lba);
-                            Ok(true)
+                    if let Some(key) = target_key {
+                        if let Some(slot) = map.get_mut(&key) {
+                            if let SlotLocation::Tier1Ram(ref ram) = slot.location {
+                                let swap_lba = spill_writer(key, ram.as_ref())?;
+                                slot.spill_to_disk(swap_lba);
+                                Ok(true)
+                            } else {
+                                Ok(false)
+                            }
                         } else {
                             Ok(false)
                         }
                     } else {
                         Ok(false)
                     }
-                } else {
-                    Ok(false)
                 }
             };
-            shard.lock.release_exclusive();
 
             match outcome {
                 Ok(true) => return Ok(true),
@@ -312,16 +340,15 @@ impl ShardedOverlayMap {
     /// Discards all entries across all shards (instant reboot-to-restore rollback).
     pub fn clear(&self) {
         for shard in &self.shards {
-            shard.lock.acquire_exclusive();
+            let _guard = shard.lock.lock_exclusive();
             // SAFETY:
             // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
             // 2. Alignment: `BTreeMap` is properly aligned.
-            // 3. Thread Synchronization: Exclusive lock held per shard.
+            // 3. Thread Synchronization: Exclusive lock held per shard via RAII guard.
             // 4. Memory Ownership: Clears and drops all `CacheSlot` entries cleanly.
             unsafe {
                 (*shard.entries.get()).clear();
             }
-            shard.lock.release_exclusive();
         }
         self.total_entries.store(0, Ordering::Relaxed);
         self.metadata_bytes.store(0, Ordering::Relaxed);

@@ -42,6 +42,11 @@ impl OverlayWatchdog {
 
     pub fn evaluate_once(&self) -> WatchdogAction {
         if let Ok(telemetry) = self.backend.get_overlay_telemetry() {
+            if telemetry.usage_percentage.is_nan() {
+                return WatchdogAction::WarningToast {
+                    usage_pct: telemetry.usage_percentage,
+                };
+            }
             if telemetry.usage_percentage
                 >= self.overlay_config.critical_reboot_threshold_percent as f32
             {

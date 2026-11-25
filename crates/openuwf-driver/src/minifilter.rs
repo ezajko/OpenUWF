@@ -40,12 +40,22 @@ impl MinifilterExclusionTable {
     fn normalize(path: &str) -> String {
         let trimmed = path.trim();
         let mut out = String::with_capacity(trimmed.len());
+        let mut prev_slash = false;
         for ch in trimmed.chars() {
-            if ch == '/' {
-                out.push('\\');
+            let norm_ch = if ch == '/' {
+                '\\'
             } else {
-                out.push(ch.to_ascii_lowercase());
+                ch.to_ascii_lowercase()
+            };
+            if norm_ch == '\\' {
+                if prev_slash {
+                    continue;
+                }
+                prev_slash = true;
+            } else {
+                prev_slash = false;
             }
+            out.push(norm_ch);
         }
         while out.len() > 3 && out.ends_with('\\') {
             out.pop();
@@ -93,7 +103,7 @@ impl MinifilterExclusionTable {
                 return true;
             }
             if norm.starts_with(excl.as_str()) {
-                return norm.as_bytes().get(excl.len()) == Some(&b'\\');
+                return excl.ends_with('\\') || norm.as_bytes().get(excl.len()) == Some(&b'\\');
             }
             false
         })

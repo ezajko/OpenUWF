@@ -106,3 +106,59 @@ fn test_ui_controller_telemetry_and_protection() {
         IpcRequest::ThawForReboots { count: 3 }
     );
 }
+
+#[test]
+fn test_ui_state_lock_clears_cached_data_and_failed_relogin_locks() {
+    let mut state = UiState::default();
+    state.unlock([0xAA; 32]);
+    state.switch_tab(ActiveTab::Maintenance);
+    state.status = Some(FilterStatusDto {
+        backend_type: String::from("Mock"),
+        is_currently_protected: true,
+        is_next_boot_protected: true,
+        thaw_reboots_remaining: 0,
+        uptime_seconds: 10,
+        volumes: Vec::new(),
+    });
+    state.telemetry = Some(OverlayTelemetryDto {
+        overlay_type: 2,
+        tier1_ram_used_bytes: 10,
+        tier1_ram_max_bytes: 100,
+        tier2_disk_used_bytes: 0,
+        tier2_disk_max_bytes: 100,
+        usage_percentage: 10.0,
+        warning_threshold_percent: 80,
+        critical_threshold_percent: 92,
+    });
+    state.set_error("stale error".into());
+
+    state.lock();
+    assert!(!state.is_unlocked());
+    assert!(state.status.is_none());
+    assert!(state.telemetry.is_none());
+    assert!(state.error_message.is_none());
+    assert_eq!(state.active_tab, ActiveTab::Dashboard);
+
+    // Empty passphrase rejected and failed re-login locks session
+    let controller = UiController::new(UiConfig::default());
+    let mut ok_transport = MockTransport::new(vec![Ok(IpcResponse::Authenticated {
+        session_token: [0x11; 32],
+        ttl_seconds: 60,
+    })]);
+    assert!(controller.login("valid", &mut ok_transport).is_ok());
+    assert!(controller.state.lock().unwrap().is_unlocked());
+
+    let mut empty_transport = MockTransport::new(vec![]);
+    assert!(controller.login("", &mut empty_transport).is_err());
+    assert!(!controller.state.lock().unwrap().is_unlocked());
+
+    // Re-unlock then fail re-login with transport error -> must lock
+    let mut ok2 = MockTransport::new(vec![Ok(IpcResponse::Authenticated {
+        session_token: [0x22; 32],
+        ttl_seconds: 60,
+    })]);
+    assert!(controller.login("valid", &mut ok2).is_ok());
+    let mut err_transport = MockTransport::new(vec![Err(OuwfError::IpcTransport("down".into()))]);
+    assert!(controller.login("valid", &mut err_transport).is_err());
+    assert!(!controller.state.lock().unwrap().is_unlocked());
+}

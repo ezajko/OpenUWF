@@ -78,11 +78,18 @@ pub fn calculate_block_extents(
         return alloc::vec::Vec::new();
     }
 
-    let total_bytes = (sector_count * (SECTOR_SIZE as u64)) as usize;
-    let mut extents = alloc::vec::Vec::with_capacity((total_bytes / BLOCK_SIZE) + 2);
-
+    let Some(total_bytes_u64) = sector_count.checked_mul(SECTOR_SIZE as u64) else {
+        return alloc::vec::Vec::new();
+    };
+    let Ok(total_bytes) = usize::try_from(total_bytes_u64) else {
+        return alloc::vec::Vec::new();
+    };
     let start_byte = starting_lba.to_byte_offset();
-    let end_byte = start_byte + total_bytes as u64;
+    let Some(end_byte) = start_byte.checked_add(total_bytes_u64) else {
+        return alloc::vec::Vec::new();
+    };
+
+    let mut extents = alloc::vec::Vec::with_capacity((total_bytes / BLOCK_SIZE) + 2);
 
     let start_block = start_byte / (BLOCK_SIZE as u64);
     let end_block = (end_byte - 1) / (BLOCK_SIZE as u64);

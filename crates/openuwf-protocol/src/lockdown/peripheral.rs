@@ -123,16 +123,16 @@ impl PeripheralPolicy {
             }
         }
 
-        // 3. Class-based evaluation
+        // 3. Class-based evaluation (explicit blocklists always take precedence)
         if let Some(cls) = usb_class {
             if cls == USB_CLASS_MASS_STORAGE && self.block_usb_storage {
                 return false;
             }
-            if cls == USB_CLASS_HID && self.allow_hid_devices {
-                return true;
-            }
             if self.blocked_usb_classes.contains(&cls) {
                 return false;
+            }
+            if cls == USB_CLASS_HID && self.allow_hid_devices {
+                return true;
             }
             if !self.allowed_usb_classes.is_empty() && !self.allowed_usb_classes.contains(&cls) {
                 return false;
@@ -145,7 +145,10 @@ impl PeripheralPolicy {
     }
 
     fn pattern_matches(text: &str, pattern: &str) -> bool {
-        if pattern.ends_with('*') {
+        if pattern.starts_with('*') && pattern.ends_with('*') && pattern.len() >= 2 {
+            let inner = &pattern[1..pattern.len() - 1];
+            text.contains(inner)
+        } else if pattern.ends_with('*') {
             let prefix = &pattern[..pattern.len() - 1];
             text.starts_with(prefix)
         } else if pattern.starts_with('*') {

@@ -33,7 +33,10 @@ impl Default for UiConfig {
 
 impl UiConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.pipe_name.is_empty() || !self.pipe_name.starts_with(r"\\.\pipe\") {
+        if self.pipe_name.trim().is_empty()
+            || !self.pipe_name.starts_with(r"\\.\pipe\")
+            || self.pipe_name[r"\\.\pipe\".len()..].trim().is_empty()
+        {
             return Err(ConfigError::InvalidValue(
                 "pipe_name must start with \\\\.\\pipe\\",
             ));
@@ -43,8 +46,16 @@ impl UiConfig {
                 "timeout_secs must be greater than 0",
             ));
         }
+        if self.hotkey_modifiers == 0 || (self.hotkey_modifiers & !0x000F) != 0 {
+            return Err(ConfigError::InvalidValue(
+                "hotkey_modifiers must be a non-zero Win32 modifier mask (0x0001..=0x000F)",
+            ));
+        }
         if self.hotkey_vkey == 0 {
             return Err(ConfigError::InvalidValue("hotkey_vkey cannot be 0"));
+        }
+        if self.hotkey_vkey > 0xFE {
+            return Err(ConfigError::InvalidValue("hotkey_vkey must be <= 0xFE"));
         }
         if self.telemetry_refresh_ms < 500 {
             return Err(ConfigError::InvalidValue(

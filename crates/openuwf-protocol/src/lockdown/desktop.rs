@@ -48,7 +48,7 @@ impl DesktopPolicy {
                 "watermark_opacity must be between 0.0 and 1.0",
             ));
         }
-        if self.enable_watermark && self.watermark_text_template.is_empty() {
+        if self.enable_watermark && self.watermark_text_template.trim().is_empty() {
             return Err(ConfigError::MissingRequired(
                 "watermark_text_template cannot be empty when enable_watermark is true",
             ));

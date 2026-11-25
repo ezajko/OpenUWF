@@ -2,7 +2,6 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use std::collections::HashSet;
 use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -150,14 +149,14 @@ impl UdpTelemetryBeacon {
 #[derive(Debug)]
 pub struct ReplayGuard {
     max_skew_seconds: u64,
-    seen_nonces: Mutex<HashSet<u64>>,
+    seen_nonces: Mutex<std::collections::HashMap<u64, u64>>,
 }
 
 impl ReplayGuard {
     pub fn new(max_skew_seconds: u64) -> Self {
         Self {
             max_skew_seconds,
-            seen_nonces: Mutex::new(HashSet::new()),
+            seen_nonces: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -168,9 +167,11 @@ impl ReplayGuard {
         }
 
         let mut nonces = self.seen_nonces.lock().unwrap();
-        if !nonces.insert(nonce) {
+        nonces.retain(|_, &mut ts| now_utc.abs_diff(ts) <= self.max_skew_seconds);
+        if nonces.contains_key(&nonce) {
             return Err(OuwfError::AuthenticationFailed);
         }
+        nonces.insert(nonce, issued_at_utc);
         Ok(())
     }
 }
@@ -294,12 +295,11 @@ impl MtlsManagementServer {
         now_utc: u64,
     ) -> Result<RemoteCommandResult, OuwfError> {
         self.authorize_client(client)?;
-        self.replay_guard
-            .validate(envelope.issued_at_utc, envelope.nonce, now_utc)?;
-
         if !self.verifier.verify(envelope) {
             return Err(OuwfError::AuthenticationFailed);
         }
+        self.replay_guard
+            .validate(envelope.issued_at_utc, envelope.nonce, now_utc)?;
 
         match &envelope.command {
             RemoteFleetCommand::QueryTelemetry => {

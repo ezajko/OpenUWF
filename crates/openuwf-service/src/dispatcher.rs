@@ -208,14 +208,18 @@ impl IpcDispatcher {
             .unwrap_or_default()
             .as_secs();
 
+        let mut failed = self.failed_attempts.lock().unwrap();
         let lockout = self.lockout_until.load(Ordering::SeqCst);
         if now < lockout {
             return Err(OuwfError::AccountLockedOut);
         }
+        if lockout != 0 {
+            *failed = 0;
+            self.lockout_until.store(0, Ordering::SeqCst);
+        }
 
         if let Some(expected_hash) = self.configured_passphrase_hash {
             if !Self::ct_eq(&expected_hash, &token_hash) {
-                let mut failed = self.failed_attempts.lock().unwrap();
                 *failed += 1;
                 if *failed >= self.auth_config.max_failed_attempts {
                     self.lockout_until.store(
@@ -227,6 +231,8 @@ impl IpcDispatcher {
                 return Err(OuwfError::AuthenticationFailed);
             }
         }
+        *failed = 0;
+        drop(failed);
 
         let seq = self.token_seq.fetch_add(1, Ordering::SeqCst);
         let mut hasher = Sha256::new();
@@ -238,8 +244,10 @@ impl IpcDispatcher {
         let expiry = now + self.auth_config.session_ttl_seconds;
         let mut tokens = self.active_tokens.lock().unwrap();
         tokens.retain(|(_, exp)| *exp > now);
+        if tokens.len() >= 1024 {
+            tokens.remove(0);
+        }
         tokens.push((token, expiry));
-        *self.failed_attempts.lock().unwrap() = 0;
 
         Ok(IpcResponse::Authenticated {
             session_token: token,

@@ -15,6 +15,7 @@ pub const STATUS_INVALID_DEVICE_REQUEST: u32 = 0xC0000010;
 pub const STATUS_NOT_SUPPORTED: u32 = 0xC00000BB;
 pub const STATUS_DISK_FULL: u32 = 0xC000007F;
 pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC0000023;
+pub const STATUS_IO_DEVICE_ERROR: u32 = 0xC0000185;
 
 // Windows NT Power IRP Constants
 pub const IRP_MN_SET_POWER: u8 = 0x02;
@@ -415,7 +416,10 @@ where
                         }
                     }
                     Ok(crate::cache::CacheLookup::Miss) => DispatchAction::PassThrough,
-                    Err(_) => DispatchAction::PassThrough,
+                    Err(_) => DispatchAction::Complete {
+                        status: STATUS_IO_DEVICE_ERROR,
+                        information: 0,
+                    },
                 }
             } else {
                 // Multi-block or unaligned reads fall back to pass-through with completion merge

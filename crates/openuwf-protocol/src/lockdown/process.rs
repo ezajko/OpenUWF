@@ -69,7 +69,13 @@ impl ExecutionPolicy {
                 "poll_interval_ms cannot be less than 10ms",
             ));
         }
-        if self.auto_respawn_kiosk && self.kiosk_primary_binary.is_none() {
+        if self.auto_respawn_kiosk
+            && self
+                .kiosk_primary_binary
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+        {
             return Err(ConfigError::MissingRequired(
                 "kiosk_primary_binary must be specified when auto_respawn_kiosk is true",
             ));

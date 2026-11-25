@@ -59,3 +59,21 @@ fn test_ui_config_validation_rejections() {
         ))
     );
 }
+
+#[test]
+fn test_ui_config_prefix_only_pipe_and_hotkey_bounds() {
+    let mut config = UiConfig::default();
+
+    config.pipe_name = String::from(r"\\.\pipe\");
+    assert!(config.validate().is_err());
+    config.pipe_name = String::from(r"\\.\pipe\OpenUWF_IPC");
+
+    config.hotkey_modifiers = 0;
+    assert!(config.validate().is_err());
+    config.hotkey_modifiers = 0x10;
+    assert!(config.validate().is_err());
+    config.hotkey_modifiers = 0x0007;
+
+    config.hotkey_vkey = 0xFF;
+    assert!(config.validate().is_err());
+}

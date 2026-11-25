@@ -7,7 +7,10 @@
 /// Format: `(DeviceType << 16) | (Access << 14) | (Function << 2) | Method`
 #[inline(always)]
 pub const fn ctl_code(device_type: u32, function: u32, method: u32, access: u32) -> u32 {
-    (device_type << 16) | (access << 14) | (function << 2) | method
+    ((device_type & 0xFFFF) << 16)
+        | ((access & 0x3) << 14)
+        | ((function & 0xFFF) << 2)
+        | (method & 0x3)
 }
 
 // Win32 Standard Device and Access Constants
@@ -419,6 +422,9 @@ impl OuwfBootSuperblock {
     /// Evaluates boot state and transitions countdown counters.
     /// Returns `true` if protection should be active for this boot.
     pub fn transition_reboot(&mut self) -> bool {
+        if !self.is_valid() {
+            return false;
+        }
         if self.thaw_reboots_remaining > 0 {
             self.generation = self.generation.wrapping_add(1);
             self.thaw_reboots_remaining -= 1;

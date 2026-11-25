@@ -209,6 +209,11 @@ pub fn decode_header(
     let _ = IpcMessageType::try_from(raw_msg_type)?;
 
     let payload_len = u32::from_le_bytes([buffer[8], buffer[9], buffer[10], buffer[11]]);
+    if payload_len == 0 {
+        return Err(ProtocolError::Deserialization(alloc::string::String::from(
+            "Payload length cannot be zero",
+        )));
+    }
     if payload_len > OUWF_MAX_PAYLOAD_SIZE {
         return Err(ProtocolError::PayloadTooLarge(payload_len));
     }
@@ -237,6 +242,13 @@ pub fn decode_payload<'a, T: Deserialize<'a>>(
         )));
     }
 
-    postcard::from_bytes(payload_bytes)
-        .map_err(|e| ProtocolError::Deserialization(alloc::format!("{e}")))
+    let (val, remainder) = postcard::take_from_bytes(payload_bytes)
+        .map_err(|e| ProtocolError::Deserialization(alloc::format!("{e}")))?;
+    if !remainder.is_empty() {
+        return Err(ProtocolError::Deserialization(alloc::format!(
+            "Trailing payload bytes: {} unparsed byte(s)",
+            remainder.len()
+        )));
+    }
+    Ok(val)
 }

@@ -221,7 +221,11 @@ impl OverlayCache {
         if needed_disk <= self.tier2_max_bytes {
             match self.swap_extents.allocate_block() {
                 Ok::<u64, CacheError>(swap_lba) => {
-                    disk_writer(swap_lba, data)?;
+                    if let Err(e) = disk_writer(swap_lba, data) {
+                        self.swap_extents.next_free_virtual_block =
+                            self.swap_extents.next_free_virtual_block.saturating_sub(1);
+                        return Err(e);
+                    }
                     let slot = CacheSlot::new_disk(swap_lba);
                     self.map.insert(block_index, slot);
                     self.tier2_used_bytes = needed_disk;
@@ -237,9 +241,9 @@ impl OverlayCache {
         // Both Tier 1 and Tier 2 exhausted -> Fail-Safe Guard (STATUS_DISK_FULL)
         self.overflow_drop_count += 1;
         Err(CacheError::CapacityExceeded {
-            used_bytes: self.tier1_used_bytes + self.tier2_used_bytes,
+            used_bytes: self.tier1_used_bytes.saturating_add(self.tier2_used_bytes),
             requested_bytes: BLOCK_SIZE as u64,
-            max_bytes: self.tier1_max_bytes + self.tier2_max_bytes,
+            max_bytes: self.tier1_max_bytes.saturating_add(self.tier2_max_bytes),
         })
     }
 
@@ -256,7 +260,11 @@ impl OverlayCache {
         let swap_extents = &mut self.swap_extents;
         let evicted = self.map.evict_one_tier1_to_tier2(|_block_idx, ram_data| {
             let swap_lba = swap_extents.allocate_block()?;
-            disk_writer(swap_lba, ram_data)?;
+            if let Err(e) = disk_writer(swap_lba, ram_data) {
+                swap_extents.next_free_virtual_block =
+                    swap_extents.next_free_virtual_block.saturating_sub(1);
+                return Err(e);
+            }
             Ok::<u64, CacheError>(swap_lba)
         })?;
 
@@ -282,14 +290,16 @@ impl OverlayCache {
         W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), CacheError>,
         R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
     {
-        if offset + data.len() > BLOCK_SIZE {
+        if offset
+            .checked_add(data.len())
+            .is_none_or(|end| end > BLOCK_SIZE)
+        {
             return Err(CacheError::InvalidExtent);
         }
 
-        self.total_writes += 1;
-
         let mut existing_buf = [0u8; BLOCK_SIZE];
         if let Some(lookup) = self.map.lookup_copy(block_index, &mut existing_buf) {
+            self.total_writes += 1;
             match lookup {
                 Err(()) => {
                     existing_buf[offset..offset + data.len()].copy_from_slice(data);
@@ -309,7 +319,7 @@ impl OverlayCache {
             }
         }
 
-        // Read base data from physical volume
+        // Read base data from physical volume (write_block increments total_writes)
         let mut base_buffer = [0u8; BLOCK_SIZE];
         base_fetcher(block_index, &mut base_buffer)?;
         base_buffer[offset..offset + data.len()].copy_from_slice(data);

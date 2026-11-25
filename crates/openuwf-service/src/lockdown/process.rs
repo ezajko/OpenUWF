@@ -296,10 +296,11 @@ impl ProcessSentinel {
             return false;
         }
 
-        // 2. Path pattern matching (if specified)
-        if let (Some(expected_pattern), Some(actual_path)) =
-            (&monitored.path_pattern, executable_path)
-        {
+        // 2. Path pattern matching (if specified, actual path must be present and match)
+        if let Some(expected_pattern) = &monitored.path_pattern {
+            let Some(actual_path) = executable_path else {
+                return false;
+            };
             let pat_upper = expected_pattern.to_uppercase();
             let act_upper = actual_path.to_uppercase();
             if pat_upper.ends_with('*') {
@@ -312,9 +313,11 @@ impl ProcessSentinel {
             }
         }
 
-        // 3. SHA-256 binary hash matching (if specified)
-        if let (Some(expected_hash), Some(actual_hash)) = (&monitored.expected_sha256, sha256_hash)
-        {
+        // 3. SHA-256 binary hash matching (if specified, actual hash must be present and match)
+        if let Some(expected_hash) = &monitored.expected_sha256 {
+            let Some(actual_hash) = sha256_hash else {
+                return false;
+            };
             if !expected_hash.eq_ignore_ascii_case(actual_hash) {
                 return false;
             }
