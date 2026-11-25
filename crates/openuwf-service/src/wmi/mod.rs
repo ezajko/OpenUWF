@@ -5,10 +5,12 @@
 //! HostingModel: Decoupled:Com
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use openuwf_protocol::lockdown::{LockdownProfile, LockdownState};
 use openuwf_protocol::OpenUwfConfig;
 use crate::backend::WriteFilterBackend;
+use crate::lockdown::{LockdownCoordinator, PreFlightChecker};
 
 // WMI Status Codes & HRESULTs
 pub const WBEM_S_NO_ERROR: u32 = 0;
@@ -58,10 +60,19 @@ pub struct WmiOverlayInstance {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct WmiLockdownInstance {
+    pub id: String,
+    pub state: String,
+    pub active_profile: String,
+    pub seconds_remaining: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum WmiInstance {
     Filter(WmiFilterInstance),
     Volume(WmiVolumeInstance),
     Overlay(WmiOverlayInstance),
+    Lockdown(WmiLockdownInstance),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,11 +101,21 @@ impl WmiMethodResult {
 pub struct OpenUwfWmiDispatcher {
     backend: Arc<dyn WriteFilterBackend>,
     config: OpenUwfConfig,
+    lockdown: Option<Arc<Mutex<dyn LockdownCoordinator>>>,
 }
 
 impl OpenUwfWmiDispatcher {
     pub fn new(backend: Arc<dyn WriteFilterBackend>, config: OpenUwfConfig) -> Self {
-        Self { backend, config }
+        Self {
+            backend,
+            config,
+            lockdown: None,
+        }
+    }
+
+    pub fn with_lockdown(mut self, lockdown: Arc<Mutex<dyn LockdownCoordinator>>) -> Self {
+        self.lockdown = Some(lockdown);
+        self
     }
 
     pub fn namespace(&self) -> &str {
@@ -137,6 +158,50 @@ impl OpenUwfWmiDispatcher {
                     critical_reboot_threshold_percent: telemetry.critical_threshold_percent as u32,
                 })])
             }
+            "OpenUWF_Lockdown" => {
+                let (state_str, profile_name, remaining) = if let Some(ref coord) = self.lockdown {
+                    if let Ok(c) = coord.lock() {
+                        let state = c.current_state();
+                        let profile = c.active_profile().map(|p| p.name).unwrap_or_default();
+                        let seconds = match &state {
+                            LockdownState::Locked {
+                                expires_at_utc: Some(exp),
+                                ..
+                            } => {
+                                let now = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_secs();
+                                if *exp > now {
+                                    (*exp - now) as u32
+                                } else {
+                                    0
+                                }
+                            }
+                            _ => 0,
+                        };
+                        let s_str = match &state {
+                            LockdownState::Unlocked => "UNLOCKED",
+                            LockdownState::Validating { .. } => "VALIDATING",
+                            LockdownState::Locked { .. } => "LOCKED",
+                            LockdownState::BreakGlass { .. } => "BREAK_GLASS",
+                            LockdownState::Terminating { .. } => "TERMINATING",
+                        };
+                        (s_str.to_string(), profile, seconds)
+                    } else {
+                        (String::from("UNLOCKED"), String::new(), 0)
+                    }
+                } else {
+                    (String::from("UNLOCKED"), String::new(), 0)
+                };
+
+                Ok(vec![WmiInstance::Lockdown(WmiLockdownInstance {
+                    id: String::from("OpenUWF_Lockdown"),
+                    state: state_str,
+                    active_profile: profile_name,
+                    seconds_remaining: remaining,
+                })])
+            }
             _ => Err(WBEM_E_INVALID_CLASS),
         }
     }
@@ -166,6 +231,14 @@ impl OpenUwfWmiDispatcher {
             "UWF_Overlay" => {
                 if key == "UWF_Overlay" || key.is_empty() {
                     let mut list = self.enumerate_instances("UWF_Overlay")?;
+                    list.pop().ok_or(WBEM_E_NOT_FOUND)
+                } else {
+                    Err(WBEM_E_NOT_FOUND)
+                }
+            }
+            "OpenUWF_Lockdown" => {
+                if key == "OpenUWF_Lockdown" || key.is_empty() {
+                    let mut list = self.enumerate_instances("OpenUWF_Lockdown")?;
                     list.pop().ok_or(WBEM_E_NOT_FOUND)
                 } else {
                     Err(WBEM_E_NOT_FOUND)
@@ -285,6 +358,93 @@ impl OpenUwfWmiDispatcher {
                         .set_overlay_thresholds(telemetry.warning_threshold_percent, pct)
                         .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
+                }
+                _ => Err(WBEM_E_INVALID_METHOD),
+            },
+            "OpenUWF_Lockdown" => match method_name {
+                "ApplyProfile" => {
+                    let payload = match params.get("ProfilePayload") {
+                        Some(WmiValue::String(s)) => s,
+                        _ => return Err(WBEM_E_INVALID_PARAMETER),
+                    };
+
+                    let profile = if let Ok(p) = toml::from_str::<LockdownProfile>(payload) {
+                        p
+                    } else {
+                        let mut p = LockdownProfile::default();
+                        p.name = payload.clone();
+                        p
+                    };
+
+                    if let Some(ref coord) = self.lockdown {
+                        coord
+                            .lock()
+                            .map_err(|_| WBEM_E_FAILED)?
+                            .apply_profile(profile)
+                            .map_err(|_| WBEM_E_FAILED)?;
+                    }
+                    Ok(WmiMethodResult::success())
+                }
+                "ReleaseLockdown" => {
+                    let token = match params.get("AuthToken") {
+                        Some(WmiValue::String(s)) => Some(s.as_str()),
+                        _ => None,
+                    };
+                    if let Some(ref coord) = self.lockdown {
+                        coord
+                            .lock()
+                            .map_err(|_| WBEM_E_FAILED)?
+                            .release(token)
+                            .map_err(|_| WBEM_E_FAILED)?;
+                    }
+                    Ok(WmiMethodResult::success())
+                }
+                "BreakGlass" => {
+                    let secret = match params.get("Secret") {
+                        Some(WmiValue::String(s)) => s,
+                        _ => return Err(WBEM_E_INVALID_PARAMETER),
+                    };
+                    if let Some(ref coord) = self.lockdown {
+                        coord
+                            .lock()
+                            .map_err(|_| WBEM_E_FAILED)?
+                            .break_glass(secret)
+                            .map_err(|_| WBEM_E_FAILED)?;
+                    }
+                    Ok(WmiMethodResult::success())
+                }
+                "CheckReadiness" => {
+                    let payload = match params.get("ProfilePayload") {
+                        Some(WmiValue::String(s)) => s,
+                        _ => return Err(WBEM_E_INVALID_PARAMETER),
+                    };
+
+                    let profile = if let Ok(p) = toml::from_str::<LockdownProfile>(payload) {
+                        p
+                    } else {
+                        let mut p = LockdownProfile::default();
+                        p.name = payload.clone();
+                        p
+                    };
+
+                    let report = if let Some(ref coord) = self.lockdown {
+                        coord
+                            .lock()
+                            .map_err(|_| WBEM_E_FAILED)?
+                            .check_readiness(&profile)
+                            .map_err(|_| WBEM_E_FAILED)?
+                    } else {
+                        let checker = crate::lockdown::StandardPreFlightChecker::new();
+                        checker.check_readiness(&profile).map_err(|_| WBEM_E_FAILED)?
+                    };
+
+                    let json = serde_json::to_string(&report).map_err(|_| WBEM_E_FAILED)?;
+                    let mut out = HashMap::new();
+                    out.insert(String::from("ReportJson"), WmiValue::String(json));
+                    Ok(WmiMethodResult {
+                        return_value: WBEM_S_NO_ERROR,
+                        out_params: out,
+                    })
                 }
                 _ => Err(WBEM_E_INVALID_METHOD),
             },

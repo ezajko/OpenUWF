@@ -3,12 +3,17 @@
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use openuwf_protocol::OpenUwfConfig;
 
 use crate::backend::{MockWriteFilterBackend, NativeMsUwfBackend, WriteFilterBackend};
 use crate::dispatcher::IpcDispatcher;
+use crate::lockdown::{
+    DefaultWorkspaceManager, LockdownCoordinator, PnpPeripheralControlEngine, ProcessSentinel,
+    StandardLockdownCoordinator, StandardPreFlightChecker, WfpNetworkContainmentEngine,
+    Win32DesktopShellEngine, Win32EnvironmentGuardEngine, WindowsUpdateController,
+};
 use crate::maintenance::MaintenanceRunner;
 use crate::wmi::OpenUwfWmiDispatcher;
 
@@ -18,6 +23,7 @@ pub struct OpenUwfService {
     pub dispatcher: Arc<IpcDispatcher>,
     pub maintenance: Arc<MaintenanceRunner>,
     pub wmi: Arc<OpenUwfWmiDispatcher>,
+    pub lockdown: Arc<Mutex<dyn LockdownCoordinator>>,
     pub stop_signal: Arc<AtomicBool>,
 }
 
@@ -30,12 +36,27 @@ impl OpenUwfService {
         };
 
         let maintenance = Arc::new(MaintenanceRunner::new(config.maintenance.clone()));
-        let dispatcher = Arc::new(IpcDispatcher::new(
-            backend.clone(),
-            maintenance.clone(),
-            config.auth.clone(),
-        ));
-        let wmi = Arc::new(OpenUwfWmiDispatcher::new(backend.clone(), config.clone()));
+
+        let coordinator = StandardLockdownCoordinator::new(
+            Box::new(WfpNetworkContainmentEngine::new()),
+            Box::new(PnpPeripheralControlEngine::new()),
+            Box::new(ProcessSentinel::new()),
+            Box::new(Win32DesktopShellEngine::new()),
+            Box::new(Win32EnvironmentGuardEngine::new()),
+            Box::new(DefaultWorkspaceManager::new()),
+            Box::new(WindowsUpdateController::new()),
+            Box::new(StandardPreFlightChecker::new()),
+        );
+        let lockdown: Arc<Mutex<dyn LockdownCoordinator>> = Arc::new(Mutex::new(coordinator));
+
+        let dispatcher = Arc::new(
+            IpcDispatcher::new(backend.clone(), maintenance.clone(), config.auth.clone())
+                .with_lockdown(lockdown.clone()),
+        );
+        let wmi = Arc::new(
+            OpenUwfWmiDispatcher::new(backend.clone(), config.clone())
+                .with_lockdown(lockdown.clone()),
+        );
         let stop_signal = Arc::new(AtomicBool::new(false));
 
         Self {
@@ -44,6 +65,7 @@ impl OpenUwfService {
             dispatcher,
             maintenance,
             wmi,
+            lockdown,
             stop_signal,
         }
     }

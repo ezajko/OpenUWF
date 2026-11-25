@@ -4,7 +4,9 @@
 
 use clap::Parser;
 
-use openuwf_ctl::cli::{Cli, Commands, ExamAction, ExcludeAction, MaintenanceAction, VolumeAction};
+use openuwf_ctl::cli::{
+    Cli, Commands, ExamAction, ExcludeAction, LockAction, MaintenanceAction, VolumeAction,
+};
 
 #[test]
 fn test_cli_parse_status() {
@@ -119,5 +121,79 @@ fn test_cli_parse_maintenance_and_exam() {
             }
         ),
         _ => panic!("Expected exam command"),
+    }
+}
+
+#[test]
+fn test_cli_parse_lock_commands() {
+    let apply_args = vec![
+        "ouwfctl",
+        "lock",
+        "apply",
+        "--profile",
+        "academic-exam",
+        "--duration-minutes",
+        "120",
+    ];
+    let cli = Cli::try_parse_from(apply_args).expect("Lock apply parse failed");
+    match cli.command {
+        Commands::Lock(args) => assert_eq!(
+            args.action,
+            LockAction::Apply {
+                profile: String::from("academic-exam"),
+                duration_minutes: Some(120),
+            }
+        ),
+        _ => panic!("Expected lock apply command"),
+    }
+
+    let release_args = vec!["ouwfctl", "lock", "release", "--token", "proctor-pass"];
+    let cli = Cli::try_parse_from(release_args).expect("Lock release parse failed");
+    match cli.command {
+        Commands::Lock(args) => assert_eq!(
+            args.action,
+            LockAction::Release {
+                token: Some(String::from("proctor-pass")),
+            }
+        ),
+        _ => panic!("Expected lock release command"),
+    }
+
+    let status_args = vec!["ouwfctl", "lock", "status"];
+    let cli = Cli::try_parse_from(status_args).expect("Lock status parse failed");
+    match cli.command {
+        Commands::Lock(args) => assert_eq!(args.action, LockAction::Status),
+        _ => panic!("Expected lock status command"),
+    }
+
+    let check_args = vec!["ouwfctl", "lock", "check", "--profile", "default"];
+    let cli = Cli::try_parse_from(check_args).expect("Lock check parse failed");
+    match cli.command {
+        Commands::Lock(args) => assert_eq!(
+            args.action,
+            LockAction::Check {
+                profile: String::from("default"),
+            }
+        ),
+        _ => panic!("Expected lock check command"),
+    }
+
+    let bg_args = vec!["ouwfctl", "lock", "break-glass", "--secret", "supersecretpin"];
+    let cli = Cli::try_parse_from(bg_args).expect("Lock break-glass parse failed");
+    match cli.command {
+        Commands::Lock(args) => assert_eq!(
+            args.action,
+            LockAction::BreakGlass {
+                secret: String::from("supersecretpin"),
+            }
+        ),
+        _ => panic!("Expected lock break-glass command"),
+    }
+
+    let list_args = vec!["ouwfctl", "lock", "list"];
+    let cli = Cli::try_parse_from(list_args).expect("Lock list parse failed");
+    match cli.command {
+        Commands::Lock(args) => assert_eq!(args.action, LockAction::List),
+        _ => panic!("Expected lock list command"),
     }
 }

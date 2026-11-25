@@ -115,3 +115,76 @@ fn test_thaw_command_dispatches_correct_request() {
         vec![IpcRequest::ThawForReboots { count: 4 }]
     );
 }
+
+#[test]
+fn test_lock_status_mock_execution() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "lock", "status"]).unwrap();
+    let resp = IpcResponse::LockdownStatus {
+        state: openuwf_protocol::lockdown::LockdownState::Locked {
+            profile_name: String::from("academic-exam"),
+            started_at_utc: 1000,
+            expires_at_utc: Some(2000),
+        },
+        active_profile: Some(openuwf_protocol::lockdown::LockdownProfile::default()),
+        seconds_remaining: Some(1000),
+    };
+
+    let mut transport = MockIpcTransport::new(vec![Ok(resp)]);
+    let result = execute_command(&cli, &mut transport);
+
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    assert!(result.message.contains("LOCKED (Session Active)"));
+    assert!(result.message.contains("Remaining Time"));
+    assert_eq!(
+        transport.recorded_requests,
+        vec![IpcRequest::QueryLockdownStatus]
+    );
+}
+
+#[test]
+fn test_lock_apply_mock_execution() {
+    let cli = Cli::try_parse_from(vec![
+        "ouwfctl",
+        "lock",
+        "apply",
+        "--profile",
+        "academic-exam",
+        "--duration-minutes",
+        "60",
+    ])
+    .unwrap();
+
+    let mut transport = MockIpcTransport::new(vec![Ok(IpcResponse::Success)]);
+    let result = execute_command(&cli, &mut transport);
+
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    assert_eq!(transport.recorded_requests.len(), 1);
+    match &transport.recorded_requests[0] {
+        IpcRequest::ApplyLockdownProfile { profile } => {
+            assert_eq!(profile.name, "academic-exam");
+            assert_eq!(profile.session.duration_minutes, 60);
+        }
+        _ => panic!("Expected ApplyLockdownProfile request"),
+    }
+}
+
+#[test]
+fn test_lock_check_mock_execution() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "lock", "check", "--profile", "default"]).unwrap();
+    let report = openuwf_protocol::lockdown::PreFlightReport::new(
+        String::from("default"),
+        vec![openuwf_protocol::lockdown::PreFlightCheckItem {
+            name: String::from("NetworkCheck"),
+            passed: true,
+            message: String::from("All network rules valid"),
+        }],
+        1000,
+    );
+
+    let mut transport = MockIpcTransport::new(vec![Ok(IpcResponse::PreFlightReport(report))]);
+    let result = execute_command(&cli, &mut transport);
+
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    assert!(result.message.contains("[PASS] ALL CHECKS PASSED"));
+    assert!(result.message.contains("NetworkCheck"));
+}

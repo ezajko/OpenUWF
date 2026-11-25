@@ -238,3 +238,87 @@ fn test_wmi_exec_method_invalid_method() {
         .unwrap_err();
     assert_eq!(err, WBEM_E_INVALID_METHOD);
 }
+
+#[test]
+fn test_wmi_lockdown_enumeration_and_methods() {
+    let (dispatcher, _backend) = setup_test_dispatcher();
+
+    // Set up mock lockdown coordinator
+    let coordinator = Arc::new(std::sync::Mutex::new(
+        openuwf_service::lockdown::StandardLockdownCoordinator::new(
+            Box::new(openuwf_service::lockdown::MockNetworkEngine::default()),
+            Box::new(openuwf_service::lockdown::MockPeripheralEngine::default()),
+            Box::new(openuwf_service::lockdown::MockProcessSentinel::default()),
+            Box::new(openuwf_service::lockdown::MockDesktopShell::default()),
+            Box::new(openuwf_service::lockdown::MockEnvironmentGuard::default()),
+            Box::new(openuwf_service::lockdown::MockWorkspaceManager::default()),
+            Box::new(openuwf_service::lockdown::MockUpdateEngine::default()),
+            Box::new(openuwf_service::lockdown::MockPreFlightChecker::default()),
+        ),
+    ));
+
+    let dispatcher = dispatcher.with_lockdown(coordinator);
+
+    // 1. Enumerate initial state (UNLOCKED)
+    let instances = dispatcher
+        .enumerate_instances("OpenUWF_Lockdown")
+        .expect("OpenUWF_Lockdown enumeration must succeed");
+    assert_eq!(instances.len(), 1);
+    match &instances[0] {
+        WmiInstance::Lockdown(l) => {
+            assert_eq!(l.id, "OpenUWF_Lockdown");
+            assert_eq!(l.state, "UNLOCKED");
+            assert_eq!(l.active_profile, "");
+        }
+        _ => panic!("Expected WmiInstance::Lockdown"),
+    }
+
+    // 2. CheckReadiness method
+    let mut check_params = HashMap::new();
+    check_params.insert(
+        String::from("ProfilePayload"),
+        WmiValue::String(String::from("exam-profile")),
+    );
+    let check_res = dispatcher
+        .execute_method("OpenUWF_Lockdown", "CheckReadiness", &check_params)
+        .expect("CheckReadiness must succeed");
+    assert_eq!(check_res.return_value, WBEM_S_NO_ERROR);
+    assert!(check_res.out_params.contains_key("ReportJson"));
+
+    // 3. ApplyProfile method
+    let mut apply_params = HashMap::new();
+    apply_params.insert(
+        String::from("ProfilePayload"),
+        WmiValue::String(String::from("test-academic-profile")),
+    );
+    let apply_res = dispatcher
+        .execute_method("OpenUWF_Lockdown", "ApplyProfile", &apply_params)
+        .expect("ApplyProfile must succeed");
+    assert_eq!(apply_res.return_value, WBEM_S_NO_ERROR);
+
+    // Verify locked state
+    let instances = dispatcher.enumerate_instances("OpenUWF_Lockdown").unwrap();
+    match &instances[0] {
+        WmiInstance::Lockdown(l) => {
+            assert_eq!(l.state, "LOCKED");
+            assert_eq!(l.active_profile, "test-academic-profile");
+        }
+        _ => panic!("Expected WmiInstance::Lockdown"),
+    }
+
+    // 4. ReleaseLockdown method
+    let release_params = HashMap::new();
+    let rel_res = dispatcher
+        .execute_method("OpenUWF_Lockdown", "ReleaseLockdown", &release_params)
+        .expect("ReleaseLockdown must succeed");
+    assert_eq!(rel_res.return_value, WBEM_S_NO_ERROR);
+
+    // Verify unlocked state
+    let instances = dispatcher.enumerate_instances("OpenUWF_Lockdown").unwrap();
+    match &instances[0] {
+        WmiInstance::Lockdown(l) => {
+            assert_eq!(l.state, "UNLOCKED");
+        }
+        _ => panic!("Expected WmiInstance::Lockdown"),
+    }
+}

@@ -2,12 +2,15 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
+use std::path::Path;
+
 use sha2::{Digest, Sha256};
 
+use openuwf_protocol::lockdown::LockdownProfile;
 use openuwf_protocol::{IpcRequest, IpcResponse, OuwfError};
 
 use crate::cli::{
-    Cli, Commands, ExamAction, ExcludeAction, MaintenanceAction, VolumeAction,
+    Cli, Commands, ExamAction, ExcludeAction, LockAction, MaintenanceAction, VolumeAction,
 };
 use crate::output::CliOutput;
 use crate::transport::IpcTransport;
@@ -23,6 +26,41 @@ pub const EXIT_OVERLAY_FULL: i32 = 5;
 pub struct ExecutionResult {
     pub exit_code: i32,
     pub message: String,
+}
+
+fn load_or_create_profile(
+    path_or_name: &str,
+    duration_override: Option<u32>,
+) -> Result<LockdownProfile, String> {
+    let mut profile = if Path::new(path_or_name).is_file() {
+        let content = std::fs::read_to_string(path_or_name)
+            .map_err(|e| format!("Failed to read profile file '{}': {}", path_or_name, e))?;
+        toml::from_str::<LockdownProfile>(&content)
+            .map_err(|e| format!("Failed to parse profile TOML in '{}': {}", path_or_name, e))?
+    } else {
+        let mut p = LockdownProfile::default();
+        p.name = path_or_name.to_string();
+        if path_or_name == "academic-exam" {
+            p.description = String::from("Strict LMS Exam Lockdown");
+            p.peripherals.block_usb_storage = true;
+            p.peripherals.display_policy =
+                openuwf_protocol::lockdown::DisplayTopologyPolicy::EnforceSingleDisplay;
+            p.execution.mode = openuwf_protocol::lockdown::ExecutionContainmentMode::AllowlistOnly;
+            p.execution.binaries.push(openuwf_protocol::lockdown::MonitoredBinary {
+                executable_name: String::from("exam-browser.exe"),
+                path_pattern: None,
+                expected_sha256: None,
+                description: String::from("Primary Secure Exam Browser"),
+            });
+            p.execution.kiosk_primary_binary = Some(String::from("exam-browser.exe"));
+        }
+        p
+    };
+
+    if let Some(d) = duration_override {
+        profile.session.duration_minutes = d;
+    }
+    Ok(profile)
 }
 
 /// Dispatches a parsed CLI command to the IPC transport.
@@ -146,6 +184,56 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                 block_usb_storage: false,
             },
         },
+        Commands::Lock(args) => match &args.action {
+            LockAction::Apply {
+                profile,
+                duration_minutes,
+            } => {
+                let p = match load_or_create_profile(profile, *duration_minutes) {
+                    Ok(p) => p,
+                    Err(e) => return format_error(cli.json, EXIT_INVALID_ARGUMENT, e),
+                };
+                IpcRequest::ApplyLockdownProfile { profile: p }
+            }
+            LockAction::Release { token } => IpcRequest::ReleaseLockdown {
+                auth_token: token.clone(),
+            },
+            LockAction::Status => IpcRequest::QueryLockdownStatus,
+            LockAction::Check { profile } => {
+                let p = match load_or_create_profile(profile, None) {
+                    Ok(p) => p,
+                    Err(e) => return format_error(cli.json, EXIT_INVALID_ARGUMENT, e),
+                };
+                IpcRequest::CheckPreFlight { profile: p }
+            }
+            LockAction::BreakGlass { secret } => IpcRequest::BreakGlassLockdown {
+                secret: secret.clone(),
+            },
+            LockAction::List => {
+                let profiles = vec![
+                    ("default", "Standard default workstation containment profile"),
+                    ("academic-exam", "Strict academic examination lockdown profile"),
+                    ("kiosk-browsing", "Restricted interactive kiosk terminal profile"),
+                ];
+                if cli.json {
+                    let out = CliOutput::ok(profiles);
+                    return ExecutionResult {
+                        exit_code: EXIT_SUCCESS,
+                        message: serde_json::to_string_pretty(&out).unwrap_or_default(),
+                    };
+                } else {
+                    let mut s = String::new();
+                    s.push_str("Available Lockdown Profiles:\n");
+                    for (name, desc) in profiles {
+                        s.push_str(&format!("  * {:<16} - {}\n", name, desc));
+                    }
+                    return ExecutionResult {
+                        exit_code: EXIT_SUCCESS,
+                        message: s,
+                    };
+                }
+            }
+        },
     };
 
     // Transact with Session 0 Service
@@ -251,6 +339,194 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                 ));
                 ExecutionResult {
                     exit_code: EXIT_SUCCESS,
+                    message: out,
+                }
+            }
+        }
+        IpcResponse::LockdownStatus {
+            state,
+            active_profile,
+            seconds_remaining,
+        } => {
+            if cli.json {
+                #[derive(serde::Serialize)]
+                struct LockdownStatusJson {
+                    state: String,
+                    active_profile: Option<String>,
+                    seconds_remaining: Option<u64>,
+                }
+                let data = LockdownStatusJson {
+                    state: format!("{:?}", state),
+                    active_profile: active_profile.as_ref().map(|p| p.name.clone()),
+                    seconds_remaining,
+                };
+                let out = CliOutput::ok(data);
+                ExecutionResult {
+                    exit_code: EXIT_SUCCESS,
+                    message: serde_json::to_string_pretty(&out).unwrap_or_default(),
+                }
+            } else {
+                let mut out = String::new();
+                if !cli.quiet {
+                    out.push_str("================================================================================\n");
+                    out.push_str("  OpenUWF Workstation Lockdown Status v1.0.0\n");
+                    out.push_str("================================================================================\n");
+                }
+                let state_label = match &state {
+                    openuwf_protocol::lockdown::LockdownState::Unlocked => {
+                        "UNLOCKED (Normal Operation)"
+                    }
+                    openuwf_protocol::lockdown::LockdownState::Validating { .. } => {
+                        "VALIDATING (Pre-Flight Checks)"
+                    }
+                    openuwf_protocol::lockdown::LockdownState::Locked { .. } => {
+                        "LOCKED (Session Active)"
+                    }
+                    openuwf_protocol::lockdown::LockdownState::BreakGlass { .. } => {
+                        "BREAK_GLASS (Emergency Override)"
+                    }
+                    openuwf_protocol::lockdown::LockdownState::Terminating { .. } => {
+                        "TERMINATING (Restoring Session)"
+                    }
+                };
+                out.push_str(&format!("  Status               : {}\n", state_label));
+                out.push_str(&format!(
+                    "  Active Profile       : {}\n",
+                    active_profile
+                        .as_ref()
+                        .map(|p| format!("{} ({})", p.name, p.description))
+                        .unwrap_or_else(|| String::from("None"))
+                ));
+                if let Some(secs) = seconds_remaining {
+                    let hrs = secs / 3600;
+                    let mins = (secs % 3600) / 60;
+                    let rem_sec = secs % 60;
+                    out.push_str(&format!(
+                        "  Remaining Time       : {:02}:{:02}:{:02}\n",
+                        hrs, mins, rem_sec
+                    ));
+                }
+
+                if let Some(ref p) = active_profile {
+                    out.push_str("\n[SUBDOMAIN ENFORCEMENT SUMMARY]\n");
+                    out.push_str(&format!(
+                        "  Network Containment  : ACTIVE (Mode: {:?}, {} subnets allowed)\n",
+                        p.network.mode,
+                        p.network.allowed_subnets.len()
+                    ));
+                    let display_str = match p.peripherals.display_policy {
+                        openuwf_protocol::lockdown::DisplayTopologyPolicy::EnforceSingleDisplay => {
+                            "ENFORCED"
+                        }
+                        openuwf_protocol::lockdown::DisplayTopologyPolicy::EnforceMirrorOnly => {
+                            "MIRROR_ONLY"
+                        }
+                        openuwf_protocol::lockdown::DisplayTopologyPolicy::AllowAny => "ALLOW_ANY",
+                    };
+                    out.push_str(&format!(
+                        "  Peripheral Control   : ACTIVE (USB Storage: {}, Single Display: {})\n",
+                        if p.peripherals.block_usb_storage {
+                            "BLOCKED"
+                        } else {
+                            "PERMITTED"
+                        },
+                        display_str
+                    ));
+                    out.push_str(&format!(
+                        "  Process Sentinel     : ACTIVE (Mode: {:?}, {} binaries tracked)\n",
+                        p.execution.mode,
+                        p.execution.binaries.len()
+                    ));
+                    out.push_str(&format!(
+                        "  Desktop Containment  : ACTIVE (Hotkeys: {}, TaskMgr: {})\n",
+                        if p.desktop.suppress_system_hotkeys {
+                            "SUPPRESSED"
+                        } else {
+                            "PERMITTED"
+                        },
+                        if p.desktop.disable_task_manager {
+                            "DISABLED"
+                        } else {
+                            "ENABLED"
+                        }
+                    ));
+                    out.push_str(&format!(
+                        "  Environment Guard    : ACTIVE (Microphone: {}, Sleep: {})\n",
+                        if p.environment.mute_microphones {
+                            "MUTED"
+                        } else {
+                            "UNMUTED"
+                        },
+                        if p.environment.prevent_sleep_and_display_off {
+                            "SUPPRESSED"
+                        } else {
+                            "NORMAL"
+                        }
+                    ));
+                    out.push_str(&format!(
+                        "  Workspace Manager    : {}\n",
+                        if p.workspace.enabled {
+                            format!(
+                                "ACTIVE (Scratchpad: {})",
+                                p.workspace.scratchpad_path_template
+                            )
+                        } else {
+                            String::from("DISABLED")
+                        }
+                    ));
+                    out.push_str(&format!(
+                        "  Update Containment   : ACTIVE (Block Updates: {}, Pause BITS: {})\n",
+                        p.updates.block_windows_update, p.updates.pause_bits_service
+                    ));
+                }
+                ExecutionResult {
+                    exit_code: EXIT_SUCCESS,
+                    message: out,
+                }
+            }
+        }
+        IpcResponse::PreFlightReport(report) => {
+            if cli.json {
+                let out = CliOutput::ok(report.clone());
+                ExecutionResult {
+                    exit_code: if report.is_ready {
+                        EXIT_SUCCESS
+                    } else {
+                        EXIT_GENERAL_ERROR
+                    },
+                    message: serde_json::to_string_pretty(&out).unwrap_or_default(),
+                }
+            } else {
+                let mut out = String::new();
+                if !cli.quiet {
+                    out.push_str("================================================================================\n");
+                    out.push_str("  OpenUWF Pre-Flight Compliance Verification\n");
+                    out.push_str("================================================================================\n");
+                }
+                out.push_str(&format!("  Target Profile       : {}\n", report.profile_name));
+                out.push_str(&format!(
+                    "  Readiness Status     : {}\n\n",
+                    if report.is_ready {
+                        "[PASS] ALL CHECKS PASSED (Ready to Lock)"
+                    } else {
+                        "[FAIL] PRE-FLIGHT VERIFICATION FAILED"
+                    }
+                ));
+                out.push_str("[COMPLIANCE CHECKS]\n");
+                for check in &report.checks {
+                    out.push_str(&format!(
+                        "  [{}] {:<28} : {}\n",
+                        if check.passed { "PASS" } else { "FAIL" },
+                        check.name,
+                        check.message
+                    ));
+                }
+                ExecutionResult {
+                    exit_code: if report.is_ready {
+                        EXIT_SUCCESS
+                    } else {
+                        EXIT_GENERAL_ERROR
+                    },
                     message: out,
                 }
             }

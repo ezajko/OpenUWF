@@ -108,6 +108,50 @@ pub enum Commands {
     Maintenance(MaintenanceArgs),
     #[command(about = "Classroom and kiosk exam lockdown mode controls")]
     Exam(ExamArgs),
+    #[command(about = "Manage workstation security lockdown and containment sessions")]
+    Lock(LockArgs),
+}
+
+#[derive(Args, Debug, Clone, PartialEq)]
+pub struct LockArgs {
+    #[command(subcommand)]
+    pub action: LockAction,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum LockAction {
+    #[command(about = "Apply a declarative lockdown profile")]
+    Apply {
+        #[arg(
+            long,
+            help = "Name of pre-configured profile or path to profile TOML file"
+        )]
+        profile: String,
+        #[arg(long, help = "Optional session duration override in minutes")]
+        duration_minutes: Option<u32>,
+    },
+    #[command(about = "Release the currently active lockdown session")]
+    Release {
+        #[arg(long, help = "Optional authorization or unlock token")]
+        token: Option<String>,
+    },
+    #[command(about = "Query live lockdown state, active profile, and timer")]
+    Status,
+    #[command(about = "Execute pre-flight compliance check without applying profile")]
+    Check {
+        #[arg(
+            long,
+            help = "Name of pre-configured profile or path to profile TOML file"
+        )]
+        profile: String,
+    },
+    #[command(about = "Perform emergency offline break-glass unlock")]
+    BreakGlass {
+        #[arg(long, help = "Break-glass shared secret or administrative PIN")]
+        secret: String,
+    },
+    #[command(about = "List pre-configured profiles in the profile repository")]
+    List,
 }
 
 #[derive(Args, Debug, Clone, PartialEq)]
