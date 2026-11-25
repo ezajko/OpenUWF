@@ -392,3 +392,255 @@ fn test_watchdog_nan_and_mock_backend_invalid_drive_no_panic() {
         WatchdogAction::WarningToast { .. }
     ));
 }
+
+#[test]
+fn test_dispatcher_full_command_coverage_and_zero_ttl_token() {
+    use openuwf_protocol::config::{AuthConfig, MaintenanceConfig};
+    use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
+    use openuwf_service::backend::MockWriteFilterBackend;
+    use openuwf_service::dispatcher::IpcDispatcher;
+    use openuwf_service::maintenance::MaintenanceRunner;
+    use std::sync::Arc;
+
+    let mut auth = AuthConfig::default();
+    auth.session_ttl_seconds = 0;
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
+    let dispatcher = IpcDispatcher::new(backend, maintenance, auth);
+
+    // Zero TTL token expires immediately
+    if let Ok(IpcResponse::Authenticated { session_token, .. }) =
+        dispatcher.dispatch(&IpcRequest::Authenticate {
+            token_hash: [0x11; 32],
+        })
+    {
+        assert!(!dispatcher.validate_token(&session_token));
+    } else {
+        panic!("expected Authenticated");
+    }
+
+    // Exercise all remaining dispatch variants
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::GetOverlayTelemetry),
+        Ok(IpcResponse::OverlayTelemetry(_))
+    ));
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::ProtectVolume { drive_letter: 'D' }),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::UnprotectVolume { drive_letter: 'D' }),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::CommitFile {
+            file_path: String::from(r"C:\Temp\a.txt")
+        }),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::AddExclusion {
+            path: String::from(r"C:\Temp")
+        }),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::RemoveExclusion {
+            path: String::from(r"C:\Temp")
+        }),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::TriggerMaintenance {
+            profile_name: String::from("default")
+        }),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::BreakGlassLockdown {
+            secret: String::from("1234")
+        }),
+        Ok(IpcResponse::Success)
+    ));
+}
+
+#[test]
+fn test_service_lifecycle_and_coordinator_rollback_on_mid_failure() {
+    use openuwf_protocol::config::OpenUwfConfig;
+    use openuwf_protocol::error::LockdownError;
+    use openuwf_protocol::lockdown::{DesktopPolicy, LockdownProfile, LockdownState};
+    use openuwf_service::lockdown::{
+        DesktopShellEngine, LockdownCoordinator, MockEnvironmentGuard, MockNetworkEngine,
+        MockPeripheralEngine, MockPreFlightChecker, MockProcessSentinel, MockUpdateEngine,
+        MockWorkspaceManager, StandardLockdownCoordinator,
+    };
+    use openuwf_service::service::OpenUwfService;
+    use sha2::{Digest, Sha256};
+
+    let svc = OpenUwfService::new(OpenUwfConfig::default(), true);
+    svc.stop();
+
+    struct FailingDesktopEngine;
+    impl DesktopShellEngine for FailingDesktopEngine {
+        fn apply_policy(&mut self, _policy: &DesktopPolicy) -> Result<(), LockdownError> {
+            Err(LockdownError::EnforcementFailed(
+                String::from("Desktop"),
+                String::from("simulated failure"),
+            ))
+        }
+        fn clear_policy(&mut self) -> Result<(), LockdownError> {
+            Ok(())
+        }
+    }
+
+    let mut coord = StandardLockdownCoordinator::new(
+        Box::new(MockNetworkEngine::default()),
+        Box::new(MockPeripheralEngine::default()),
+        Box::new(MockProcessSentinel::default()),
+        Box::new(FailingDesktopEngine),
+        Box::new(MockEnvironmentGuard::default()),
+        Box::new(MockWorkspaceManager::default()),
+        Box::new(MockUpdateEngine::default()),
+        Box::new(MockPreFlightChecker::default()),
+    );
+
+    let err = coord.apply_profile(LockdownProfile::default()).unwrap_err();
+    assert!(matches!(err, LockdownError::EnforcementFailed(..)));
+    assert_eq!(coord.current_state(), LockdownState::Unlocked);
+
+    // SHA-256 hex digest break-glass verification
+    let mut sha_coord = make_coordinator();
+    let mut profile = LockdownProfile::default();
+    let digest_hex = format!("{:x}", Sha256::digest(b"master-key"));
+    profile.session.break_glass_secret = Some(digest_hex);
+    sha_coord.apply_profile(profile).unwrap();
+    assert!(sha_coord.break_glass("master-key").is_ok());
+}
+
+#[test]
+fn test_telemetry_commands_wmi_and_watchdog_remaining_paths() {
+    use openuwf_protocol::config::{
+        MtlsConfig, OpenUwfConfig, OverlayConfig, TelemetryConfig, WatchdogConfig,
+    };
+    use openuwf_protocol::lockdown::LockdownProfile;
+    use openuwf_protocol::telemetry::{RemoteFleetCommand, SignedCommandEnvelope};
+    use openuwf_service::backend::MockWriteFilterBackend;
+    use openuwf_service::telemetry::{
+        ClientCertIdentity, KeyedSha256Verifier, MtlsManagementServer, UdpTelemetryBeacon,
+    };
+    use openuwf_service::watchdog::{OverlayWatchdog, WatchdogAction};
+    use openuwf_service::wmi::{OpenUwfWmiDispatcher, WmiInstance, WmiValue};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    {
+        let mut tel = backend.overlay_telemetry.write().unwrap();
+        tel.tier1_ram_max_bytes = 0;
+        tel.tier2_disk_max_bytes = 0;
+    }
+
+    let coord = Arc::new(Mutex::new(make_coordinator()));
+    let beacon = Arc::new(UdpTelemetryBeacon::new(
+        TelemetryConfig::default(),
+        backend.clone(),
+        coord.clone(),
+        String::from("host"),
+        String::from("127.0.0.1"),
+        String::from("00:11:22:33:44:55"),
+    ));
+    assert!(beacon.build_packet().is_ok());
+
+    let mut mtls = MtlsConfig::default();
+    mtls.enabled = true;
+    mtls.require_client_cert = false;
+    let verifier = KeyedSha256Verifier::new(b"k".to_vec());
+    let server = MtlsManagementServer::new(
+        mtls,
+        60,
+        Box::new(KeyedSha256Verifier::new(b"k".to_vec())),
+        backend.clone(),
+        coord.clone(),
+        beacon,
+    );
+    let cert = ClientCertIdentity {
+        common_name: String::from("ops"),
+        fingerprint_sha256: String::from("fp"),
+    };
+
+    for (nonce, cmd) in [
+        (
+            1,
+            RemoteFleetCommand::SetProtection {
+                enable: true,
+                immediate: false,
+            },
+        ),
+        (
+            2,
+            RemoteFleetCommand::ApplyLockdown {
+                profile: LockdownProfile::default(),
+            },
+        ),
+        (3, RemoteFleetCommand::ReleaseLockdown { auth_token: None }),
+        (
+            4,
+            RemoteFleetCommand::RebootWorkstation { delay_seconds: 5 },
+        ),
+    ] {
+        let mut env = SignedCommandEnvelope {
+            command: cmd,
+            issued_at_utc: 1000,
+            nonce,
+            signer_key_id: String::from("k"),
+            signature_hex: String::new(),
+        };
+        verifier.sign(&mut env);
+        assert!(
+            server
+                .handle_envelope(Some(&cert), &env, 1000)
+                .unwrap()
+                .accepted
+        );
+    }
+
+    // WMI dispatcher remaining instances & methods
+    let wmi =
+        OpenUwfWmiDispatcher::new(backend.clone(), OpenUwfConfig::default()).with_lockdown(coord);
+    assert!(matches!(
+        wmi.get_instance("UWF_Overlay", "UWF_Overlay"),
+        Ok(WmiInstance::Overlay(_))
+    ));
+    assert!(matches!(
+        wmi.get_instance("OpenUWF_Lockdown", "OpenUWF_Lockdown"),
+        Ok(WmiInstance::Lockdown(_))
+    ));
+    assert!(wmi.get_instance("UnknownClass", "Id=\"1\"").is_err());
+    let mut params = HashMap::new();
+    params.insert(String::from("Percentage"), WmiValue::Uint32(101));
+    assert!(wmi
+        .execute_method("UWF_Overlay", "SetWarningThreshold", &params)
+        .is_err());
+
+    // Watchdog exact boundaries & stop_signal
+    backend.overlay_telemetry.write().unwrap().usage_percentage = 80.0;
+    let stop = Arc::new(AtomicBool::new(true));
+    let wd = OverlayWatchdog::new(
+        backend.clone(),
+        OverlayConfig::default(),
+        WatchdogConfig::default(),
+        stop.clone(),
+    );
+    assert!(matches!(
+        wd.evaluate_once(),
+        WatchdogAction::WarningToast { .. }
+    ));
+    backend.overlay_telemetry.write().unwrap().usage_percentage = 92.0;
+    assert!(matches!(
+        wd.evaluate_once(),
+        WatchdogAction::CriticalRebootTrigger { .. }
+    ));
+    stop.store(true, Ordering::SeqCst);
+    wd.run_loop(|_| panic!("run_loop must exit immediately when stop_signal is true"));
+}

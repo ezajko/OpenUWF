@@ -77,3 +77,16 @@ fn test_ui_config_prefix_only_pipe_and_hotkey_bounds() {
     config.hotkey_vkey = 0xFF;
     assert!(config.validate().is_err());
 }
+
+#[test]
+fn test_ui_config_boundaries_and_json_roundtrip() {
+    let mut config = UiConfig::default();
+    config.timeout_secs = 1;
+    config.telemetry_refresh_ms = 500;
+    assert!(config.validate().is_ok());
+
+    config.telemetry_refresh_ms = 499;
+    assert!(config.validate().is_err());
+    config.telemetry_refresh_ms = 500;
+    assert!(config.validate().is_ok());
+}

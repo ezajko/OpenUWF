@@ -255,3 +255,281 @@ fn test_config_and_lockdown_hardening_edge_cases() {
     prof.name = String::from("sub\\evil");
     assert!(prof.validate().is_err());
 }
+
+#[test]
+fn test_crc32_vectors_and_superblock_all_fields_tamper() {
+    use openuwf_protocol::ioctl::{crc32_ieee, OuwfBootSuperblock};
+
+    assert_eq!(crc32_ieee(b""), 0x0000_0000);
+    assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+
+    // Permanently thawed superblock (thaw_reboots_remaining == 0, is_active == 0) stays false without mutating generation
+    let mut perm_thawed = OuwfBootSuperblock::default();
+    perm_thawed.is_active = 0;
+    perm_thawed.thaw_reboots_remaining = 0;
+    perm_thawed.generation = 7;
+    perm_thawed.update_checksum();
+    assert!(!perm_thawed.transition_reboot());
+    assert_eq!(perm_thawed.generation, 7);
+
+    // Tampering any header field invalidates CRC32
+    let mut base = OuwfBootSuperblock::default();
+    base.update_checksum();
+    assert!(base.is_valid());
+
+    let mut f1 = base;
+    f1.version += 1;
+    assert!(!f1.is_valid());
+    let mut f2 = base;
+    f2.generation += 1;
+    assert!(!f2.is_valid());
+    let mut f3 = base;
+    f3.is_active = 0;
+    assert!(!f3.is_valid());
+    let mut f4 = base;
+    f4.thaw_reboots_remaining = 1;
+    assert!(!f4.is_valid());
+    let mut f5 = base;
+    f5.protected_volume_mask ^= 1;
+    assert!(!f5.is_valid());
+    let mut f6 = base;
+    f6.swap_extent_count = 1;
+    assert!(!f6.is_valid());
+    let mut f7 = base;
+    f7.tier1_max_bytes += 4096;
+    assert!(!f7.is_valid());
+    let mut f8 = base;
+    f8.tier2_max_bytes += 4096;
+    assert!(!f8.is_valid());
+    let mut f9 = base;
+    f9.last_shutdown_timestamp = 12345;
+    assert!(!f9.is_valid());
+    let mut f10 = base;
+    f10.checksum_crc32 ^= 1;
+    assert!(!f10.is_valid());
+}
+
+#[test]
+fn test_ipc_remaining_variants_and_telemetry_dto() {
+    use openuwf_protocol::ipc::*;
+    use openuwf_protocol::lockdown::{
+        LockdownProfile, LockdownState, PreFlightCheckItem, PreFlightReport,
+    };
+
+    assert!(IpcMessageType::try_from(0).is_err());
+    for v in 1..=5u16 {
+        assert!(IpcMessageType::try_from(v).is_ok());
+    }
+    assert!(IpcMessageType::try_from(6).is_err());
+
+    let reqs = [
+        IpcRequest::ApplyLockdownProfile {
+            profile: LockdownProfile::default(),
+        },
+        IpcRequest::ReleaseLockdown {
+            auth_token: Some(String::from("tok")),
+        },
+        IpcRequest::BreakGlassLockdown {
+            secret: String::from("1234"),
+        },
+        IpcRequest::QueryLockdownStatus,
+        IpcRequest::CheckPreFlight {
+            profile: LockdownProfile::default(),
+        },
+    ];
+    for (idx, req) in reqs.iter().enumerate() {
+        let frame = encode_frame(IpcMessageType::Request, idx as u32 + 1, req).unwrap();
+        let hdr = decode_header(frame[..16].try_into().unwrap()).unwrap();
+        let decoded: IpcRequest = decode_payload(&hdr, &frame[16..]).unwrap();
+        assert_eq!(&decoded, req);
+    }
+
+    let report = PreFlightReport::new(
+        String::from("exam"),
+        vec![PreFlightCheckItem {
+            name: String::from("WFP"),
+            passed: true,
+            message: String::from("OK"),
+        }],
+        100,
+    );
+    let resps = [
+        IpcResponse::LockdownStatus {
+            state: LockdownState::Unlocked,
+            active_profile: None,
+            seconds_remaining: None,
+        },
+        IpcResponse::PreFlightReport(report),
+    ];
+    for (idx, resp) in resps.iter().enumerate() {
+        let frame = encode_frame(IpcMessageType::Response, idx as u32 + 10, resp).unwrap();
+        let hdr = decode_header(frame[..16].try_into().unwrap()).unwrap();
+        let decoded: IpcResponse = decode_payload(&hdr, &frame[16..]).unwrap();
+        assert_eq!(&decoded, resp);
+    }
+
+    // Exact OUWF_MAX_PAYLOAD_SIZE header passes
+    let mut max_hdr = [0u8; 16];
+    max_hdr[0..4].copy_from_slice(&OUWF_IPC_MAGIC);
+    max_hdr[4..6].copy_from_slice(&OUWF_IPC_VERSION.to_le_bytes());
+    max_hdr[6..8].copy_from_slice(&(IpcMessageType::Request as u16).to_le_bytes());
+    max_hdr[8..12].copy_from_slice(&OUWF_MAX_PAYLOAD_SIZE.to_le_bytes());
+    assert!(decode_header(&max_hdr).is_ok());
+
+    // OverlayTelemetryDto with NaN/Infinity roundtrips cleanly over postcard
+    let nan_dto = OverlayTelemetryDto {
+        overlay_type: 2,
+        tier1_ram_used_bytes: 0,
+        tier1_ram_max_bytes: 1024,
+        tier2_disk_used_bytes: 0,
+        tier2_disk_max_bytes: 2048,
+        usage_percentage: f32::NAN,
+        warning_threshold_percent: 80,
+        critical_threshold_percent: 92,
+    };
+    let frame = encode_frame(
+        IpcMessageType::Response,
+        1,
+        &IpcResponse::OverlayTelemetry(nan_dto),
+    )
+    .unwrap();
+    let hdr = decode_header(frame[..16].try_into().unwrap()).unwrap();
+    let decoded: IpcResponse = decode_payload(&hdr, &frame[16..]).unwrap();
+    if let IpcResponse::OverlayTelemetry(d) = decoded {
+        assert!(d.usage_percentage.is_nan());
+    } else {
+        panic!("expected OverlayTelemetry");
+    }
+}
+
+#[test]
+fn test_config_and_lockdown_remaining_boundaries() {
+    use openuwf_protocol::config::*;
+    use openuwf_protocol::lockdown::*;
+    use openuwf_protocol::telemetry::{RemoteCommandResult, RemoteFleetCommand};
+
+    // AuthConfig boundaries
+    let mut auth = AuthConfig::default();
+    auth.session_ttl_seconds = 0;
+    assert!(auth.validate().is_err());
+    auth = AuthConfig::default();
+    auth.max_failed_attempts = 0;
+    assert!(auth.validate().is_err());
+
+    // MaintenanceConfig boundaries
+    let mut maint = MaintenanceConfig::default();
+    maint.execution_timeout_seconds = 59;
+    assert!(maint.validate().is_err());
+    maint = MaintenanceConfig::default();
+    maint.script_runner_path.clear();
+    assert!(maint.validate().is_err());
+
+    // ExamConfig boundaries
+    let mut exam = ExamConfig::default();
+    exam.process_poll_interval_ms = 19;
+    assert!(exam.validate().is_err());
+    exam.process_poll_interval_ms = 20;
+    assert!(exam.validate().is_ok());
+
+    // WatchdogConfig boundaries
+    let mut wd = WatchdogConfig::default();
+    wd.poll_interval_ms = 249;
+    assert!(wd.validate().is_err());
+    wd.poll_interval_ms = 250;
+    wd.critical_reboot_delay_seconds = 9;
+    assert!(wd.validate().is_err());
+    wd.critical_reboot_delay_seconds = 10;
+    assert!(wd.validate().is_ok());
+
+    // MtlsConfig empty listen_address when enabled
+    let mut mtls = MtlsConfig::default();
+    mtls.enabled = true;
+    mtls.listen_address = String::from("   ");
+    assert!(mtls.validate().is_err());
+
+    // TelemetryConfig with empty multicast_group + non-empty unicast_targets is valid
+    let mut tel = TelemetryConfig::default();
+    tel.beacon_enabled = true;
+    tel.multicast_group.clear();
+    tel.unicast_targets.push(String::from("10.0.0.5:9000"));
+    assert!(tel.validate().is_ok());
+
+    // DesktopPolicy opacity boundaries
+    let mut desk = DesktopPolicy::default();
+    desk.watermark_opacity = 0.0;
+    assert!(desk.validate().is_ok());
+    desk.watermark_opacity = 1.0;
+    assert!(desk.validate().is_ok());
+    desk.watermark_opacity = f32::INFINITY;
+    assert!(desk.validate().is_err());
+    desk.watermark_opacity = f32::NEG_INFINITY;
+    assert!(desk.validate().is_err());
+
+    // EnvironmentPolicy audio volume boundaries
+    let mut env = EnvironmentPolicy::default();
+    env.max_audio_output_volume_pct = Some(0);
+    assert!(env.validate().is_ok());
+    env.max_audio_output_volume_pct = Some(100);
+    assert!(env.validate().is_ok());
+    env.max_audio_output_volume_pct = Some(101);
+    assert!(env.validate().is_err());
+
+    // PeripheralPolicy *suffix wildcard & USBSTOR without class
+    let mut periph = PeripheralPolicy::default();
+    periph.pnp_check_interval_ms = 49;
+    assert!(periph.validate().is_err());
+    periph.pnp_check_interval_ms = 50;
+    assert!(periph.validate().is_ok());
+    assert!(!periph.is_device_permitted(r"USBSTOR\DISK&VEN_SANDISK", None));
+    periph.allowed_usb_classes.push(0x03);
+    assert!(!periph.is_device_permitted(r"USB\PRINTER", Some(0x07)));
+    periph.blocked_device_ids.push(String::from("*BAD_DEV"));
+    assert!(!periph.is_device_permitted(r"USB\MY_BAD_DEV", Some(0x03)));
+
+    // WorkspacePolicy min size
+    let mut ws = WorkspacePolicy::default();
+    ws.enabled = true;
+    ws.max_scratchpad_bytes = 1024 * 1024 - 1;
+    assert!(ws.validate().is_err());
+    ws.max_scratchpad_bytes = 1024 * 1024;
+    assert!(ws.validate().is_ok());
+
+    // SessionPolicy tick == 0
+    let mut sess = SessionPolicy::default();
+    sess.tick_interval_seconds = 0;
+    assert!(sess.validate().is_err());
+
+    // LockdownState variants
+    assert!(!LockdownState::Validating {
+        profile_name: String::from("p")
+    }
+    .is_locked());
+    assert!(!LockdownState::BreakGlass {
+        profile_name: String::from("p"),
+        unlocked_by: String::from("admin"),
+        timestamp_utc: 1,
+    }
+    .is_locked());
+    assert!(!LockdownState::Terminating {
+        profile_name: String::from("p"),
+        action: PostSessionAction::RebootAndRestore,
+    }
+    .is_locked());
+
+    // RemoteCommandResult & ApplyLockdown postcard roundtrip
+    let cmd = RemoteFleetCommand::ApplyLockdown {
+        profile: LockdownProfile::default(),
+    };
+    let bytes = postcard::to_allocvec(&cmd).unwrap();
+    let decoded: RemoteFleetCommand = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(decoded, cmd);
+
+    let res = RemoteCommandResult {
+        accepted: true,
+        message: String::from("ok"),
+        telemetry: None,
+    };
+    let rbytes = postcard::to_allocvec(&res).unwrap();
+    let rdecoded: RemoteCommandResult = postcard::from_bytes(&rbytes).unwrap();
+    assert_eq!(rdecoded, res);
+}

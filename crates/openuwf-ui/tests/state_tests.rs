@@ -162,3 +162,55 @@ fn test_ui_state_lock_clears_cached_data_and_failed_relogin_locks() {
     assert!(controller.login("valid", &mut err_transport).is_err());
     assert!(!controller.state.lock().unwrap().is_unlocked());
 }
+
+#[test]
+fn test_ui_controller_set_protection_commit_file_and_all_tabs() {
+    let controller = UiController::new(UiConfig::default());
+
+    // set_protection success
+    let status_dto = FilterStatusDto {
+        backend_type: String::from("Mock"),
+        is_currently_protected: true,
+        is_next_boot_protected: true,
+        thaw_reboots_remaining: 0,
+        uptime_seconds: 50,
+        volumes: Vec::new(),
+    };
+    let mut t_prot = MockTransport::new(vec![
+        Ok(IpcResponse::Success),
+        Ok(IpcResponse::Status(status_dto)),
+    ]);
+    assert!(controller.set_protection(true, true, &mut t_prot).is_ok());
+    assert_eq!(
+        t_prot.recorded_requests[0],
+        IpcRequest::SetProtection {
+            enable: true,
+            immediate: true
+        }
+    );
+
+    // commit_file success & error
+    let mut t_commit = MockTransport::new(vec![Ok(IpcResponse::Success)]);
+    assert!(controller
+        .commit_file(r"C:\Temp\a.txt", &mut t_commit)
+        .is_ok());
+
+    let mut t_commit_err = MockTransport::new(vec![Ok(IpcResponse::Error {
+        code: 5,
+        message: String::from("Access denied"),
+    })]);
+    assert!(controller
+        .commit_file(r"C:\Temp\a.txt", &mut t_commit_err)
+        .is_err());
+
+    // State error helpers and all tabs
+    let mut state = UiState::default();
+    state.set_error(String::from("err"));
+    assert_eq!(state.error_message.as_deref(), Some("err"));
+    state.clear_error();
+    assert!(state.error_message.is_none());
+    state.switch_tab(ActiveTab::Maintenance);
+    assert_eq!(state.active_tab, ActiveTab::Maintenance);
+    state.switch_tab(ActiveTab::ClassroomExam);
+    assert_eq!(state.active_tab, ActiveTab::ClassroomExam);
+}

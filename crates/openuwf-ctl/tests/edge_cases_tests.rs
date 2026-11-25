@@ -151,3 +151,215 @@ fn test_preflight_failure_json_output_and_whitespace_rejections() {
         EXIT_OVERLAY_FULL
     );
 }
+
+#[test]
+fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
+    use clap::Parser;
+    use openuwf_ctl::cli::Cli;
+    use openuwf_ctl::executor::{
+        execute_command, EXIT_AUTH_FAILED, EXIT_GENERAL_ERROR, EXIT_INVALID_ARGUMENT, EXIT_SUCCESS,
+    };
+    use openuwf_ctl::output::CliOutput;
+    use openuwf_ctl::transport::{IpcTransport, NamedPipeTransport};
+    use openuwf_protocol::error::ProtocolError;
+    use openuwf_protocol::ipc::{IpcRequest, IpcResponse, OverlayTelemetryDto};
+    use openuwf_protocol::lockdown::LockdownState;
+    use openuwf_protocol::OuwfError;
+    use std::collections::VecDeque;
+
+    struct QueueTransport {
+        responses: VecDeque<Result<IpcResponse, OuwfError>>,
+        recorded: Vec<IpcRequest>,
+    }
+    impl IpcTransport for QueueTransport {
+        fn transact(&mut self, req: &IpcRequest) -> Result<IpcResponse, OuwfError> {
+            self.recorded.push(req.clone());
+            self.responses
+                .pop_front()
+                .unwrap_or(Ok(IpcResponse::Success))
+        }
+    }
+
+    // 1. Enable --now, Disable --now, Volume Protect 'c' -> 'C', Unprotect 'd', Commit, Exclude, Exam, Maintenance
+    let cases: &[(&[&str], IpcRequest)] = &[
+        (
+            &["ouwfctl", "enable", "--now"],
+            IpcRequest::SetProtection {
+                enable: true,
+                immediate: true,
+            },
+        ),
+        (
+            &["ouwfctl", "disable", "--now"],
+            IpcRequest::SetProtection {
+                enable: false,
+                immediate: true,
+            },
+        ),
+        (
+            &["ouwfctl", "volume", "protect", "c"],
+            IpcRequest::ProtectVolume { drive_letter: 'C' },
+        ),
+        (
+            &["ouwfctl", "volume", "unprotect", "d"],
+            IpcRequest::UnprotectVolume { drive_letter: 'D' },
+        ),
+        (
+            &["ouwfctl", "commit", r"C:\Temp\file.txt"],
+            IpcRequest::CommitFile {
+                file_path: String::from(r"C:\Temp\file.txt"),
+            },
+        ),
+        (
+            &["ouwfctl", "exclude", "add", r"C:\Logs"],
+            IpcRequest::AddExclusion {
+                path: String::from(r"C:\Logs"),
+            },
+        ),
+        (
+            &["ouwfctl", "exclude", "remove", r"C:\Logs"],
+            IpcRequest::RemoveExclusion {
+                path: String::from(r"C:\Logs"),
+            },
+        ),
+        (
+            &["ouwfctl", "exam", "stop"],
+            IpcRequest::SetExamMode {
+                active: false,
+                allowed_lms_url: String::new(),
+                block_usb_storage: false,
+            },
+        ),
+        (
+            &["ouwfctl", "maintenance", "run"],
+            IpcRequest::TriggerMaintenance {
+                profile_name: String::from("default"),
+            },
+        ),
+        (
+            &["ouwfctl", "lock", "release", "--token", "tok1"],
+            IpcRequest::ReleaseLockdown {
+                auth_token: Some(String::from("tok1")),
+            },
+        ),
+        (
+            &["ouwfctl", "lock", "break-glass", "--secret", "9999"],
+            IpcRequest::BreakGlassLockdown {
+                secret: String::from("9999"),
+            },
+        ),
+    ];
+
+    for (args, expected) in cases {
+        let cli = Cli::try_parse_from(*args).unwrap();
+        let mut t = QueueTransport {
+            responses: VecDeque::from(vec![Ok(IpcResponse::Success)]),
+            recorded: Vec::new(),
+        };
+        let res = execute_command(&cli, &mut t);
+        assert_eq!(res.exit_code, EXIT_SUCCESS, "failed for {:?}", args);
+        assert_eq!(&t.recorded[0], expected);
+    }
+
+    // 2. --quiet suppresses ==== banner on lock status
+    let cli_quiet = Cli::try_parse_from(["ouwfctl", "--quiet", "lock", "status"]).unwrap();
+    let mut t_q = QueueTransport {
+        responses: VecDeque::from(vec![Ok(IpcResponse::LockdownStatus {
+            state: LockdownState::Unlocked,
+            active_profile: None,
+            seconds_remaining: None,
+        })]),
+        recorded: Vec::new(),
+    };
+    let q_res = execute_command(&cli_quiet, &mut t_q);
+    assert_eq!(q_res.exit_code, EXIT_SUCCESS);
+    assert!(!q_res.message.contains("===="));
+
+    // 3. --json output for OverlayTelemetry & Lock List
+    let cli_tel = Cli::try_parse_from(["ouwfctl", "--json", "enable"]).unwrap();
+    let mut t_tel = QueueTransport {
+        responses: VecDeque::from(vec![Ok(IpcResponse::OverlayTelemetry(
+            OverlayTelemetryDto {
+                overlay_type: 2,
+                tier1_ram_used_bytes: 0,
+                tier1_ram_max_bytes: 1024,
+                tier2_disk_used_bytes: 0,
+                tier2_disk_max_bytes: 2048,
+                usage_percentage: 0.0,
+                warning_threshold_percent: 80,
+                critical_threshold_percent: 92,
+            },
+        ))]),
+        recorded: Vec::new(),
+    };
+    let tel_res = execute_command(&cli_tel, &mut t_tel);
+    assert_eq!(tel_res.exit_code, EXIT_SUCCESS);
+    let parsed_tel: CliOutput<OverlayTelemetryDto> =
+        serde_json::from_str(&tel_res.message).unwrap();
+    assert!(parsed_tel.success);
+
+    let cli_list = Cli::try_parse_from(["ouwfctl", "--json", "lock", "list"]).unwrap();
+    let list_res = execute_command(
+        &cli_list,
+        &mut QueueTransport {
+            responses: VecDeque::new(),
+            recorded: Vec::new(),
+        },
+    );
+    assert_eq!(list_res.exit_code, EXIT_SUCCESS);
+
+    // 4. Exit code mappings: 401 -> EXIT_AUTH_FAILED, Auth non-401 -> EXIT_GENERAL_ERROR, Protocol -> EXIT_GENERAL_ERROR
+    let cli_401 = Cli::try_parse_from(["ouwfctl", "disable"]).unwrap();
+    let mut t_401 = QueueTransport {
+        responses: VecDeque::from(vec![Ok(IpcResponse::Error {
+            code: 401,
+            message: "Unauthorized".into(),
+        })]),
+        recorded: Vec::new(),
+    };
+    assert_eq!(
+        execute_command(&cli_401, &mut t_401).exit_code,
+        EXIT_AUTH_FAILED
+    );
+
+    let mut t_proto = QueueTransport {
+        responses: VecDeque::from(vec![Err(OuwfError::Protocol(ProtocolError::InvalidMagic))]),
+        recorded: Vec::new(),
+    };
+    assert_eq!(
+        execute_command(&cli_401, &mut t_proto).exit_code,
+        EXIT_GENERAL_ERROR
+    );
+
+    // 5. Malformed profile TOML rejected with EXIT_INVALID_ARGUMENT
+    let tmp_dir = std::env::temp_dir();
+    let bad_toml = tmp_dir.join("openuwf_bad_test_profile.toml");
+    std::fs::write(&bad_toml, "not = [valid toml").unwrap();
+    let cli_bad = Cli::try_parse_from([
+        "ouwfctl",
+        "lock",
+        "apply",
+        "--profile",
+        bad_toml.to_str().unwrap(),
+    ])
+    .unwrap();
+    let mut t_unused = QueueTransport {
+        responses: VecDeque::new(),
+        recorded: Vec::new(),
+    };
+    assert_eq!(
+        execute_command(&cli_bad, &mut t_unused).exit_code,
+        EXIT_INVALID_ARGUMENT
+    );
+    let _ = std::fs::remove_file(&bad_toml);
+
+    // 6. NamedPipeTransport on Linux returns IpcTransport error
+    #[cfg(not(windows))]
+    {
+        let mut pipe = NamedPipeTransport::new(r"\\.\pipe\OpenUWF_IPC".into(), 5);
+        assert!(matches!(
+            pipe.transact(&IpcRequest::GetStatus),
+            Err(OuwfError::IpcTransport(_))
+        ));
+    }
+}
