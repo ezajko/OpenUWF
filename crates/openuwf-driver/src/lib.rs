@@ -1,11 +1,12 @@
-//! openuwf-driver: Ring 0 WDM/KMDF Volume Upper Filter Driver for OpenUWF
+//! openuwf-driver: Ring 0 Hybrid Volume Upper Filter + FltMgr Minifilter (ADR-013 / Revised ADR-009)
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 //!
 //! Architecture:
-//! - Ephemeral 2-Level Radix Translation Engine (4 KB block granularity)
-//! - Non-Paged Pool Lookaside RAM Cache (CoW redirection)
-//! - WDM Volume Upper Filter FiDO above partmgr.sys and CDO \Device\OpenUWFControl
+//! - Sharded EX_SPIN_LOCK + LOOKASIDE_LIST_EX 64-bit LBA Overlay Index (4 KB granularity)
+//! - Hybrid Tier 1 RAM Lookaside + Tier 2 Disk Swap Spillover
+//! - FltMgr Filesystem Minifilter Exclusion & Live Commit Engine above ntfs.sys
+//! - WDM Volume Upper Filter FiDO (preserving volsnap/fvevol) and CDO \Device\OpenUWFControl
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -15,17 +16,21 @@ pub mod cache;
 pub mod device;
 pub mod dispatch;
 pub mod entry;
+pub mod minifilter;
 pub mod radix;
+pub mod sharded_map;
 
-pub use cache::{CacheError, CacheLookup, OverlayCache, SwapExtentTable};
+pub use cache::{CacheError, CacheLookup, OverlayCache, OverlayThresholdState, SwapExtentTable};
 pub use device::{ControlDeviceExtension, ProtectionState, VolumeFilterExtension};
 pub use dispatch::{
     dispatch_control_device, dispatch_volume_filter, DispatchAction, IrpMajorFunction,
 };
+pub use minifilter::{MinifilterDecision, MinifilterExclusionTable};
 pub use radix::{
     calculate_block_extents, BlockExtent, CacheSlot, RadixError, RadixTree, SectorLba,
     SlotLocation, BLOCK_SIZE, MAX_INDEXED_BLOCKS, SECTOR_SIZE, SECTORS_PER_BLOCK,
 };
+pub use sharded_map::{KernelExSpinLock, OverlayPoolMetrics, ShardedOverlayMap};
 
 #[cfg(all(not(feature = "std"), not(test), not(target_os = "windows")))]
 #[panic_handler]
@@ -37,6 +42,11 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 struct DummyAlloc;
 
 #[cfg(all(not(feature = "std"), not(test), not(target_os = "windows")))]
+// SAFETY:
+// 1. Pointer Validity: Dummy non-Windows `#![no_std]` stub returns null (`alloc` failure).
+// 2. Alignment: N/A (null pointer returned).
+// 3. Thread Synchronization: Stateless zero-sized type.
+// 4. Memory Ownership: Windows kernel targets use `ExAllocatePool2` / `LOOKASIDE_LIST_EX`.
 unsafe impl core::alloc::GlobalAlloc for DummyAlloc {
     unsafe fn alloc(&self, _layout: core::alloc::Layout) -> *mut u8 {
         core::ptr::null_mut()

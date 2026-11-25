@@ -7,13 +7,21 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use crate::radix::{
-    calculate_block_extents, CacheSlot, RadixError, RadixTree, SectorLba, SlotLocation,
-    BLOCK_SIZE, SECTORS_PER_BLOCK,
+    calculate_block_extents, CacheSlot, RadixError, SectorLba, BLOCK_SIZE, SECTORS_PER_BLOCK,
 };
+use crate::sharded_map::{ShardedOverlayMap, DEFAULT_SHARD_COUNT};
 use openuwf_protocol::ioctl::{
     OuwfOverlayConfigReq, OuwfOverlayStatsReply, OuwfSwapConfigReq, OuwfSwapExtentDescriptor,
     OUWF_PROTOCOL_MAGIC,
 };
+
+/// Operational threshold state of the hybrid overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayThresholdState {
+    Normal,
+    Warning,
+    Critical,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheError {
@@ -103,7 +111,7 @@ impl SwapExtentTable {
 
 /// Hybrid Tier 1 (RAM) + Tier 2 (Disk Swap) Overlay Controller.
 pub struct OverlayCache {
-    radix: RadixTree,
+    map: ShardedOverlayMap,
     swap_extents: SwapExtentTable,
     tier1_max_bytes: u64,
     tier1_used_bytes: u64,
@@ -138,7 +146,7 @@ impl OverlayCache {
         critical_reboot_pct: u32,
     ) -> Self {
         Self {
-            radix: RadixTree::new(),
+            map: ShardedOverlayMap::new(DEFAULT_SHARD_COUNT),
             swap_extents: SwapExtentTable::new(),
             tier1_max_bytes,
             tier1_used_bytes: 0,
@@ -189,20 +197,13 @@ impl OverlayCache {
     {
         self.total_writes += 1;
 
-        // Check if the block is already cached
-        if let Some(existing_slot) = self.radix.get_mut(block_index)? {
-            match &mut existing_slot.location {
-                SlotLocation::Tier1Ram(ram_buffer) => {
-                    ram_buffer.copy_from_slice(data);
-                    existing_slot.is_dirty = true;
-                    return Ok(());
-                }
-                SlotLocation::Tier2Disk { physical_lba } => {
-                    disk_writer(*physical_lba, data)?;
-                    existing_slot.is_dirty = true;
-                    return Ok(());
-                }
-            }
+        // Check if the block is already cached (shared/exclusive shard lock)
+        if self
+            .map
+            .upsert_ram_or_disk(block_index, data, |lba, buf| disk_writer(lba, buf))?
+            .is_some()
+        {
+            return Ok(());
         }
 
         // New block allocation path
@@ -210,7 +211,7 @@ impl OverlayCache {
         if needed_ram <= self.tier1_max_bytes {
             // Allocate in Tier 1 RAM lookaside cache
             let slot = CacheSlot::new_ram(data);
-            self.radix.insert(block_index, slot)?;
+            self.map.insert(block_index, slot);
             self.tier1_used_bytes = needed_ram;
             return Ok(());
         }
@@ -219,10 +220,10 @@ impl OverlayCache {
         let needed_disk = self.tier2_used_bytes.saturating_add(BLOCK_SIZE as u64);
         if needed_disk <= self.tier2_max_bytes {
             match self.swap_extents.allocate_block() {
-                Ok(swap_lba) => {
+                Ok::<u64, CacheError>(swap_lba) => {
                     disk_writer(swap_lba, data)?;
                     let slot = CacheSlot::new_disk(swap_lba);
-                    self.radix.insert(block_index, slot)?;
+                    self.map.insert(block_index, slot);
                     self.tier2_used_bytes = needed_disk;
                     return Ok(());
                 }
@@ -240,6 +241,30 @@ impl OverlayCache {
             requested_bytes: BLOCK_SIZE as u64,
             max_bytes: self.tier1_max_bytes + self.tier2_max_bytes,
         })
+    }
+
+    /// Actively evicts one Tier 1 RAM block into Tier 2 disk swap, freeing 4 KB of RAM.
+    pub fn evict_tier1_block_to_tier2<W>(&mut self, mut disk_writer: W) -> Result<bool, CacheError>
+    where
+        W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+    {
+        let needed_disk = self.tier2_used_bytes.saturating_add(BLOCK_SIZE as u64);
+        if needed_disk > self.tier2_max_bytes {
+            return Err(CacheError::Tier2Exhausted);
+        }
+
+        let swap_extents = &mut self.swap_extents;
+        let evicted = self.map.evict_one_tier1_to_tier2(|_block_idx, ram_data| {
+            let swap_lba = swap_extents.allocate_block()?;
+            disk_writer(swap_lba, ram_data)?;
+            Ok::<u64, CacheError>(swap_lba)
+        })?;
+
+        if evicted {
+            self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(BLOCK_SIZE as u64);
+            self.tier2_used_bytes = needed_disk;
+        }
+        Ok(evicted)
     }
 
     /// Writes partial block data, fetching base data if needed.
@@ -263,19 +288,20 @@ impl OverlayCache {
 
         self.total_writes += 1;
 
-        if let Some(existing_slot) = self.radix.get_mut(block_index)? {
-            match &mut existing_slot.location {
-                SlotLocation::Tier1Ram(ram_buffer) => {
-                    ram_buffer[offset..offset + data.len()].copy_from_slice(data);
-                    existing_slot.is_dirty = true;
+        let mut existing_buf = [0u8; BLOCK_SIZE];
+        if let Some(lookup) = self.map.lookup_copy(block_index, &mut existing_buf) {
+            match lookup {
+                Err(()) => {
+                    existing_buf[offset..offset + data.len()].copy_from_slice(data);
+                    let _ = self.map.upsert_ram_or_disk(block_index, &existing_buf, |_, _| {
+                        Ok::<(), CacheError>(())
+                    });
                     return Ok(());
                 }
-                SlotLocation::Tier2Disk { physical_lba } => {
-                    let mut disk_buf = [0u8; BLOCK_SIZE];
-                    disk_reader(*physical_lba, &mut disk_buf)?;
-                    disk_buf[offset..offset + data.len()].copy_from_slice(data);
-                    disk_writer(*physical_lba, &disk_buf)?;
-                    existing_slot.is_dirty = true;
+                Ok(physical_lba) => {
+                    disk_reader(physical_lba, &mut existing_buf)?;
+                    existing_buf[offset..offset + data.len()].copy_from_slice(data);
+                    disk_writer(physical_lba, &existing_buf)?;
                     return Ok(());
                 }
             }
@@ -338,19 +364,16 @@ impl OverlayCache {
     {
         self.total_reads += 1;
 
-        if let Some(slot) = self.radix.get(block_index)? {
-            match &slot.location {
-                SlotLocation::Tier1Ram(ram_buffer) => {
-                    out_buffer.copy_from_slice(&**ram_buffer);
+        if let Some(lookup) = self.map.lookup_copy(block_index, out_buffer) {
+            match lookup {
+                Err(()) => {
                     self.cache_hits += 1;
                     Ok(CacheLookup::HitRam)
                 }
-                SlotLocation::Tier2Disk { physical_lba } => {
-                    disk_reader(*physical_lba, out_buffer)?;
+                Ok(physical_lba) => {
+                    disk_reader(physical_lba, out_buffer)?;
                     self.cache_hits += 1;
-                    Ok(CacheLookup::HitDisk {
-                        physical_lba: *physical_lba,
-                    })
+                    Ok(CacheLookup::HitDisk { physical_lba })
                 }
             }
         } else {
@@ -361,10 +384,30 @@ impl OverlayCache {
 
     /// Instant rollback: discards all in-memory and Tier 2 disk allocations.
     pub fn rollback(&mut self) {
-        self.radix.clear();
+        self.map.clear();
         self.swap_extents.reset();
         self.tier1_used_bytes = 0;
         self.tier2_used_bytes = 0;
+    }
+
+    /// Evaluates current overlay consumption against configured warning/critical thresholds.
+    pub fn threshold_state(&self) -> OverlayThresholdState {
+        let max = self.max_bytes();
+        if max == 0 {
+            return OverlayThresholdState::Critical;
+        }
+        let pct = (self.used_bytes().saturating_mul(100)) / max;
+        if pct >= self.critical_reboot_pct as u64 {
+            OverlayThresholdState::Critical
+        } else if pct >= self.warning_threshold_pct as u64 {
+            OverlayThresholdState::Warning
+        } else {
+            OverlayThresholdState::Normal
+        }
+    }
+
+    pub fn metadata_bytes(&self) -> u64 {
+        self.map.metadata_bytes()
     }
 
     /// Returns the current overlay statistics.
@@ -376,7 +419,7 @@ impl OverlayCache {
             tier1_ram_max_bytes: self.tier1_max_bytes,
             tier2_disk_used_bytes: self.tier2_used_bytes,
             tier2_disk_max_bytes: self.tier2_max_bytes,
-            dirty_radix_nodes: self.radix.dirty_count() as u64,
+            dirty_radix_nodes: self.map.len() as u64,
             overflow_drop_count: self.overflow_drop_count,
             _reserved: 0,
         }

@@ -1,0 +1,329 @@
+//! Sharded EX_SPIN_LOCK + LOOKASIDE_LIST_EX 64-Bit LBA Overlay Index (Revised ADR-009)
+//!
+//! Author: Ernedin Zajko <ezajko@root.ba>
+//!
+//! Replaces custom SMR/SIMD ART with a DISPATCH_LEVEL-safe sharded map:
+//! - Concurrent shared readers (`ExAcquireSpinLockShared` semantics)
+//! - Exclusive shard writers (`ExAcquireSpinLockExclusive` semantics)
+//! - Bounded slab/metadata accounting (`LOOKASIDE_LIST_EX` model)
+//! - Zero raw-pointer UAF hazards and zero unguarded kernel SIMD
+
+extern crate alloc;
+
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+
+use crate::radix::{CacheSlot, SlotLocation, BLOCK_SIZE};
+
+/// Default shard count (power of 2) for multi-core DISPATCH_LEVEL scaling.
+pub const DEFAULT_SHARD_COUNT: usize = 64;
+
+/// Estimated per-entry BTree/index metadata overhead in non-paged pool bytes.
+pub const ENTRY_METADATA_BYTES: usize = 64;
+
+/// Reader-writer spinlock modeling Windows `EX_SPIN_LOCK` (`DISPATCH_LEVEL` safe).
+///
+/// Positive values indicate active shared readers; `-1` indicates an exclusive writer.
+pub struct KernelExSpinLock {
+    state: AtomicIsize,
+}
+
+impl Default for KernelExSpinLock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl KernelExSpinLock {
+    pub const fn new() -> Self {
+        Self {
+            state: AtomicIsize::new(0),
+        }
+    }
+
+    pub fn acquire_shared(&self) {
+        loop {
+            let cur = self.state.load(Ordering::Acquire);
+            if cur >= 0
+                && self
+                    .state
+                    .compare_exchange_weak(cur, cur + 1, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok()
+            {
+                return;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    pub fn release_shared(&self) {
+        self.state.fetch_sub(1, Ordering::Release);
+    }
+
+    pub fn acquire_exclusive(&self) {
+        loop {
+            if self
+                .state
+                .compare_exchange_weak(0, -1, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    pub fn release_exclusive(&self) {
+        self.state.store(0, Ordering::Release);
+    }
+}
+
+struct OverlayShard {
+    lock: KernelExSpinLock,
+    entries: UnsafeCell<BTreeMap<u64, CacheSlot>>,
+}
+
+// SAFETY:
+// 1. Pointer Validity: `entries` is owned inline by `OverlayShard`.
+// 2. Alignment: `BTreeMap` is properly aligned within `OverlayShard`.
+// 3. Thread Synchronization: Every access to `entries` is guarded by `KernelExSpinLock`
+//    (shared for immutable reads, exclusive for mutations).
+// 4. Memory Ownership: Owned and dropped by `OverlayShard` / `ShardedOverlayMap`.
+unsafe impl Sync for OverlayShard {}
+// SAFETY:
+// 1. Pointer Validity: `OverlayShard` contains owned `BTreeMap` and `AtomicIsize`.
+// 2. Alignment: Standard Rust `Send` invariants hold for `BTreeMap<u64, CacheSlot>`.
+// 3. Thread Synchronization: Synchronization is enforced via `KernelExSpinLock`.
+// 4. Memory Ownership: Transferred cleanly across threads.
+unsafe impl Send for OverlayShard {}
+
+impl OverlayShard {
+    fn new() -> Self {
+        Self {
+            lock: KernelExSpinLock::new(),
+            entries: UnsafeCell::new(BTreeMap::new()),
+        }
+    }
+}
+
+/// Unified slab & metadata accounting metrics (Revised ADR-009).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OverlayPoolMetrics {
+    pub tier1_block_count: usize,
+    pub tier2_block_count: usize,
+    pub tier1_data_bytes: u64,
+    pub index_metadata_bytes: u64,
+    pub lookaside_hits: u64,
+    pub lookaside_misses: u64,
+}
+
+/// Sharded 64-bit LBA Overlay Map guarded by `EX_SPIN_LOCK` per shard.
+pub struct ShardedOverlayMap {
+    shards: Vec<OverlayShard>,
+    total_entries: AtomicUsize,
+    metadata_bytes: AtomicUsize,
+    fifo_seq: AtomicUsize,
+}
+
+impl Default for ShardedOverlayMap {
+    fn default() -> Self {
+        Self::new(DEFAULT_SHARD_COUNT)
+    }
+}
+
+impl ShardedOverlayMap {
+    /// Creates a sharded map with `shard_count` shards (rounded up to at least 1).
+    pub fn new(shard_count: usize) -> Self {
+        let count = shard_count.max(1);
+        let mut shards = Vec::with_capacity(count);
+        for _ in 0..count {
+            shards.push(OverlayShard::new());
+        }
+        Self {
+            shards,
+            total_entries: AtomicUsize::new(0),
+            metadata_bytes: AtomicUsize::new(0),
+            fifo_seq: AtomicUsize::new(0),
+        }
+    }
+
+    #[inline]
+    fn shard_for(&self, block_index: u64) -> &OverlayShard {
+        // Mix bits via splitmix-style constant so sequential LBAs distribute evenly across shards.
+        let mixed = block_index.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let idx = ((mixed ^ (mixed >> 32)) as usize) % self.shards.len();
+        &self.shards[idx]
+    }
+
+    pub fn len(&self) -> usize {
+        self.total_entries.load(Ordering::Relaxed)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn metadata_bytes(&self) -> u64 {
+        self.metadata_bytes.load(Ordering::Relaxed) as u64
+    }
+
+    /// Reads a block under a shared `EX_SPIN_LOCK` into `out_buf` (or returns Tier 2 physical LBA).
+    pub fn lookup_copy(
+        &self,
+        block_index: u64,
+        out_buf: &mut [u8; BLOCK_SIZE],
+    ) -> Option<Result<u64, ()>> {
+        let shard = self.shard_for(block_index);
+        shard.lock.acquire_shared();
+        // SAFETY:
+        // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap` owned by `shard`.
+        // 2. Alignment: `BTreeMap` is properly aligned.
+        // 3. Thread Synchronization: `shard.lock` is held in shared mode (no concurrent writers).
+        // 4. Memory Ownership: Shared immutable borrow ends before `release_shared()`.
+        let result = unsafe {
+            let map = &*shard.entries.get();
+            map.get(&block_index).map(|slot| match &slot.location {
+                SlotLocation::Tier1Ram(ram) => {
+                    out_buf.copy_from_slice(ram.as_ref());
+                    Err(())
+                }
+                SlotLocation::Tier2Disk { physical_lba } => Ok(*physical_lba),
+            })
+        };
+        shard.lock.release_shared();
+        result
+    }
+
+    /// Updates an existing cached block in-place under an exclusive `EX_SPIN_LOCK`,
+    /// or returns `Ok(None)` if absent. Returns `Ok(Some(false))` if updated in-place.
+    pub fn upsert_ram_or_disk<F, E>(
+        &self,
+        block_index: u64,
+        data: &[u8; BLOCK_SIZE],
+        mut on_existing_disk: F,
+    ) -> Result<Option<bool>, E>
+    where
+        F: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), E>,
+    {
+        let shard = self.shard_for(block_index);
+        shard.lock.acquire_exclusive();
+        // SAFETY:
+        // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap` owned by `shard`.
+        // 2. Alignment: `BTreeMap` is properly aligned.
+        // 3. Thread Synchronization: `shard.lock` is held in exclusive mode.
+        // 4. Memory Ownership: Mutable borrow ends before `release_exclusive()`.
+        let res = unsafe {
+            let map = &mut *shard.entries.get();
+            if let Some(existing) = map.get_mut(&block_index) {
+                match &mut existing.location {
+                    SlotLocation::Tier1Ram(ram) => {
+                        ram.copy_from_slice(data);
+                        existing.is_dirty = true;
+                        Ok(Some(false))
+                    }
+                    SlotLocation::Tier2Disk { physical_lba } => {
+                        let lba = *physical_lba;
+                        on_existing_disk(lba, data)?;
+                        existing.is_dirty = true;
+                        Ok(Some(false))
+                    }
+                }
+            } else {
+                Ok(None)
+            }
+        };
+        shard.lock.release_exclusive();
+        res
+    }
+
+    /// Inserts a newly allocated `CacheSlot` under exclusive `EX_SPIN_LOCK`.
+    pub fn insert(&self, block_index: u64, slot: CacheSlot) {
+        let shard = self.shard_for(block_index);
+        shard.lock.acquire_exclusive();
+        // SAFETY:
+        // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
+        // 2. Alignment: `BTreeMap` is properly aligned.
+        // 3. Thread Synchronization: `shard.lock` is held in exclusive mode.
+        // 4. Memory Ownership: Ownership of `slot` moves into `map`.
+        let inserted = unsafe {
+            let map = &mut *shard.entries.get();
+            map.insert(block_index, slot).is_none()
+        };
+        shard.lock.release_exclusive();
+
+        if inserted {
+            self.total_entries.fetch_add(1, Ordering::Relaxed);
+            self.metadata_bytes
+                .fetch_add(ENTRY_METADATA_BYTES, Ordering::Relaxed);
+        }
+    }
+
+    /// Evicts one Tier 1 RAM block (scanning from rotating shard index) and converts it
+    /// to a Tier 2 disk-backed slot via `spill_writer(block_index, data) -> Result<u64, E>`.
+    pub fn evict_one_tier1_to_tier2<W, E>(&self, mut spill_writer: W) -> Result<bool, E>
+    where
+        W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<u64, E>,
+    {
+        let start = self.fifo_seq.fetch_add(1, Ordering::Relaxed) % self.shards.len();
+        for offset in 0..self.shards.len() {
+            let shard = &self.shards[(start + offset) % self.shards.len()];
+            shard.lock.acquire_exclusive();
+            // SAFETY:
+            // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
+            // 2. Alignment: `BTreeMap` is properly aligned.
+            // 3. Thread Synchronization: `shard.lock` is held exclusively for this shard.
+            // 4. Memory Ownership: `spill_to_disk` releases the Tier 1 Box inside `CacheSlot`.
+            let outcome = unsafe {
+                let map = &mut *shard.entries.get();
+                let target_key = map
+                    .iter()
+                    .find(|(_, slot)| matches!(slot.location, SlotLocation::Tier1Ram(_)))
+                    .map(|(k, _)| *k);
+
+                if let Some(key) = target_key {
+                    if let Some(slot) = map.get_mut(&key) {
+                        if let SlotLocation::Tier1Ram(ref ram) = slot.location {
+                            let swap_lba = spill_writer(key, ram.as_ref())?;
+                            slot.spill_to_disk(swap_lba);
+                            Ok(true)
+                        } else {
+                            Ok(false)
+                        }
+                    } else {
+                        Ok(false)
+                    }
+                } else {
+                    Ok(false)
+                }
+            };
+            shard.lock.release_exclusive();
+
+            match outcome {
+                Ok(true) => return Ok(true),
+                Ok(false) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(false)
+    }
+
+    /// Discards all entries across all shards (instant reboot-to-restore rollback).
+    pub fn clear(&self) {
+        for shard in &self.shards {
+            shard.lock.acquire_exclusive();
+            // SAFETY:
+            // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
+            // 2. Alignment: `BTreeMap` is properly aligned.
+            // 3. Thread Synchronization: Exclusive lock held per shard.
+            // 4. Memory Ownership: Clears and drops all `CacheSlot` entries cleanly.
+            unsafe {
+                (*shard.entries.get()).clear();
+            }
+            shard.lock.release_exclusive();
+        }
+        self.total_entries.store(0, Ordering::Relaxed);
+        self.metadata_bytes.store(0, Ordering::Relaxed);
+    }
+}

@@ -33,8 +33,17 @@ pub struct VolumeFilterExtension {
     pub lower_device_object: *mut core::ffi::c_void,
 }
 
-// VolumeFilterExtension is guarded by driver spinlocks/mutexes in kernel mode.
+// SAFETY:
+// 1. Pointer Validity: `lower_device_object` is a kernel `PDEVICE_OBJECT` valid while FiDO is attached.
+// 2. Alignment: Standard Rust struct alignment; FFI pointer is only dereferenced in WDM dispatch.
+// 3. Thread Synchronization: `VolumeFilterExtension` is guarded by kernel device/shard locks.
+// 4. Memory Ownership: Owned by the WDM device extension until `IRP_MN_REMOVE_DEVICE`.
 unsafe impl Send for VolumeFilterExtension {}
+// SAFETY:
+// 1. Pointer Validity: `lower_device_object` is invariant across attached IRPs.
+// 2. Alignment: Standard Rust struct alignment.
+// 3. Thread Synchronization: Concurrent access is synchronized by shard `EX_SPIN_LOCK` / device locks.
+// 4. Memory Ownership: Owned by the WDM device extension until `IRP_MN_REMOVE_DEVICE`.
 unsafe impl Sync for VolumeFilterExtension {}
 
 impl VolumeFilterExtension {
