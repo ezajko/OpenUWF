@@ -43,7 +43,7 @@ impl Default for DesktopPolicy {
 
 impl DesktopPolicy {
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.watermark_opacity < 0.0 || self.watermark_opacity > 1.0 {
+        if !(0.0..=1.0).contains(&self.watermark_opacity) {
             return Err(ConfigError::InvalidValue(
                 "watermark_opacity must be between 0.0 and 1.0",
             ));

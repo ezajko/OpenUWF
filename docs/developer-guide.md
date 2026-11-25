@@ -99,6 +99,8 @@ RUSTFLAGS="-D warnings" cargo test --workspace --exclude openuwf-driver
 cargo check -p openuwf-protocol --no-default-features
 ```
 
+For full QEMU/KVM Windows 11 VM setup, `Driver Verifier`, KDNET debugging, and end-to-end acceptance testing, see [Testing Guide](testing-guide.md).
+
 ---
 
 ## 6. Branding & Windows Shell Resource Integration

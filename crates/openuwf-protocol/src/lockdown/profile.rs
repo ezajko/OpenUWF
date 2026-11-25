@@ -48,7 +48,7 @@ impl Default for LockdownProfile {
 
 impl LockdownProfile {
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.name.is_empty() {
+        if self.name.trim().is_empty() {
             return Err(ConfigError::MissingRequired("name"));
         }
         self.network.validate()?;

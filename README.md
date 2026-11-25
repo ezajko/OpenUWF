@@ -51,6 +51,7 @@ Documentation is organized by audience:
 | **End-Users & Operators** | [User Guide](docs/user-guide.md) | System tray state indicators, Frozen vs. Thawed behavior, overlay capacity warnings, active lockdown sessions, break-glass unlock |
 | **System Administrators** | [Administrator Guide](docs/admin-guide.md) | Configuration (`OpenUwfConfig`), full `ouwfctl` CLI reference, PowerShell/WMI (`root\openuwf`), declarative `LockdownProfile` TOML authoring |
 | **Developers & Contributors** | [Developer Guide](docs/developer-guide.md) | Toolchain setup, Ring 0 vs. user-mode safety rules, specification-first workflow, TDD & verification commands, asset integration |
+| **Testing & QA Lab** | [Testing Guide](docs/testing-guide.md) | Three-tier testing strategy, offline Rust checks, and QEMU/KVM Windows 11 snapshot + `Driver Verifier` lab setup |
 | **Visual Identity** | [Branding Specification](docs/branding.md) | Logomark geometry, color tokens, 5-state tray icon matrix, Windows `.rc` / `.ico` integration, CLI ASCII banner |
 | **Architecture & Specs** | [Specification Index](docs/specs/) | Formal subsystem specifications (`01` through `09`), [MOF Schema](mof/openuwf.mof), [ADRs](.agents/overview.md), [Roadmap](.agents/roadmap.md) |
 
