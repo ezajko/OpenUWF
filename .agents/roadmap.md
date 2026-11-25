@@ -99,8 +99,8 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
   - Implement mock engine harness and state transition tests.
 - [x] **Task 5.4 (WFP Layer 3/4 Network Containment Engine):**
   - Implement pure Rust WFP firewall, LMS whitelist, DoH/DoT suppression, and LAN lateral isolation in `openuwf-service`.
-- [ ] **Task 5.5 (Peripheral & Hardware Policy Engine):**
-  - Implement PnP `USBSTOR` blocking, display topology guard, and Bluetooth/spooler suppression.
+- [x] **Task 5.5 (Peripheral & Hardware Policy Engine):**
+  - Implement PnP `USBSTOR` blocking, device ID black/whitelists, display topology guard, and Bluetooth/spooler suppression.
 - [ ] **Task 5.6 (Process Sentinel & Desktop Shell Containment):**
   - Implement process creation watcher, anti-VM (WSL/Hyper-V) containment, `WH_KEYBOARD_LL` hook, and system policy enforcement.
 - [ ] **Task 5.7 (Environment Guard & Workspace Ingress/Egress):**

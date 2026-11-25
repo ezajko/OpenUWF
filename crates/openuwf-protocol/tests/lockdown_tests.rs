@@ -59,6 +59,18 @@ fn test_peripheral_policy_defaults_and_validation() {
 }
 
 #[test]
+fn test_peripheral_policy_device_id_whitelisting_and_blacklisting() {
+    let mut periph = PeripheralPolicy::default();
+    periph.allowed_device_ids.push(String::from("USB\\VID_0781*"));
+    periph.blocked_device_ids.push(String::from("USB\\VID_16C0*"));
+
+    assert!(periph.is_device_permitted("USB\\VID_0781&PID_5583\\123", Some(USB_CLASS_MASS_STORAGE)));
+    assert!(!periph.is_device_permitted("USB\\VID_16C0&PID_05DF\\456", Some(USB_CLASS_HID)));
+    assert!(!periph.is_device_permitted("USB\\VID_9999&PID_1111\\789", Some(USB_CLASS_MASS_STORAGE)));
+    assert!(periph.is_device_permitted("USB\\VID_9999&PID_1111\\789", Some(USB_CLASS_HID)));
+}
+
+#[test]
 fn test_execution_policy_allowlist_requirement() {
     let mut exec = ExecutionPolicy::default();
     assert!(exec.validate().is_ok());
