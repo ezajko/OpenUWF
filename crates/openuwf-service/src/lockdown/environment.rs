@@ -104,22 +104,12 @@ impl EnvironmentGuardEngine for Win32EnvironmentGuardEngine {
             .validate()
             .map_err(|e| LockdownError::InvalidProfile(e.to_string()))?;
 
-        // 1. Thread Execution State (Power & Sleep Interception)
+        // 1. Thread Execution State (Power & Sleep Interception via openuwf-win32)
         let mut flags = ES_CONTINUOUS;
         if policy.prevent_sleep_and_display_off {
             flags |= ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED;
         }
-
-        #[cfg(windows)]
-        {
-            // SAFETY: Calling Win32 SetThreadExecutionState to prevent system sleep
-            // and screen turn-off during an active lockdown session.
-            unsafe {
-                windows::Win32::System::Power::SetThreadExecutionState(
-                    windows::Win32::System::Power::EXECUTION_STATE(flags),
-                );
-            }
-        }
+        let _ = openuwf_win32::set_thread_execution_state(flags);
 
         // 2. Microphone Mute Enforcement
         let mic_muted = policy.mute_microphones;
@@ -145,16 +135,7 @@ impl EnvironmentGuardEngine for Win32EnvironmentGuardEngine {
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
         // Reset thread execution state to continuous (allow normal sleep & display off)
         let flags = ES_CONTINUOUS;
-
-        #[cfg(windows)]
-        {
-            // SAFETY: Releasing system and display required execution state flags.
-            unsafe {
-                windows::Win32::System::Power::SetThreadExecutionState(
-                    windows::Win32::System::Power::EXECUTION_STATE(flags),
-                );
-            }
-        }
+        let _ = openuwf_win32::set_thread_execution_state(flags);
 
         self.status.active = false;
         self.status.microphones_muted = false;

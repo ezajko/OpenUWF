@@ -346,3 +346,16 @@ fn test_pre_flight_report() {
     assert_eq!(report.failed_checks().len(), 1);
     assert_eq!(report.failed_checks()[0].name, "DisplayTopology");
 }
+
+#[test]
+fn test_network_policy_block_blacklisted_validation() {
+    let mut net = NetworkPolicy::default();
+    net.mode = TrafficFilterMode::BlockBlacklisted;
+    assert!(
+        net.validate().is_err(),
+        "BlockBlacklisted with empty block lists must fail validation"
+    );
+
+    net.blocked_hosts.push(String::from("chatgpt.com"));
+    assert!(net.validate().is_ok());
+}

@@ -192,3 +192,30 @@ fn test_toml_roundtrip_serialization() {
     assert_eq!(config, deserialized);
     assert!(deserialized.validate().is_ok());
 }
+
+#[test]
+fn test_extended_config_validation_rules() {
+    let mut cfg = OpenUwfConfig::default();
+    cfg.service.log_level = String::from("verbose_invalid");
+    assert!(cfg.validate().is_err());
+
+    let mut cfg = OpenUwfConfig::default();
+    cfg.service.profiles_dir = String::new();
+    assert!(cfg.validate().is_err());
+
+    let mut cfg = OpenUwfConfig::default();
+    cfg.service.max_frame_size_bytes = 512;
+    assert!(cfg.validate().is_err());
+
+    let mut cfg = OpenUwfConfig::default();
+    cfg.overlay.overlay_type = 99;
+    assert!(cfg.validate().is_err());
+
+    let mut cfg = OpenUwfConfig::default();
+    cfg.auth.lockout_duration_seconds = 0;
+    assert!(cfg.validate().is_err());
+
+    let mut cfg = OpenUwfConfig::default();
+    cfg.maintenance.scheduled_cron = String::from("   ");
+    assert!(cfg.validate().is_err());
+}

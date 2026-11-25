@@ -100,12 +100,12 @@ fn test_boot_superblock_lifecycle_and_reboot_countdown() {
     assert_eq!(sb.generation, 3);
     assert!(sb.is_valid());
 
-    // Subsequent Reboot 3: remains armed
+    // Subsequent Reboot 3: remains armed without unnecessary generation bump
     let re_armed_3 = sb.transition_reboot();
     assert!(re_armed_3);
     assert_eq!(sb.thaw_reboots_remaining, 0);
     assert_eq!(sb.is_active, 1);
-    assert_eq!(sb.generation, 4);
+    assert_eq!(sb.generation, 3);
     assert!(sb.is_valid());
 }
 

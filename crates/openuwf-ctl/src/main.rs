@@ -2,6 +2,8 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
+#![forbid(unsafe_code)]
+
 use clap::Parser;
 
 use openuwf_ctl::cli::Cli;

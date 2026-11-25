@@ -361,14 +361,21 @@ impl Default for OuwfBootSuperblock {
 
 impl OuwfBootSuperblock {
     pub fn compute_checksum(&self) -> u32 {
-        let raw_ptr = self as *const Self as *const u8;
-        // SAFETY:
-        // 1. Pointer Validity: self is a valid reference to OuwfBootSuperblock (512 bytes).
-        // 2. Alignment: Read as byte slice of first 508 bytes (excluding checksum_crc32).
-        // 3. Thread Synchronization: Local read-only inspection.
-        // 4. Memory Ownership: Borrows from self.
-        let slice = unsafe { core::slice::from_raw_parts(raw_ptr, 508) };
-        crc32_ieee(slice)
+        let mut buf = [0u8; 508];
+        buf[0..8].copy_from_slice(&self.magic.to_le_bytes());
+        buf[8..12].copy_from_slice(&self.version.to_le_bytes());
+        buf[12..16].copy_from_slice(&self.generation.to_le_bytes());
+        buf[16..20].copy_from_slice(&self.is_active.to_le_bytes());
+        buf[20..24].copy_from_slice(&self.thaw_reboots_remaining.to_le_bytes());
+        buf[24..28].copy_from_slice(&self.protected_volume_mask.to_le_bytes());
+        buf[28..32].copy_from_slice(&self.reserved_flags.to_le_bytes());
+        buf[32..36].copy_from_slice(&self.swap_extent_count.to_le_bytes());
+        buf[36..40].copy_from_slice(&self._padding.to_le_bytes());
+        buf[40..48].copy_from_slice(&self.tier1_max_bytes.to_le_bytes());
+        buf[48..56].copy_from_slice(&self.tier2_max_bytes.to_le_bytes());
+        buf[56..64].copy_from_slice(&self.last_shutdown_timestamp.to_le_bytes());
+        buf[64..508].copy_from_slice(&self._reserved);
+        crc32_ieee(&buf)
     }
 
     pub fn is_valid(&self) -> bool {
@@ -384,16 +391,16 @@ impl OuwfBootSuperblock {
     /// Evaluates boot state and transitions countdown counters.
     /// Returns `true` if protection should be active for this boot.
     pub fn transition_reboot(&mut self) -> bool {
-        self.generation = self.generation.wrapping_add(1);
         if self.thaw_reboots_remaining > 0 {
+            self.generation = self.generation.wrapping_add(1);
             self.thaw_reboots_remaining -= 1;
             if self.thaw_reboots_remaining == 0 {
                 self.is_active = 1;
             } else {
                 self.is_active = 0;
             }
+            self.update_checksum();
         }
-        self.update_checksum();
         self.is_active != 0
     }
 }

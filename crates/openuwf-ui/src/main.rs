@@ -2,6 +2,8 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 use clap::Parser;
 

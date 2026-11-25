@@ -1,0 +1,13 @@
+[package]
+name = "openuwf-win32"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Audited Win32, COM, WFP, SetupAPI, SCM, and IOCTL FFI isolation shim for OpenUWF"
+
+[dependencies]
+openuwf-protocol = { path = "../openuwf-protocol" }
+thiserror = { workspace = true }
+

@@ -2,6 +2,8 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
+#![forbid(unsafe_code)]
+
 pub mod config;
 pub mod state;
 pub mod window;

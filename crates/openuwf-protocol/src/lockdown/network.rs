@@ -40,6 +40,12 @@ pub struct NetworkPolicy {
     pub allowed_hosts: Vec<String>,
     pub allowed_subnets: Vec<String>,
     pub allowed_port_rules: Vec<PortRule>,
+    #[serde(default)]
+    pub blocked_hosts: Vec<String>,
+    #[serde(default)]
+    pub blocked_subnets: Vec<String>,
+    #[serde(default)]
+    pub blocked_port_rules: Vec<PortRule>,
     pub block_doh_dot: bool,
     pub isolate_lan: bool,
     pub block_vpn: bool,
@@ -75,6 +81,9 @@ impl Default for NetworkPolicy {
                     description: String::from("NTP Time Sync"),
                 },
             ],
+            blocked_hosts: Vec::new(),
+            blocked_subnets: Vec::new(),
+            blocked_port_rules: Vec::new(),
             block_doh_dot: true,
             isolate_lan: true,
             block_vpn: true,
@@ -94,12 +103,21 @@ impl NetworkPolicy {
                 "BlockAllExceptWhitelist requires at least one allowed host or subnet",
             ));
         }
-        for subnet in &self.allowed_subnets {
+        if self.mode == TrafficFilterMode::BlockBlacklisted
+            && self.blocked_hosts.is_empty()
+            && self.blocked_subnets.is_empty()
+            && self.blocked_port_rules.is_empty()
+        {
+            return Err(ConfigError::InvalidValue(
+                "BlockBlacklisted requires at least one blocked host, subnet, or port rule",
+            ));
+        }
+        for subnet in self.allowed_subnets.iter().chain(self.blocked_subnets.iter()) {
             if subnet.is_empty() {
                 return Err(ConfigError::InvalidValue("Subnet CIDR cannot be empty"));
             }
         }
-        for host in &self.allowed_hosts {
+        for host in self.allowed_hosts.iter().chain(self.blocked_hosts.iter()) {
             if host.is_empty() {
                 return Err(ConfigError::InvalidValue("Host FQDN cannot be empty"));
             }

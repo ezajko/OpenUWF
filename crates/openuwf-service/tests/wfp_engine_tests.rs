@@ -53,6 +53,7 @@ fn test_wfp_compile_strict_whitelist_mode() {
         block_vpn: true,
         internal_dns_servers: vec![String::from("10.20.0.2")],
         wfp_sublayer_weight: 0x8000,
+        ..Default::default()
     };
 
     assert!(engine.apply_policy(&policy).is_ok());
@@ -128,6 +129,7 @@ fn test_wfp_weight_hierarchy() {
         block_vpn: true,
         internal_dns_servers: vec![String::from("10.0.0.2")],
         wfp_sublayer_weight: 1000,
+        ..Default::default()
     };
 
     let rules = engine.compile_rules(&policy).unwrap();

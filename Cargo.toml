@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/openuwf-protocol",
+    "crates/openuwf-win32",
     "crates/openuwf-ctl",
     "crates/openuwf-service",
     "crates/openuwf-ui",

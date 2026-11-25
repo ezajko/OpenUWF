@@ -48,23 +48,44 @@ impl OpenUwfConfig {
     }
 }
 
+fn default_telemetry_pipe_name() -> String {
+    String::from(r"\\.\pipe\OpenUWF_Telemetry")
+}
+
+fn default_profiles_dir() -> String {
+    String::from(r"%ProgramData%\OpenUWF\profiles")
+}
+
+fn default_max_frame_size_bytes() -> u32 {
+    16 * 1024 * 1024
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ServiceConfig {
     pub pipe_name: String,
+    #[serde(default = "default_telemetry_pipe_name")]
+    pub telemetry_pipe_name: String,
     pub driver_device_name: String,
     pub wmi_namespace: String,
+    #[serde(default = "default_profiles_dir")]
+    pub profiles_dir: String,
     pub log_level: String,
     pub max_concurrent_ipc_clients: u32,
+    #[serde(default = "default_max_frame_size_bytes")]
+    pub max_frame_size_bytes: u32,
 }
 
 impl Default for ServiceConfig {
     fn default() -> Self {
         Self {
             pipe_name: String::from(r"\\.\pipe\OpenUWF_IPC"),
+            telemetry_pipe_name: default_telemetry_pipe_name(),
             driver_device_name: String::from(r"\\.\OpenUWFControl"),
             wmi_namespace: String::from(r"root\openuwf"),
+            profiles_dir: default_profiles_dir(),
             log_level: String::from("info"),
             max_concurrent_ipc_clients: 16,
+            max_frame_size_bytes: default_max_frame_size_bytes(),
         }
     }
 }
@@ -74,6 +95,13 @@ impl ServiceConfig {
         if self.pipe_name.is_empty() || !self.pipe_name.starts_with(r"\\.\pipe\") {
             return Err(ConfigError::InvalidValue(
                 "pipe_name must start with \\\\.\\pipe\\",
+            ));
+        }
+        if self.telemetry_pipe_name.is_empty()
+            || !self.telemetry_pipe_name.starts_with(r"\\.\pipe\")
+        {
+            return Err(ConfigError::InvalidValue(
+                "telemetry_pipe_name must start with \\\\.\\pipe\\",
             ));
         }
         if self.driver_device_name.is_empty() || !self.driver_device_name.starts_with(r"\\.\") {
@@ -86,9 +114,25 @@ impl ServiceConfig {
                 "wmi_namespace must start with root\\",
             ));
         }
+        if self.profiles_dir.is_empty() {
+            return Err(ConfigError::MissingRequired("profiles_dir"));
+        }
+        if !matches!(
+            self.log_level.as_str(),
+            "trace" | "debug" | "info" | "warn" | "error"
+        ) {
+            return Err(ConfigError::InvalidValue(
+                "log_level must be one of: trace, debug, info, warn, error",
+            ));
+        }
         if self.max_concurrent_ipc_clients == 0 || self.max_concurrent_ipc_clients > 128 {
             return Err(ConfigError::InvalidValue(
                 "max_concurrent_ipc_clients must be between 1 and 128",
+            ));
+        }
+        if self.max_frame_size_bytes < 4096 || self.max_frame_size_bytes > 64 * 1024 * 1024 {
+            return Err(ConfigError::InvalidValue(
+                "max_frame_size_bytes must be between 4096 and 64 MB",
             ));
         }
         Ok(())
@@ -120,6 +164,11 @@ impl Default for OverlayConfig {
 
 impl OverlayConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.overlay_type > 2 {
+            return Err(ConfigError::InvalidValue(
+                "overlay_type must be 0 (RAM), 1 (Disk), or 2 (Hybrid)",
+            ));
+        }
         if self.warning_threshold_percent >= self.critical_reboot_threshold_percent {
             return Err(ConfigError::InvalidValue(
                 "warning_threshold must be strictly less than critical_reboot_threshold",
@@ -204,6 +253,11 @@ impl AuthConfig {
                 "max_failed_attempts must be greater than 0",
             ));
         }
+        if self.lockout_duration_seconds == 0 {
+            return Err(ConfigError::InvalidValue(
+                "lockout_duration_seconds must be greater than 0",
+            ));
+        }
         Ok(())
     }
 }
@@ -231,6 +285,9 @@ impl Default for MaintenanceConfig {
 
 impl MaintenanceConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.scheduled_cron.trim().is_empty() {
+            return Err(ConfigError::MissingRequired("scheduled_cron"));
+        }
         if self.execution_timeout_seconds < 60 {
             return Err(ConfigError::InvalidValue(
                 "execution_timeout_seconds must be at least 60s",
