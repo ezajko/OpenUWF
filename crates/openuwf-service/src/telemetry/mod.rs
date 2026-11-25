@@ -2,9 +2,11 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use std::net::UdpSocket;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use openuwf_protocol::lockdown::LockdownState;
 use openuwf_protocol::{
@@ -142,6 +144,22 @@ impl UdpTelemetryBeacon {
         }
 
         Ok(sent_targets)
+    }
+
+    /// Periodically emits UDP heartbeat datagrams until `stop_signal` is set.
+    pub fn run_loop(&self, stop_signal: &AtomicBool) {
+        let interval = Duration::from_secs(self.config.heartbeat_interval_seconds.max(1));
+        while !stop_signal.load(Ordering::SeqCst) {
+            if self.config.beacon_enabled {
+                let _ = self.emit_once();
+            }
+            let mut elapsed = Duration::ZERO;
+            while elapsed < interval && !stop_signal.load(Ordering::SeqCst) {
+                let step = Duration::from_millis(200).min(interval - elapsed);
+                std::thread::sleep(step);
+                elapsed += step;
+            }
+        }
     }
 }
 
@@ -353,6 +371,66 @@ impl MtlsManagementServer {
                 message: format!("Workstation reboot scheduled in {delay_seconds}s"),
                 telemetry: None,
             }),
+        }
+    }
+
+    /// Processes a single newline-delimited JSON `SignedCommandEnvelope` over a TCP stream.
+    pub fn handle_tcp_stream(&self, stream: TcpStream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+        let mut writer = match stream.try_clone() {
+            Ok(w) => w,
+            Err(_) => return,
+        };
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+            return;
+        }
+
+        let now_utc = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let result = match serde_json::from_str::<SignedCommandEnvelope>(line.trim()) {
+            Ok(env) => match self.handle_envelope(None, &env, now_utc) {
+                Ok(res) => res,
+                Err(err) => RemoteCommandResult {
+                    accepted: false,
+                    message: err.to_string(),
+                    telemetry: None,
+                },
+            },
+            Err(err) => RemoteCommandResult {
+                accepted: false,
+                message: format!("Invalid SignedCommandEnvelope JSON: {err}"),
+                telemetry: None,
+            },
+        };
+
+        if let Ok(mut out) = serde_json::to_vec(&result) {
+            out.push(b'\n');
+            let _ = writer.write_all(&out);
+            let _ = writer.flush();
+        }
+    }
+
+    /// Accepts incoming TCP fleet management connections until `stop_signal` is set.
+    pub fn serve_on_listener(&self, listener: TcpListener, stop_signal: &AtomicBool) {
+        let _ = listener.set_nonblocking(true);
+        while !stop_signal.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((stream, _peer)) => {
+                    let _ = stream.set_nonblocking(false);
+                    self.handle_tcp_stream(stream);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(_) => break,
+            }
         }
     }
 }

@@ -644,3 +644,86 @@ fn test_telemetry_commands_wmi_and_watchdog_remaining_paths() {
     stop.store(true, Ordering::SeqCst);
     wd.run_loop(|_| panic!("run_loop must exit immediately when stop_signal is true"));
 }
+
+#[test]
+fn test_fleet_server_tcp_loop_and_beacon_run_loop_stop_cleanly() {
+    use openuwf_protocol::config::{MtlsConfig, TelemetryConfig};
+    use openuwf_protocol::telemetry::{
+        RemoteCommandResult, RemoteFleetCommand, SignedCommandEnvelope,
+    };
+    use openuwf_service::backend::MockWriteFilterBackend;
+    use openuwf_service::telemetry::{
+        KeyedSha256Verifier, MtlsManagementServer, UdpTelemetryBeacon,
+    };
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let coord = Arc::new(Mutex::new(make_coordinator()));
+    let beacon = Arc::new(UdpTelemetryBeacon::new(
+        TelemetryConfig::default(),
+        backend.clone(),
+        coord.clone(),
+        String::from("HOST"),
+        String::from("127.0.0.1"),
+        String::from("00:11:22:33:44:55"),
+    ));
+
+    let mut mtls = MtlsConfig::default();
+    mtls.enabled = true;
+    mtls.require_client_cert = false;
+    let verifier = KeyedSha256Verifier::new(b"tcp-test-key".to_vec());
+    let server = Arc::new(MtlsManagementServer::new(
+        mtls,
+        60,
+        Box::new(KeyedSha256Verifier::new(b"tcp-test-key".to_vec())),
+        backend,
+        coord,
+        beacon.clone(),
+    ));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let srv_handle = {
+        let srv = server.clone();
+        let st = stop.clone();
+        std::thread::spawn(move || srv.serve_on_listener(listener, &st))
+    };
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut env = SignedCommandEnvelope {
+        command: RemoteFleetCommand::QueryTelemetry,
+        issued_at_utc: now,
+        nonce: 777,
+        signer_key_id: String::from("ops"),
+        signature_hex: String::new(),
+    };
+    verifier.sign(&mut env);
+
+    let mut stream = TcpStream::connect(addr).unwrap();
+    let mut bytes = serde_json::to_vec(&env).unwrap();
+    bytes.push(b'\n');
+    stream.write_all(&bytes).unwrap();
+    stream.flush().unwrap();
+
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let res: RemoteCommandResult = serde_json::from_str(line.trim()).unwrap();
+    assert!(res.accepted);
+    assert!(res.telemetry.is_some());
+
+    stop.store(true, Ordering::SeqCst);
+    srv_handle.join().unwrap();
+
+    // Beacon run_loop exits immediately when stop_signal is already true
+    beacon.run_loop(&stop);
+}

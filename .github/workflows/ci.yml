@@ -1,0 +1,50 @@
+name: OpenUWF CI
+
+on:
+  push:
+    branches: [trunk, main]
+  pull_request:
+    branches: [trunk, main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  linux-checks:
+    name: Linux Format, no_std & Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Check no_std protocol crate
+        run: cargo check -p openuwf-protocol --no-default-features
+
+      - name: Run user-mode workspace tests
+        run: cargo test --workspace --exclude openuwf-driver
+
+      - name: Run driver simulation and concurrency tests
+        run: cargo test -p openuwf-driver
+
+  windows-build:
+    name: Windows User-Mode Build & Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check all Windows user-mode targets
+        run: cargo check --workspace --exclude openuwf-driver --all-targets
+
+      - name: Run user-mode tests on Windows
+        run: cargo test --workspace --exclude openuwf-driver

@@ -8,6 +8,4 @@ repository.workspace = true
 description = "Audited Win32, COM, WFP, SetupAPI, SCM, and IOCTL FFI isolation shim for OpenUWF"
 
 [dependencies]
-openuwf-protocol = { path = "../openuwf-protocol" }
-thiserror = { workspace = true }
 

@@ -15,7 +15,7 @@ use crate::lockdown::{
     Win32DesktopShellEngine, Win32EnvironmentGuardEngine, WindowsUpdateController,
 };
 use crate::maintenance::MaintenanceRunner;
-use crate::telemetry::UdpTelemetryBeacon;
+use crate::telemetry::{KeyedSha256Verifier, MtlsManagementServer, UdpTelemetryBeacon};
 use crate::wmi::OpenUwfWmiDispatcher;
 
 pub struct OpenUwfService {
@@ -26,6 +26,7 @@ pub struct OpenUwfService {
     pub wmi: Arc<OpenUwfWmiDispatcher>,
     pub lockdown: Arc<Mutex<dyn LockdownCoordinator>>,
     pub beacon: Arc<UdpTelemetryBeacon>,
+    pub fleet_server: Arc<MtlsManagementServer>,
     pub stop_signal: Arc<AtomicBool>,
 }
 
@@ -70,6 +71,17 @@ impl OpenUwfService {
             config.mtls.listen_address.clone(),
             String::from("00:00:00:00:00:00"),
         ));
+        let fleet_key = std::env::var("OUWF_FLEET_KEY")
+            .unwrap_or_default()
+            .into_bytes();
+        let fleet_server = Arc::new(MtlsManagementServer::new(
+            config.mtls.clone(),
+            config.telemetry.max_replay_skew_seconds,
+            Box::new(KeyedSha256Verifier::new(fleet_key)),
+            backend.clone(),
+            lockdown.clone(),
+            beacon.clone(),
+        ));
         let stop_signal = Arc::new(AtomicBool::new(false));
 
         Self {
@@ -80,8 +92,36 @@ impl OpenUwfService {
             wmi,
             lockdown,
             beacon,
+            fleet_server,
             stop_signal,
         }
+    }
+
+    /// Spawns background UDP beacon and TCP management listener threads when enabled in config.
+    pub fn spawn_telemetry_loops(&self) -> Vec<std::thread::JoinHandle<()>> {
+        let mut handles = Vec::new();
+
+        if self.config.telemetry.beacon_enabled {
+            let beacon = self.beacon.clone();
+            let stop = self.stop_signal.clone();
+            handles.push(std::thread::spawn(move || beacon.run_loop(&stop)));
+        }
+
+        if self.config.mtls.enabled {
+            let addr = format!(
+                "{}:{}",
+                self.config.mtls.listen_address, self.config.mtls.listen_port
+            );
+            if let Ok(listener) = std::net::TcpListener::bind(&addr) {
+                let server = self.fleet_server.clone();
+                let stop = self.stop_signal.clone();
+                handles.push(std::thread::spawn(move || {
+                    server.serve_on_listener(listener, &stop);
+                }));
+            }
+        }
+
+        handles
     }
 
     pub fn stop(&self) {

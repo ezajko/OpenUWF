@@ -15,7 +15,6 @@ authors = ["Ernedin Zajko <ezajko@root.ba>"]
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/ezajko/OpenUWF"
-readme = "README.md"
 
 [workspace.dependencies]
 serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
