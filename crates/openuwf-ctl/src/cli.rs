@@ -110,6 +110,20 @@ pub enum Commands {
     Exam(ExamArgs),
     #[command(about = "Manage workstation security lockdown and containment sessions")]
     Lock(LockArgs),
+    #[command(about = "Fleet telemetry and remote management status")]
+    Fleet(FleetArgs),
+}
+
+#[derive(Args, Debug, Clone, PartialEq)]
+pub struct FleetArgs {
+    #[command(subcommand)]
+    pub action: FleetAction,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum FleetAction {
+    #[command(about = "Display fleet telemetry & mTLS endpoint status")]
+    Status,
 }
 
 #[derive(Args, Debug, Clone, PartialEq)]

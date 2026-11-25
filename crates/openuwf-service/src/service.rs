@@ -15,6 +15,7 @@ use crate::lockdown::{
     Win32DesktopShellEngine, Win32EnvironmentGuardEngine, WindowsUpdateController,
 };
 use crate::maintenance::MaintenanceRunner;
+use crate::telemetry::UdpTelemetryBeacon;
 use crate::wmi::OpenUwfWmiDispatcher;
 
 pub struct OpenUwfService {
@@ -24,6 +25,7 @@ pub struct OpenUwfService {
     pub maintenance: Arc<MaintenanceRunner>,
     pub wmi: Arc<OpenUwfWmiDispatcher>,
     pub lockdown: Arc<Mutex<dyn LockdownCoordinator>>,
+    pub beacon: Arc<UdpTelemetryBeacon>,
     pub stop_signal: Arc<AtomicBool>,
 }
 
@@ -57,6 +59,17 @@ impl OpenUwfService {
             OpenUwfWmiDispatcher::new(backend.clone(), config.clone())
                 .with_lockdown(lockdown.clone()),
         );
+        let hostname = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| String::from("OPENUWF-NODE"));
+        let beacon = Arc::new(UdpTelemetryBeacon::new(
+            config.telemetry.clone(),
+            backend.clone(),
+            lockdown.clone(),
+            hostname,
+            config.mtls.listen_address.clone(),
+            String::from("00:00:00:00:00:00"),
+        ));
         let stop_signal = Arc::new(AtomicBool::new(false));
 
         Self {
@@ -66,6 +79,7 @@ impl OpenUwfService {
             maintenance,
             wmi,
             lockdown,
+            beacon,
             stop_signal,
         }
     }

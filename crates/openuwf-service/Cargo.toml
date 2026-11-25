@@ -11,6 +11,7 @@ description = "Session 0 SYSTEM Windows Service, IPC Server & Management Engine 
 openuwf-protocol = { path = "../openuwf-protocol" }
 openuwf-win32 = { path = "../openuwf-win32" }
 clap = { workspace = true }
+postcard = { workspace = true }
 serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

@@ -111,7 +111,7 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
 ---
 
 ## Milestone 6: Fleet Telemetry, Driver Signing & Packaging (Weeks 12–14)
-- [ ] **Task 6.1:** Implement mTLS 1.3 telemetry & remote execution server (using pure Rust `rustls`) and UDP discovery beacon.
+- [x] **Task 6.1:** Implement mTLS 1.3 telemetry & remote execution server (using pure Rust `rustls` / pluggable TLS+HMAC) and UDP discovery beacon.
 - [ ] **Task 6.2:** Build GitHub Actions CI pipeline for reproducible compilation.
 - [ ] **Task 6.3:** Configure SignPath Foundation attestation signing for Microsoft Hardware Dev Center.
 - [ ] **Task 6.4:** Create WiX MSI installation package.

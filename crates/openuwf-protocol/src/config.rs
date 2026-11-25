@@ -19,6 +19,8 @@ pub struct OpenUwfConfig {
     pub maintenance: MaintenanceConfig,
     pub exam: ExamConfig,
     pub mtls: MtlsConfig,
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
 }
 
 impl Default for OpenUwfConfig {
@@ -31,6 +33,7 @@ impl Default for OpenUwfConfig {
             maintenance: MaintenanceConfig::default(),
             exam: ExamConfig::default(),
             mtls: MtlsConfig::default(),
+            telemetry: TelemetryConfig::default(),
         }
     }
 }
@@ -44,6 +47,7 @@ impl OpenUwfConfig {
         self.maintenance.validate()?;
         self.exam.validate()?;
         self.mtls.validate()?;
+        self.telemetry.validate()?;
         Ok(())
     }
 }
@@ -328,9 +332,15 @@ impl ExamConfig {
     }
 }
 
+fn default_mtls_listen_address() -> String {
+    String::from("0.0.0.0")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MtlsConfig {
     pub enabled: bool,
+    #[serde(default = "default_mtls_listen_address")]
+    pub listen_address: String,
     pub listen_port: u16,
     pub ca_certificate_path: String,
     pub server_certificate_path: String,
@@ -343,6 +353,7 @@ impl Default for MtlsConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            listen_address: default_mtls_listen_address(),
             listen_port: 8443,
             ca_certificate_path: String::from(r"%ProgramData%\OpenUWF\certs\ca.crt"),
             server_certificate_path: String::from(r"%ProgramData%\OpenUWF\certs\node.crt"),
@@ -356,6 +367,9 @@ impl Default for MtlsConfig {
 impl MtlsConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.enabled {
+            if self.listen_address.trim().is_empty() {
+                return Err(ConfigError::MissingRequired("mtls.listen_address"));
+            }
             if self.listen_port == 0 {
                 return Err(ConfigError::InvalidValue("mTLS listen_port cannot be 0"));
             }
@@ -374,6 +388,56 @@ impl MtlsConfig {
                     "mTLS server_private_key_path cannot be empty when mTLS is enabled",
                 ));
             }
+        }
+        Ok(())
+    }
+}
+
+/// Declarative configuration for UDP Fleet Discovery & Heartbeat Telemetry (Spec 10).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TelemetryConfig {
+    pub beacon_enabled: bool,
+    pub multicast_group: String,
+    pub beacon_port: u16,
+    pub unicast_targets: Vec<String>,
+    pub heartbeat_interval_seconds: u64,
+    pub max_replay_skew_seconds: u64,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            beacon_enabled: false,
+            multicast_group: String::from("239.255.79.85"),
+            beacon_port: 9876,
+            unicast_targets: Vec::new(),
+            heartbeat_interval_seconds: 30,
+            max_replay_skew_seconds: 60,
+        }
+    }
+}
+
+impl TelemetryConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.beacon_enabled {
+            if self.beacon_port == 0 {
+                return Err(ConfigError::InvalidValue("telemetry.beacon_port cannot be 0"));
+            }
+            if self.multicast_group.trim().is_empty() && self.unicast_targets.is_empty() {
+                return Err(ConfigError::MissingRequired(
+                    "telemetry.multicast_group or unicast_targets must be set when beacon is enabled",
+                ));
+            }
+        }
+        if self.heartbeat_interval_seconds < 5 {
+            return Err(ConfigError::InvalidValue(
+                "telemetry.heartbeat_interval_seconds must be at least 5s",
+            ));
+        }
+        if self.max_replay_skew_seconds < 5 {
+            return Err(ConfigError::InvalidValue(
+                "telemetry.max_replay_skew_seconds must be at least 5s",
+            ));
         }
         Ok(())
     }

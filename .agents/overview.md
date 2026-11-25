@@ -251,6 +251,21 @@
   3. **Session 0 / Session 1 Split:** Session 0 (`openuwf-service`) enforces WFP, PnP/USB, Process Sentinel, `HKLM`/`HKEY_USERS\<SID>` policies, Power Policy (lid-close), and `WaaSMedicSvc`/UpdateOrchestrator suppression; Session 1 (`openuwf-ui`) enforces `WH_KEYBOARD_LL`, clipboard clearing, and `WDA_MONITOR` on OpenUWF UI/watermark surfaces.
   4. **`ConfigStore` Persistence:** Resolve `config.toml` via `--config` -> `OUWF_CONFIG_PATH` -> `%ProgramData%\OpenUWF\config.toml`, store `profiles_dir` in `ServiceConfig`, and perform atomic writes + overlay exclusion/commit so configuration changes survive Frozen reboots.
 
+---
+
+### ADR-015: Pluggable mTLS 1.3 Fleet Management, Replay-Guarded Command Envelope & UDP Beacon
+- **Date:** 2026-11-25
+- **Status:** Accepted (Milestone 6 — Task 6.1)
+- **Context:**
+  Lab and enterprise deployments require low-overhead fleet discovery and authenticated remote orchestration (fleet-wide thaws, lockdown profile push, telemetry queries) without heavyweight agents or OpenSSL C dependencies.
+- **Decision:**
+  - Implement a `std::net::UdpSocket` heartbeat beacon (`UdpTelemetryBeacon`) emitting `FleetHeartbeatPacket` JSON datagrams to configurable multicast/unicast targets.
+  - Wrap all remote commands in `SignedCommandEnvelope` validated by a bounded-skew `ReplayGuard` (monotonic nonce + `max_replay_skew_seconds`) and a trait-abstracted `SignatureVerifier` + `ClientCertIdentity` allowlist (`MtlsConfig.allowed_client_common_names`).
+  - Keep TLS/crypto providers trait-abstracted so `rustls` + `ed25519-dalek` plug in cleanly while maintaining `#![forbid(unsafe_code)]` and deterministic offline testability.
+- **Citations & References:**
+  - [docs/specs/10-fleet-telemetry-and-remote-management.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/10-fleet-telemetry-and-remote-management.md)
+
+
 
 
 

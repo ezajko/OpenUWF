@@ -1,0 +1,100 @@
+# Technical Specification 10: Fleet Telemetry, UDP Discovery Beacon & mTLS 1.3 Remote Management
+
+**Project:** OpenUWF (Open-Source Unified Write Filter & Workstation Lifecycle Suite)  
+**Author:** Ernedin Zajko `<ezajko@root.ba>`  
+**Status:** Approved Formal Specification (Milestone 6 — Task 6.1)  
+**Safety Policy:** `#![forbid(unsafe_code)]` across `openuwf-protocol`, `openuwf-service`, and `openuwf-ctl`
+
+---
+
+## 1. Overview & Objectives
+
+This specification defines the lightweight fleet telemetry and authenticated remote management subsystem for OpenUWF workstations:
+1. **UDP Discovery & Heartbeat Beacon (`UdpTelemetryBeacon`):** Periodically emits compact JSON status packets over UDP multicast or configured unicast targets so lab consoles discover and monitor workstation state without heavy polling agents.
+2. **mTLS 1.3 Remote Management Server (`MtlsManagementServer`):** Listens on `MtlsConfig.listen_port` (default `8443`), enforces mutual TLS client certificate verification against `ca_certificate_path` and `allowed_client_common_names`, and dispatches authenticated remote commands.
+3. **Anti-Replay & Signed Command Envelope (`SignedCommandEnvelope`):** Protects remote commands against replay attacks and spoofing via monotonic nonces, bounded UTC timestamp skew (`max_replay_skew_seconds`), and pluggable cryptographic signature verification (`SignatureVerifier`, supporting Ed25519 / HMAC-SHA256).
+
+---
+
+## 2. Configuration Contracts (Zero Hardcoding)
+
+### 2.1 `TelemetryConfig`
+Added to `OpenUwfConfig` (`crates/openuwf-protocol/src/config.rs`) with `#[serde(default)]`:
+
+```rust
+pub struct TelemetryConfig {
+    pub beacon_enabled: bool,
+    pub multicast_group: String,            // Default: "239.255.79.85"
+    pub beacon_port: u16,                   // Default: 9876
+    pub unicast_targets: Vec<String>,       // Optional explicit console "ip:port" targets
+    pub heartbeat_interval_seconds: u64,    // Default: 30 (>= 5)
+    pub max_replay_skew_seconds: u64,       // Default: 60 (>= 5)
+}
+```
+
+### 2.2 `MtlsConfig`
+Already defined in `crates/openuwf-protocol/src/config.rs`, extended with `listen_address: String` (`#[serde(default = "default_mtls_listen_address")]`, default `"0.0.0.0"`).
+
+---
+
+## 3. Wire Contracts (`crates/openuwf-protocol/src/telemetry.rs`)
+
+### 3.1 `FleetHeartbeatPacket`
+```rust
+pub struct FleetHeartbeatPacket {
+    pub schema_version: u16,
+    pub hostname: String,
+    pub ip_address: String,
+    pub mac_address: String,
+    pub filter_state: String,               // "FROZEN" | "THAWED"
+    pub thaw_reboots_remaining: u32,
+    pub tier1_ram_pct: f32,
+    pub tier2_disk_pct: f32,
+    pub lockdown_state: String,             // "UNLOCKED" | "LOCKED" | "BREAK_GLASS" | ...
+    pub active_profile: Option<String>,
+    pub timestamp_utc: u64,
+    pub uptime_seconds: u64,
+}
+```
+
+### 3.2 `RemoteFleetCommand` & `SignedCommandEnvelope`
+```rust
+pub enum RemoteFleetCommand {
+    QueryTelemetry,
+    SetProtection { enable: bool, immediate: bool },
+    ThawForReboots { count: u32 },
+    ApplyLockdown { profile: LockdownProfile },
+    ReleaseLockdown { auth_token: Option<String> },
+    RebootWorkstation { delay_seconds: u32 },
+}
+
+pub struct SignedCommandEnvelope {
+    pub command: RemoteFleetCommand,
+    pub issued_at_utc: u64,
+    pub nonce: u64,
+    pub signer_key_id: String,
+    pub signature_hex: String,
+}
+```
+
+---
+
+## 4. Service Architecture (`crates/openuwf-service/src/telemetry/`)
+
+1. **`UdpTelemetryBeacon`:**
+   - Captures live state from `WriteFilterBackend` (`get_status()`, `get_overlay_telemetry()`) and `LockdownCoordinator` (`current_state()`, `active_profile()`).
+   - Serializes `FleetHeartbeatPacket` to JSON and transmits over `std::net::UdpSocket` to `unicast_targets` and/or `multicast_group:beacon_port`.
+2. **`ReplayGuard`:**
+   - Rejects any `SignedCommandEnvelope` where `|now - issued_at_utc| > max_replay_skew_seconds` or `nonce` has already been observed within the active window.
+3. **`MtlsManagementServer`:**
+   - Validates `MtlsConfig` and client certificate identity (`ClientCertIdentity { common_name, fingerprint_sha256 }`) against `allowed_client_common_names` when `require_client_cert` is true.
+   - Verifies envelope signature via `SignatureVerifier` trait (abstracted so pure-Rust `rustls` + `ed25519-dalek` plug in cleanly without coupling core state logic).
+   - Dispatches validated commands to `WriteFilterBackend` / `LockdownCoordinator` and returns `RemoteCommandResult`.
+
+---
+
+## 5. Verification & Test Plan
+
+1. **Protocol Tests:** `TelemetryConfig` validation (port 0, interval < 5s, empty multicast when enabled), `FleetHeartbeatPacket` & `SignedCommandEnvelope` JSON/Postcard round-trips.
+2. **UDP Beacon Tests:** Real loopback `UdpSocket` bind + `emit_once()` receiving and deserializing `FleetHeartbeatPacket`.
+3. **mTLS & Anti-Replay Tests:** Client CN allowlist rejection/acceptance, expired timestamp rejection, duplicate nonce replay rejection, invalid signature rejection, and nominal command dispatch (`ThawForReboots`, `ApplyLockdown`, `QueryTelemetry`).

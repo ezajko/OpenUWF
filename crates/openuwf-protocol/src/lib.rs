@@ -15,13 +15,18 @@ pub mod error;
 pub mod ioctl;
 pub mod ipc;
 pub mod lockdown;
+pub mod telemetry;
 
 // Re-export primary types for ergonomic usage
 #[cfg(feature = "std")]
 pub use config::expand_system_path;
 pub use config::{
     AuthConfig, ExamConfig, MaintenanceConfig, MtlsConfig, OpenUwfConfig, OverlayConfig,
-    ServiceConfig, WatchdogConfig,
+    ServiceConfig, TelemetryConfig, WatchdogConfig,
+};
+pub use telemetry::{
+    FleetHeartbeatPacket, RemoteCommandResult, RemoteFleetCommand, SignedCommandEnvelope,
+    FLEET_TELEMETRY_SCHEMA_VERSION,
 };
 pub use error::{ConfigError, LockdownError, OuwfError, ProtocolError};
 pub use ioctl::{

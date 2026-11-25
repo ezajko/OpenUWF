@@ -14,7 +14,8 @@ use openuwf_protocol::{
 };
 
 use crate::cli::{
-    Cli, Commands, ExamAction, ExcludeAction, LockAction, MaintenanceAction, VolumeAction,
+    Cli, Commands, ExamAction, ExcludeAction, FleetAction, LockAction, MaintenanceAction,
+    VolumeAction,
 };
 use crate::output::CliOutput;
 use crate::transport::IpcTransport;
@@ -291,6 +292,9 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                     };
                 }
             }
+        },
+        Commands::Fleet(args) => match &args.action {
+            FleetAction::Status => IpcRequest::GetStatus,
         },
     };
 
