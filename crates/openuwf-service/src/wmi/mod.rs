@@ -218,10 +218,26 @@ impl OpenUwfWmiDispatcher {
             }
             "UWF_Volume" => {
                 let list = self.enumerate_instances("UWF_Volume")?;
-                let target_drive = key.trim_matches('"').to_ascii_uppercase();
+                let (expected_session, target_drive) = if key.contains("DriveLetter=") {
+                    let mut sess: Option<bool> = None;
+                    let mut drive = String::new();
+                    for part in key.split(',') {
+                        let part = part.trim();
+                        if let Some(val) = part.strip_prefix("CurrentSession=") {
+                            sess = val.trim().parse::<bool>().ok();
+                        } else if let Some(val) = part.strip_prefix("DriveLetter=") {
+                            drive = val.trim().trim_matches('"').to_ascii_uppercase();
+                        }
+                    }
+                    (sess, drive)
+                } else {
+                    (None, key.trim_matches('"').to_ascii_uppercase())
+                };
+
                 for inst in list {
                     if let WmiInstance::Volume(ref v) = inst {
-                        if v.drive_letter.to_ascii_uppercase() == target_drive {
+                        let session_ok = expected_session.map_or(true, |s| v.current_session == s);
+                        if session_ok && v.drive_letter.to_ascii_uppercase() == target_drive {
                             return Ok(inst);
                         }
                     }
@@ -275,6 +291,18 @@ impl OpenUwfWmiDispatcher {
                 "ResetSettings" => {
                     self.backend.set_protection(true, false).map_err(|_| WBEM_E_FAILED)?;
                     self.backend.thaw_for_reboots(0).map_err(|_| WBEM_E_FAILED)?;
+                    if let Ok(exclusions) = self.backend.get_exclusions() {
+                        for path in exclusions {
+                            let _ = self.backend.remove_exclusion(&path);
+                        }
+                    }
+                    let defaults = openuwf_protocol::OverlayConfig::default();
+                    self.backend
+                        .set_overlay_thresholds(
+                            defaults.warning_threshold_percent,
+                            defaults.critical_reboot_threshold_percent,
+                        )
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "RestartSystem" | "ShutdownSystem" => {
@@ -455,9 +483,13 @@ impl OpenUwfWmiDispatcher {
     fn extract_drive_letter(&self, params: &HashMap<String, WmiValue>) -> Result<char, u32> {
         match params.get("DriveLetter") {
             Some(WmiValue::String(s)) => {
-                s.chars().next().ok_or(WBEM_E_INVALID_PARAMETER)
+                let c = s.chars().next().ok_or(WBEM_E_INVALID_PARAMETER)?;
+                if !c.is_ascii_alphabetic() {
+                    return Err(WBEM_E_INVALID_PARAMETER);
+                }
+                Ok(c.to_ascii_uppercase())
             }
-            _ => Ok('C'), // Default volume C: if omitted
+            _ => Err(WBEM_E_INVALID_PARAMETER),
         }
     }
 }

@@ -322,3 +322,43 @@ fn test_wmi_lockdown_enumeration_and_methods() {
         _ => panic!("Expected WmiInstance::Lockdown"),
     }
 }
+
+#[test]
+fn test_wmi_volume_composite_key_and_missing_drive_param() {
+    let (dispatcher, _backend) = setup_test_dispatcher();
+
+    // Composite key match
+    let vol = dispatcher
+        .get_instance("UWF_Volume", r#"CurrentSession=true,DriveLetter="C:""#)
+        .unwrap();
+    assert!(matches!(vol, WmiInstance::Volume(_)));
+
+    // Mismatched CurrentSession must return WBEM_E_NOT_FOUND
+    let err = dispatcher
+        .get_instance("UWF_Volume", r#"CurrentSession=false,DriveLetter="C:""#)
+        .unwrap_err();
+    assert_eq!(err, WBEM_E_NOT_FOUND);
+
+    // Protect without DriveLetter must return WBEM_E_INVALID_PARAMETER (not default to 'C')
+    let err = dispatcher
+        .execute_method("UWF_Volume", "Protect", &HashMap::new())
+        .unwrap_err();
+    assert_eq!(err, WBEM_E_INVALID_PARAMETER);
+}
+
+#[test]
+fn test_wmi_filter_reset_settings_clears_exclusions_and_thresholds() {
+    let (dispatcher, backend) = setup_test_dispatcher();
+
+    backend.add_exclusion(r"C:\Temp\test.log").unwrap();
+    backend.set_overlay_thresholds(60, 75).unwrap();
+
+    let res = dispatcher
+        .execute_method("UWF_Filter", "ResetSettings", &HashMap::new())
+        .unwrap();
+    assert_eq!(res.return_value, WBEM_S_NO_ERROR);
+    assert!(backend.get_exclusions().unwrap().is_empty());
+    let telemetry = backend.get_overlay_telemetry().unwrap();
+    assert_eq!(telemetry.warning_threshold_percent, 80);
+    assert_eq!(telemetry.critical_threshold_percent, 92);
+}

@@ -4,10 +4,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::path::PathBuf;
+
 use clap::Parser;
 
-use openuwf_protocol::OpenUwfConfig;
-use openuwf_service::OpenUwfService;
+use openuwf_service::{ConfigStore, OpenUwfService};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -22,19 +23,60 @@ struct Args {
 
     #[arg(long, help = "Use in-memory mock backend instead of live WMI/driver")]
     mock: bool,
+
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Path to TOML configuration file (overrides OUWF_CONFIG_PATH)"
+    )]
+    config: Option<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Write validated default configuration to the resolved config path if missing, then exit"
+    )]
+    init_config: bool,
 }
 
 fn main() {
     let args = Args::parse();
-    let config = OpenUwfConfig::default();
+    let config_path = ConfigStore::resolve_path(args.config.as_deref());
+
+    if args.init_config {
+        let default_cfg = openuwf_protocol::OpenUwfConfig::default();
+        if let Err(e) = ConfigStore::save_atomic(&config_path, &default_cfg) {
+            eprintln!("[ERROR] Failed to initialize config at '{}': {e}", config_path.display());
+            std::process::exit(1);
+        }
+        println!("[INFO] Initialized configuration at '{}'.", config_path.display());
+        return;
+    }
+
+    let config = match ConfigStore::load_or_default(&config_path) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!(
+                "[ERROR] Configuration load/validation failed for '{}': {e}",
+                config_path.display()
+            );
+            std::process::exit(1);
+        }
+    };
+
     let service = OpenUwfService::new(config, args.mock);
 
-    println!("[INFO] OpenUWF Service initialized.");
-    println!("[INFO] Mode: {}", if args.console { "Console/Interactive" } else { "Service Control Manager" });
+    println!("[INFO] OpenUWF Service initialized (config: {}).", config_path.display());
+    println!(
+        "[INFO] Mode: {}",
+        if args.console {
+            "Console/Interactive"
+        } else {
+            "Service Control Manager"
+        }
+    );
 
     if args.console {
         println!("[INFO] Service running. Press Ctrl+C to terminate.");
-        // Wait for interrupt in console mode
         std::thread::park();
     } else {
         #[cfg(windows)]

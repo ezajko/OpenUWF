@@ -227,3 +227,47 @@ fn test_ipc_dispatcher_with_lockdown() {
         .unwrap();
     assert_eq!(release_resp, IpcResponse::Success);
 }
+
+#[test]
+fn test_coordinator_break_glass_disabled_when_none() {
+    let mut coordinator = create_test_coordinator();
+    let mut profile = LockdownProfile::default();
+    profile.session.break_glass_secret = None;
+
+    coordinator.apply_profile(profile).unwrap();
+
+    // Must NOT allow arbitrary secrets when break_glass_secret is None
+    let res = coordinator.break_glass("anything");
+    assert!(matches!(res, Err(LockdownError::Unauthorized)));
+    assert!(coordinator.current_state().is_locked());
+}
+
+#[test]
+fn test_coordinator_terminating_clears_policies_and_allows_release() {
+    let mut coordinator = create_test_coordinator();
+    let mut profile = LockdownProfile::default();
+    profile.session.duration_minutes = 30;
+    profile.workspace.enabled = true;
+    profile.workspace.purge_on_exit = true;
+
+    coordinator.apply_profile(profile).unwrap();
+    let expires_at = match coordinator.current_state() {
+        LockdownState::Locked {
+            expires_at_utc: Some(exp),
+            ..
+        } => exp,
+        other => panic!("Expected Locked with expiry, got {:?}", other),
+    };
+
+    // Expire the session
+    let outcome = coordinator.tick(expires_at + 1).unwrap();
+    assert_eq!(outcome, SessionTickOutcome::SessionExpired);
+    assert!(matches!(
+        coordinator.current_state(),
+        LockdownState::Terminating { .. }
+    ));
+
+    // Finalizing via release() from Terminating must succeed cleanly
+    assert!(coordinator.release(None).is_ok());
+    assert_eq!(coordinator.current_state(), LockdownState::Unlocked);
+}

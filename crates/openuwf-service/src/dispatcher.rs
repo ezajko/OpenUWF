@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use openuwf_protocol::lockdown::{LockdownState, PreFlightReport};
 use openuwf_protocol::{AuthConfig, IpcRequest, IpcResponse, OuwfError};
+use sha2::{Digest, Sha256};
 
 use crate::backend::WriteFilterBackend;
 use crate::lockdown::LockdownCoordinator;
@@ -18,9 +19,11 @@ pub struct IpcDispatcher {
     maintenance: Arc<MaintenanceRunner>,
     lockdown: Option<Arc<Mutex<dyn LockdownCoordinator>>>,
     auth_config: AuthConfig,
+    configured_passphrase_hash: Option<[u8; 32]>,
     active_tokens: Mutex<Vec<([u8; 32], u64)>>,
     failed_attempts: Mutex<u32>,
     lockout_until: AtomicU64,
+    token_seq: AtomicU64,
 }
 
 impl IpcDispatcher {
@@ -34,10 +37,37 @@ impl IpcDispatcher {
             maintenance,
             lockdown: None,
             auth_config,
+            configured_passphrase_hash: None,
             active_tokens: Mutex::new(Vec::new()),
             failed_attempts: Mutex::new(0),
             lockout_until: AtomicU64::new(0),
+            token_seq: AtomicU64::new(1),
         }
+    }
+
+    /// Configures the expected administrative passphrase digest for challenge/token verification.
+    pub fn with_passphrase_hash(mut self, hash: Option<[u8; 32]>) -> Self {
+        self.configured_passphrase_hash = hash;
+        self
+    }
+
+    /// Validates whether a previously issued session token is active and unexpired.
+    pub fn validate_token(&self, token: &[u8; 32]) -> bool {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut tokens = self.active_tokens.lock().unwrap();
+        tokens.retain(|(_, expiry)| *expiry > now);
+        tokens.iter().any(|(stored, _)| Self::ct_eq(stored, token))
+    }
+
+    fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+        let mut diff = 0u8;
+        for (x, y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
     }
 
     pub fn with_lockdown(mut self, lockdown: Arc<Mutex<dyn LockdownCoordinator>>) -> Self {
@@ -172,7 +202,7 @@ impl IpcDispatcher {
         }
     }
 
-    fn handle_auth(&self, _token_hash: [u8; 32]) -> Result<IpcResponse, OuwfError> {
+    fn handle_auth(&self, token_hash: [u8; 32]) -> Result<IpcResponse, OuwfError> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -183,11 +213,29 @@ impl IpcDispatcher {
             return Err(OuwfError::AccountLockedOut);
         }
 
-        let mut token = [0u8; 32];
-        token[0..8].copy_from_slice(&now.to_le_bytes());
-        let expiry = now + self.auth_config.session_ttl_seconds;
+        if let Some(expected_hash) = self.configured_passphrase_hash {
+            if !Self::ct_eq(&expected_hash, &token_hash) {
+                let mut failed = self.failed_attempts.lock().unwrap();
+                *failed += 1;
+                if *failed >= self.auth_config.max_failed_attempts {
+                    self.lockout_until
+                        .store(now + self.auth_config.lockout_duration_seconds, Ordering::SeqCst);
+                    return Err(OuwfError::AccountLockedOut);
+                }
+                return Err(OuwfError::AuthenticationFailed);
+            }
+        }
 
+        let seq = self.token_seq.fetch_add(1, Ordering::SeqCst);
+        let mut hasher = Sha256::new();
+        hasher.update(now.to_le_bytes());
+        hasher.update(seq.to_le_bytes());
+        hasher.update(token_hash);
+        let token: [u8; 32] = hasher.finalize().into();
+
+        let expiry = now + self.auth_config.session_ttl_seconds;
         let mut tokens = self.active_tokens.lock().unwrap();
+        tokens.retain(|(_, exp)| *exp > now);
         tokens.push((token, expiry));
         *self.failed_attempts.lock().unwrap() = 0;
 

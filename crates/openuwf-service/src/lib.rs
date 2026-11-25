@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
+pub mod config_store;
 pub mod dispatcher;
 pub mod lockdown;
 pub mod maintenance;
@@ -13,6 +14,7 @@ pub mod watchdog;
 pub mod wmi;
 
 pub use backend::{MockWriteFilterBackend, NativeMsUwfBackend, WriteFilterBackend};
+pub use config_store::{ConfigStore, ProfileRepository};
 pub use dispatcher::IpcDispatcher;
 pub use lockdown::{LockdownCoordinator, StandardLockdownCoordinator};
 pub use maintenance::MaintenanceRunner;
