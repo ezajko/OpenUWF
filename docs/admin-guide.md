@@ -53,22 +53,32 @@ warning_threshold_percent = 80
 critical_reboot_threshold_percent = 92
 
 [watchdog]
-poll_interval_seconds = 5
-auto_reboot_on_critical = true
-reboot_grace_period_seconds = 60
+poll_interval_ms = 2000
+critical_reboot_delay_seconds = 60
+enable_toast_notifications = true
 
 [auth]
-require_authentication = true
 session_ttl_seconds = 900
+max_failed_attempts = 5
+lockout_duration_seconds = 300
 
 [mtls]
 enabled = false
+listen_address = "0.0.0.0"
 listen_port = 8443
 ca_certificate_path = '%ProgramData%\OpenUWF\certs\ca.crt'
 server_certificate_path = '%ProgramData%\OpenUWF\certs\server.crt'
 server_private_key_path = '%ProgramData%\OpenUWF\certs\server.key'
 require_client_cert = true
 allowed_client_common_names = []
+
+[telemetry]
+beacon_enabled = false
+beacon_port = 9555
+multicast_group = "239.255.77.88"
+unicast_targets = []
+heartbeat_interval_seconds = 30
+max_replay_skew_seconds = 60
 ```
 
 ---
@@ -123,6 +133,9 @@ ouwfctl exclude remove "C:\Temp\Scratch"
 
 # Trigger automated maintenance profile
 ouwfctl maintenance run --profile lab-base-dev
+
+# Query fleet telemetry & mTLS beacon summary
+ouwfctl fleet status [--json]
 ```
 
 ### Workstation Lockdown Commands (`ouwfctl lock`)
@@ -272,6 +285,14 @@ suppress_reboot_notifications = true   # Enforces AU NoAutoUpdate/NoAutoReboot
 [session]
 duration_minutes = 90
 warning_milestones_minutes = [15, 5, 1]
-post_session_action = "RebootRestore"  # ReleaseOnly | LogoffUser | RebootRestore | Shutdown
-break_glass_secret_hash = "replace_with_sha256_hash"
+post_session_action = "RebootAndRestore"  # RebootAndRestore | MaintainCurrentState | RemainLocked
+break_glass_secret = "replace_with_sha256_hex_digest"
 ```
+
+---
+
+## 6. References
+
+- [Microsoft WMI: Unified Write Filter WMI Provider](https://learn.microsoft.com/en-us/windows/configuration/unified-write-filter/uwf-wmi-provider)
+- [Microsoft Win32: Windows Filtering Platform (WFP)](https://learn.microsoft.com/en-us/windows/win32/fwp/windows-filtering-platform-start-page)
+- [OpenUWF MOF Schema](../mof/openuwf.mof)

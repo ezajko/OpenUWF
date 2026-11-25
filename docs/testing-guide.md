@@ -34,6 +34,9 @@ RUSTFLAGS="-D warnings" cargo test --offline --workspace --exclude openuwf-drive
 
 # 3. Run all Ring 0 driver logic, concurrency, and minifilter tests
 cargo test --offline -p openuwf-driver
+
+# 4. Enforce formatting
+cargo fmt --check
 ```
 
 ---
@@ -86,3 +89,10 @@ Sign `openuwf.sys` with a local self-signed certificate (`New-SelfSignedCertific
 4. **Workstation Lockdown (Standard User Session):**
    - Log into a non-admin account in Session 1 while `openuwf-service` runs in Session 0 (`SYSTEM`).
    - Verify WFP network isolation, `USBSTOR` / hardware ID blocking, `WaaSMedicSvc` containment, `WH_KEYBOARD_LL` hotkey suppression, and `break-glass` recovery.
+
+---
+
+## 5. References
+
+- [Microsoft WDK: Driver Verifier](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/driver-verifier)
+- [Microsoft WDK: Setting Up KDNET Network Kernel Debugging](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/setting-up-a-network-debugging-connection)

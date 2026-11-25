@@ -74,3 +74,13 @@ If the active profile enables an ephemeral workspace (default template: `%System
 Launching `openuwf-ui.exe --show` opens the native Win32 administrative window:
 - **Telemetry View:** Displays current/next-boot filter state, active volume protection, and live Tier 1 RAM / Tier 2 Disk overlay usage bars.
 - **Authenticated Actions:** Enabling, disabling, thawing, or committing files requires authenticating with the configured administrative passphrase.
+
+---
+
+## 6. Troubleshooting & FAQ
+
+- **Changes disappeared after reboot:** The workstation was **Frozen**. Save persistent files on an unprotected volume (such as `D:`) or inside an administrator-configured exclusion path, or ask an administrator to run `ouwfctl commit` / `ouwfctl thaw`.
+- **Overlay reached 80% (Warning) or 92% (Critical):** Stop large downloads or installers, save external work, and reboot the machine to clear the temporary overlay.
+- **USB drive or second monitor blocked:** An active **Workstation Lockdown** profile restricts removable storage or secondary displays. Contact the lab administrator or proctor if an authorized exception or break-glass unlock is required.
+
+For configuration, CLI commands, and WMI automation, see the [Administrator Guide](admin-guide.md).

@@ -13,11 +13,12 @@
 
 ```text
 OpenUWF/
-├── AGENTS.md                  # Mandatory engineering invariants & agent workflow
+├── AGENTS.md                  # Engineering invariants & agent workflow
 ├── Cargo.toml                 # Workspace definition & shared dependencies
+├── LICENSE                    # GNU GPL v3.0 (GPL-3.0-or-later)
 ├── README.md                  # Project entry point
 ├── .agents/
-│   ├── coding_standards.md    # Memory safety, IRQL, and Rust conventions
+│   ├── coding_standards.md    # Memory safety, IRQL, and safety conventions
 │   ├── overview.md            # Architectural Decision Records (ADR-001 .. ADR-012)
 │   └── roadmap.md             # Milestone checklist
 ├── assets/branding/           # Master SVGs, PNGs, Windows .ico suite, ASCII banner
@@ -26,12 +27,14 @@ OpenUWF/
 │   ├── user-guide.md          # Operator documentation
 │   ├── admin-guide.md         # Deployment, CLI, WMI, and profile documentation
 │   ├── developer-guide.md     # This document
+│   ├── testing-guide.md       # Three-tier testing & QEMU/KVM lab guide
 │   └── specs/                 # Formal subsystem specifications (01 .. 09)
 ├── mof/
 │   └── openuwf.mof            # WMI schema for root\openuwf
 └── crates/
     ├── openuwf-protocol/      # #[no_std] ABI, IOCTL codes, IPC framing, typed config
-    ├── openuwf-driver/        # #[no_std] Ring 0 volume upper filter (WDM/KMDF)
+    ├── openuwf-driver/        # #[no_std] Ring 0 volume upper filter + minifilter
+    ├── openuwf-win32/         # Audited Win32/COM/WFP/SetupAPI/IOCTL FFI isolation shim
     ├── openuwf-service/       # Session 0 service, IPC server, WMI, lockdown engines
     ├── openuwf-ctl/           # Administrative CLI (ouwfctl)
     └── openuwf-ui/            # Native Win32 GUI & tray daemon (winsafe)
@@ -55,7 +58,7 @@ OpenUWF/
 
 All contributions must satisfy the rules defined in [`AGENTS.md`](../AGENTS.md) and [`.agents/coding_standards.md`](../.agents/coding_standards.md):
 
-1. **User-Mode Memory Safety:** `#![forbid(unsafe_code)]` is enforced across `openuwf-protocol`, `openuwf-service`, `openuwf-ctl`, and `openuwf-ui`.
+1. **User-Mode Memory Safety:** `#![forbid(unsafe_code)]` is enforced across `openuwf-protocol`, `openuwf-service`, `openuwf-ctl`, and `openuwf-ui`. All user-mode Win32/COM/WFP/SetupAPI FFI is isolated in `openuwf-win32` (`#![deny(unsafe_code)]` with 4-point `// SAFETY:` comments).
 2. **Kernel `unsafe` Isolation:** In `openuwf-driver`, `unsafe` is permitted only at WDM/FFI boundaries. Every `unsafe` block must include a `// SAFETY:` comment specifying pointer validity, alignment, ownership, and IRQL constraints (`PASSIVE_LEVEL` vs. `DISPATCH_LEVEL`).
 3. **Zero Hardcoding Mandate:** Never hardcode paths, timeouts, buffer sizes, ports, thresholds, or magic numbers. Declare them in typed configuration structs with `Default` and `validate()`.
 4. **Specification-First Development:** Author or amend the formal specification in `docs/specs/` before writing production code. Implementation ambiguities are treated as specification bugs.
@@ -92,11 +95,17 @@ cargo build --workspace --exclude openuwf-driver
 # 2. Verify zero compiler warnings across all libs, binaries, and tests
 RUSTFLAGS="-D warnings" cargo check --workspace --exclude openuwf-driver --all-targets
 
-# 3. Execute all unit and contract tests (with warnings as errors)
-RUSTFLAGS="-D warnings" cargo test --workspace --exclude openuwf-driver
+# 3. Execute all user-mode unit and contract tests (with warnings as errors)
+RUSTFLAGS="-D warnings" cargo test --offline --workspace --exclude openuwf-driver
 
-# 4. Verify #[no_std] compilation of the protocol crate
-cargo check -p openuwf-protocol --no-default-features
+# 4. Execute driver simulation and concurrency tests
+cargo test --offline -p openuwf-driver
+
+# 5. Verify #[no_std] compilation of the protocol crate
+cargo check --offline -p openuwf-protocol --no-default-features
+
+# 6. Check formatting
+cargo fmt --check
 ```
 
 For full QEMU/KVM Windows 11 VM setup, `Driver Verifier`, KDNET debugging, and end-to-end acceptance testing, see [Testing Guide](testing-guide.md).
@@ -109,3 +118,12 @@ Visual assets and shell icons live in `assets/branding/` and are governed by [`d
 - **CLI Banner:** [`assets/branding/ascii-banner.txt`](../assets/branding/ascii-banner.txt)
 - **Windows Icons:** Multi-resolution `.ico` files in `assets/branding/ico/` (`openuwf.ico` and `tray-*.ico`) for embedding via `winres` in `build.rs` on Windows targets.
 - **Diagrams & Logos:** Pure SVG assets (`logo.svg`, `logo-mono-dark.svg`, `logo-mono-light.svg`, `schematic-write-filter.svg`).
+
+---
+
+## 7. References
+
+- [Microsoft WDK: Storage Filter Drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/storage-filter-drivers)
+- [Microsoft WDK: File System Minifilter Drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/file-system-minifilter-drivers)
+- [Microsoft WDK: `ExAllocatePool2`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exallocatepool2)
+- [`windows-drivers-rs`](https://github.com/microsoft/windows-drivers-rs)
