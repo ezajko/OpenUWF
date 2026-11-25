@@ -2,12 +2,16 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use std::path::Path;
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
 use openuwf_protocol::lockdown::LockdownProfile;
-use openuwf_protocol::{IpcRequest, IpcResponse, OuwfError};
+use openuwf_protocol::{
+    expand_system_path, FilterStatusDto, IpcRequest, IpcResponse, OuwfError, OverlayTelemetryDto,
+    ServiceConfig,
+};
 
 use crate::cli::{
     Cli, Commands, ExamAction, ExcludeAction, LockAction, MaintenanceAction, VolumeAction,
@@ -32,28 +36,26 @@ fn load_or_create_profile(
     path_or_name: &str,
     duration_override: Option<u32>,
 ) -> Result<LockdownProfile, String> {
+    let default_profiles_dir = PathBuf::from(expand_system_path(&ServiceConfig::default().profiles_dir));
+    let repo_candidate = default_profiles_dir.join(if path_or_name.ends_with(".toml") {
+        path_or_name.to_string()
+    } else {
+        format!("{path_or_name}.toml")
+    });
+
     let mut profile = if Path::new(path_or_name).is_file() {
         let content = std::fs::read_to_string(path_or_name)
             .map_err(|e| format!("Failed to read profile file '{}': {}", path_or_name, e))?;
         toml::from_str::<LockdownProfile>(&content)
             .map_err(|e| format!("Failed to parse profile TOML in '{}': {}", path_or_name, e))?
+    } else if repo_candidate.is_file() {
+        let content = std::fs::read_to_string(&repo_candidate)
+            .map_err(|e| format!("Failed to read profile file '{}': {}", repo_candidate.display(), e))?;
+        toml::from_str::<LockdownProfile>(&content)
+            .map_err(|e| format!("Failed to parse profile TOML in '{}': {}", repo_candidate.display(), e))?
     } else {
         let mut p = LockdownProfile::default();
         p.name = path_or_name.to_string();
-        if path_or_name == "academic-exam" {
-            p.description = String::from("Strict LMS Exam Lockdown");
-            p.peripherals.block_usb_storage = true;
-            p.peripherals.display_policy =
-                openuwf_protocol::lockdown::DisplayTopologyPolicy::EnforceSingleDisplay;
-            p.execution.mode = openuwf_protocol::lockdown::ExecutionContainmentMode::AllowlistOnly;
-            p.execution.binaries.push(openuwf_protocol::lockdown::MonitoredBinary {
-                executable_name: String::from("exam-browser.exe"),
-                path_pattern: None,
-                expected_sha256: None,
-                description: String::from("Primary Secure Exam Browser"),
-            });
-            p.execution.kiosk_primary_binary = Some(String::from("exam-browser.exe"));
-        }
         p
     };
 
@@ -63,10 +65,57 @@ fn load_or_create_profile(
     Ok(profile)
 }
 
+fn list_repository_profiles() -> Vec<(String, String)> {
+    let dir = PathBuf::from(expand_system_path(&ServiceConfig::default().profiles_dir));
+    let mut found = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("toml") {
+                if let Ok(raw) = std::fs::read_to_string(&path) {
+                    if let Ok(profile) = toml::from_str::<LockdownProfile>(&raw) {
+                        found.push((profile.name, profile.description));
+                    }
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
 /// Dispatches a parsed CLI command to the IPC transport.
 pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> ExecutionResult {
+    let resolved_password = if cli.password.is_some() {
+        cli.password.clone()
+    } else if cli.password_stdin {
+        let mut line = String::new();
+        match std::io::stdin().lock().read_line(&mut line) {
+            Ok(_) => {
+                let trimmed = line.trim_end_matches(&['\r', '\n'][..]).to_string();
+                if trimmed.is_empty() {
+                    return format_error(
+                        cli.json,
+                        EXIT_INVALID_ARGUMENT,
+                        "Empty passphrase supplied on stdin".into(),
+                    );
+                }
+                Some(trimmed)
+            }
+            Err(e) => {
+                return format_error(
+                    cli.json,
+                    EXIT_INVALID_ARGUMENT,
+                    format!("Failed to read passphrase from stdin: {e}"),
+                );
+            }
+        }
+    } else {
+        None
+    };
+
     // Perform authentication handshake if passphrase was provided
-    if let Some(ref pass) = cli.password {
+    if let Some(ref pass) = resolved_password {
         let mut hasher = Sha256::new();
         hasher.update(pass.as_bytes());
         let hash: [u8; 32] = hasher.finalize().into();
@@ -103,7 +152,16 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
             enable: false,
             immediate: *now,
         },
-        Commands::Thaw { reboots } => IpcRequest::ThawForReboots { count: *reboots },
+        Commands::Thaw { reboots } => {
+            if *reboots == 0 {
+                return format_error(
+                    cli.json,
+                    EXIT_INVALID_ARGUMENT,
+                    "Thaw reboot count must be greater than 0".into(),
+                );
+            }
+            IpcRequest::ThawForReboots { count: *reboots }
+        }
         Commands::Volume(args) => match args.action {
             VolumeAction::Protect { drive } => {
                 if !drive.is_ascii_alphabetic() {
@@ -165,7 +223,7 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
             }
         },
         Commands::Maintenance(args) => match &args.action {
-            MaintenanceAction::Run { profile } => IpcRequest::TriggerMaintenance {
+            MaintenanceAction::Run { profile, timeout: _ } => IpcRequest::TriggerMaintenance {
                 profile_name: profile.clone(),
             },
         },
@@ -210,11 +268,7 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                 secret: secret.clone(),
             },
             LockAction::List => {
-                let profiles = vec![
-                    ("default", "Standard default workstation containment profile"),
-                    ("academic-exam", "Strict academic examination lockdown profile"),
-                    ("kiosk-browsing", "Restricted interactive kiosk terminal profile"),
-                ];
+                let profiles = list_repository_profiles();
                 if cli.json {
                     let out = CliOutput::ok(profiles);
                     return ExecutionResult {
@@ -223,9 +277,13 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                     };
                 } else {
                     let mut s = String::new();
-                    s.push_str("Available Lockdown Profiles:\n");
-                    for (name, desc) in profiles {
-                        s.push_str(&format!("  * {:<16} - {}\n", name, desc));
+                    if profiles.is_empty() {
+                        s.push_str("No .toml profiles found in profile repository.\n");
+                    } else {
+                        s.push_str("Available Lockdown Profiles:\n");
+                        for (name, desc) in profiles {
+                            s.push_str(&format!("  * {:<16} - {}\n", name, desc));
+                        }
                     }
                     return ExecutionResult {
                         exit_code: EXIT_SUCCESS,
@@ -259,8 +317,21 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
             }
         }
         IpcResponse::Status(status) => {
+            let overlay = match transport.transact(&IpcRequest::GetOverlayTelemetry) {
+                Ok(IpcResponse::OverlayTelemetry(tel)) => Some(tel),
+                _ => None,
+            };
+            let verbose = matches!(cli.command, Commands::Status { verbose: true });
+
             if cli.json {
-                let out = CliOutput::ok(status);
+                #[derive(serde::Serialize)]
+                struct StatusWithOverlay {
+                    #[serde(flatten)]
+                    status: FilterStatusDto,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    overlay: Option<OverlayTelemetryDto>,
+                }
+                let out = CliOutput::ok(StatusWithOverlay { status, overlay });
                 ExecutionResult {
                     exit_code: EXIT_SUCCESS,
                     message: serde_json::to_string_pretty(&out).unwrap_or_default(),
@@ -293,6 +364,26 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                     "  Thaw Counter     : {} reboots remaining\n",
                     status.thaw_reboots_remaining
                 ));
+                if verbose {
+                    table.push_str(&format!(
+                        "  Service Uptime   : {} seconds\n",
+                        status.uptime_seconds
+                    ));
+                }
+                if let Some(tel) = overlay {
+                    table.push_str("\n[OVERLAY TELEMETRY]\n");
+                    table.push_str(&format!("  Usage            : {:.1}%\n", tel.usage_percentage));
+                    table.push_str(&format!(
+                        "  Tier 1 RAM       : {} MB / {} MB\n",
+                        tel.tier1_ram_used_bytes / (1024 * 1024),
+                        tel.tier1_ram_max_bytes / (1024 * 1024)
+                    ));
+                    table.push_str(&format!(
+                        "  Tier 2 Disk      : {} MB / {} MB\n",
+                        tel.tier2_disk_used_bytes / (1024 * 1024),
+                        tel.tier2_disk_max_bytes / (1024 * 1024)
+                    ));
+                }
                 table.push_str("\n[PROTECTED VOLUMES]\n");
                 table.push_str("  Drive   Status      Exclusions\n");
                 table.push_str("  -----   ---------   ----------\n");
@@ -534,6 +625,8 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
         IpcResponse::Error { code, message } => {
             let exit_code = if code == 0x80070070 {
                 EXIT_OVERLAY_FULL
+            } else if code == 401 {
+                EXIT_AUTH_FAILED
             } else {
                 EXIT_GENERAL_ERROR
             };
@@ -550,10 +643,10 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
 fn map_transport_error(json: bool, err: OuwfError) -> ExecutionResult {
     match err {
         OuwfError::IpcTransport(msg) => format_error(json, EXIT_IPC_UNAVAILABLE, msg),
-        OuwfError::AuthenticationFailed => format_error(
+        OuwfError::AuthenticationFailed | OuwfError::AccountLockedOut => format_error(
             json,
             EXIT_AUTH_FAILED,
-            "Authentication failed: invalid passphrase".into(),
+            format!("{err}"),
         ),
         OuwfError::OverlayExhausted => format_error(
             json,

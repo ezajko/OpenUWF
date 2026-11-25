@@ -37,7 +37,10 @@ fn test_status_command_mock_execution() {
 
     assert_eq!(result.exit_code, EXIT_SUCCESS);
     assert!(result.message.contains("FROZEN (Protected)"));
-    assert_eq!(transport.recorded_requests, vec![IpcRequest::GetStatus]);
+    assert_eq!(
+        transport.recorded_requests,
+        vec![IpcRequest::GetStatus, IpcRequest::GetOverlayTelemetry]
+    );
 }
 
 #[test]
@@ -187,4 +190,56 @@ fn test_lock_check_mock_execution() {
     assert_eq!(result.exit_code, EXIT_SUCCESS);
     assert!(result.message.contains("[PASS] ALL CHECKS PASSED"));
     assert!(result.message.contains("NetworkCheck"));
+}
+
+#[test]
+fn test_thaw_zero_reboots_rejected() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "thaw", "--reboots", "0"]).unwrap();
+    let mut transport = MockIpcTransport::new(Vec::new());
+
+    let result = execute_command(&cli, &mut transport);
+    assert_eq!(result.exit_code, EXIT_INVALID_ARGUMENT);
+    assert!(result.message.contains("greater than 0"));
+}
+
+#[test]
+fn test_status_includes_overlay_telemetry() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "--json", "status", "--verbose"]).unwrap();
+    let status_dto = FilterStatusDto {
+        backend_type: String::from("MockBackend"),
+        is_currently_protected: true,
+        is_next_boot_protected: true,
+        thaw_reboots_remaining: 0,
+        uptime_seconds: 300,
+        volumes: Vec::new(),
+    };
+    let overlay_dto = openuwf_protocol::OverlayTelemetryDto {
+        overlay_type: 2,
+        tier1_ram_used_bytes: 128 * 1024 * 1024,
+        tier1_ram_max_bytes: 1024 * 1024 * 1024,
+        tier2_disk_used_bytes: 0,
+        tier2_disk_max_bytes: 20 * 1024 * 1024 * 1024,
+        usage_percentage: 12.5,
+        warning_threshold_percent: 80,
+        critical_threshold_percent: 92,
+    };
+
+    let mut transport = MockIpcTransport::new(vec![
+        Ok(IpcResponse::Status(status_dto)),
+        Ok(IpcResponse::OverlayTelemetry(overlay_dto)),
+    ]);
+    let result = execute_command(&cli, &mut transport);
+
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    assert!(result.message.contains("\"overlay\""));
+    assert!(result.message.contains("12.5"));
+}
+
+#[test]
+fn test_account_locked_out_exit_code() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "--password", "bad", "status"]).unwrap();
+    let mut transport = MockIpcTransport::new(vec![Err(OuwfError::AccountLockedOut)]);
+
+    let result = execute_command(&cli, &mut transport);
+    assert_eq!(result.exit_code, EXIT_AUTH_FAILED);
 }

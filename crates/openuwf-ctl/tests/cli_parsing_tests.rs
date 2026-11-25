@@ -91,13 +91,22 @@ fn test_cli_parse_commit_and_exclude() {
 
 #[test]
 fn test_cli_parse_maintenance_and_exam() {
-    let maint_args = vec!["ouwfctl", "maintenance", "run", "--profile", "lab-base-dev"];
+    let maint_args = vec![
+        "ouwfctl",
+        "maintenance",
+        "run",
+        "--profile",
+        "lab-base-dev",
+        "--timeout",
+        "900",
+    ];
     let cli = Cli::try_parse_from(maint_args).expect("Maintenance parse failed");
     match cli.command {
         Commands::Maintenance(args) => assert_eq!(
             args.action,
             MaintenanceAction::Run {
                 profile: String::from("lab-base-dev"),
+                timeout: Some(900),
             }
         ),
         _ => panic!("Expected maintenance command"),

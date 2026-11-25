@@ -363,3 +363,36 @@ fn test_control_device_swap_and_superblock_ioctls() {
         _ => panic!("expected Complete"),
     }
 }
+
+#[test]
+fn test_power_irp_only_blocks_hibernate_when_frozen() {
+    use openuwf_driver::device::ProtectionState;
+    use openuwf_driver::dispatch::{
+        should_suppress_power_irp, IRP_MN_SET_POWER, POWER_SYSTEM_HIBERNATE,
+    };
+
+    // Frozen + SetPower + Hibernate => suppress
+    assert!(should_suppress_power_irp(
+        ProtectionState::Frozen,
+        IRP_MN_SET_POWER,
+        POWER_SYSTEM_HIBERNATE
+    ));
+    // Frozen + SetPower + S3 Sleep (3) => allow
+    assert!(!should_suppress_power_irp(
+        ProtectionState::Frozen,
+        IRP_MN_SET_POWER,
+        3
+    ));
+    // Frozen + QueryPower (0x03) + Hibernate => allow
+    assert!(!should_suppress_power_irp(
+        ProtectionState::Frozen,
+        0x03,
+        POWER_SYSTEM_HIBERNATE
+    ));
+    // Thawed + SetPower + Hibernate => allow
+    assert!(!should_suppress_power_irp(
+        ProtectionState::Thawed,
+        IRP_MN_SET_POWER,
+        POWER_SYSTEM_HIBERNATE
+    ));
+}

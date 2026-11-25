@@ -16,7 +16,7 @@ fn main() {
     let result = execute_command(&cli, &mut transport);
 
     if !result.message.is_empty() {
-        if result.exit_code == 0 {
+        if cli.json || result.exit_code == 0 {
             println!("{}", result.message);
         } else {
             eprintln!("{}", result.message);

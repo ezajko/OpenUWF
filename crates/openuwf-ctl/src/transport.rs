@@ -2,6 +2,8 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 #[cfg(windows)]
 use openuwf_protocol::{
     decode_header, decode_payload, encode_frame, IpcMessageType, OUWF_IPC_FRAME_HEADER_SIZE,
@@ -17,6 +19,7 @@ pub trait IpcTransport: Send + Sync {
 pub struct NamedPipeTransport {
     pub pipe_path: String,
     pub timeout_secs: u64,
+    seq: AtomicU32,
 }
 
 impl NamedPipeTransport {
@@ -24,12 +27,14 @@ impl NamedPipeTransport {
         Self {
             pipe_path,
             timeout_secs,
+            seq: AtomicU32::new(1),
         }
     }
 }
 
 impl IpcTransport for NamedPipeTransport {
     fn transact(&mut self, request: &IpcRequest) -> Result<IpcResponse, OuwfError> {
+        let seq_id = self.seq.fetch_add(1, Ordering::Relaxed);
         #[cfg(windows)]
         {
             use std::fs::OpenOptions;
@@ -46,7 +51,7 @@ impl IpcTransport for NamedPipeTransport {
                     ))
                 })?;
 
-            let frame = encode_frame(IpcMessageType::Request, 1, request)?;
+            let frame = encode_frame(IpcMessageType::Request, seq_id, request)?;
             pipe.write_all(&frame).map_err(|e| {
                 OuwfError::IpcTransport(format!("Failed to write request: {}", e))
             })?;
@@ -69,7 +74,7 @@ impl IpcTransport for NamedPipeTransport {
         }
         #[cfg(not(windows))]
         {
-            let _ = (request, self.timeout_secs);
+            let _ = (request, self.timeout_secs, seq_id);
             Err(OuwfError::IpcTransport(format!(
                 "Named pipes are only available natively on Windows. Target pipe was: '{}'",
                 self.pipe_path

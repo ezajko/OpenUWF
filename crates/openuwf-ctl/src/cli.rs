@@ -210,6 +210,8 @@ pub enum MaintenanceAction {
             help = "Profile or meta-package name to execute"
         )]
         profile: String,
+        #[arg(long, help = "Optional execution timeout override in seconds")]
+        timeout: Option<u64>,
     },
 }
 

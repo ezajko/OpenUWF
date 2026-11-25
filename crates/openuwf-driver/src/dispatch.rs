@@ -16,6 +16,10 @@ pub const STATUS_NOT_SUPPORTED: u32 = 0xC00000BB;
 pub const STATUS_DISK_FULL: u32 = 0xC000007F;
 pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC0000023;
 
+// Windows NT Power IRP Constants
+pub const IRP_MN_SET_POWER: u8 = 0x02;
+pub const POWER_SYSTEM_HIBERNATE: u32 = 4;
+
 /// Windows NT IRP Major Function Codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IrpMajorFunction {
@@ -23,10 +27,22 @@ pub enum IrpMajorFunction {
     Close = 0x02,
     Read = 0x03,
     Write = 0x04,
+    FlushBuffers = 0x09,
     DeviceControl = 0x0E,
     Cleanup = 0x12,
     Power = 0x16,
     Pnp = 0x1B,
+}
+
+/// Evaluates whether a Power IRP should be suppressed (strictly `IRP_MN_SET_POWER` + `PowerSystemHibernate` while Frozen).
+pub fn should_suppress_power_irp(
+    state: ProtectionState,
+    minor_function: u8,
+    system_power_state: u32,
+) -> bool {
+    state == ProtectionState::Frozen
+        && minor_function == IRP_MN_SET_POWER
+        && system_power_state == POWER_SYSTEM_HIBERNATE
 }
 
 /// The resolution action determined by the dispatch engine.
@@ -325,8 +341,9 @@ where
     R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
 {
     match major_function {
+        IrpMajorFunction::FlushBuffers => DispatchAction::PassThrough,
         IrpMajorFunction::Power => {
-            if vol.state == ProtectionState::Frozen {
+            if should_suppress_power_irp(vol.state, IRP_MN_SET_POWER, POWER_SYSTEM_HIBERNATE) {
                 DispatchAction::Complete {
                     status: STATUS_NOT_SUPPORTED,
                     information: 0,
