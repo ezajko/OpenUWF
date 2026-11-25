@@ -15,7 +15,7 @@ To ensure compliance with the OpenUWF Operational Invariants:
 1. **Zero Hardcoding:** All communication endpoints, buffer sizes, timeouts, thresholds, and limits are declared via typed, validated configuration structures.
 2. **Deterministic ABI (`#[repr(C)]`):** All structures exchanged across the user-to-kernel boundary (Win32 IOCTLs) feature explicit field alignment, natural padding, and compile-time size/alignment assertions.
 3. **`#[no_std]` Native:** The core protocol definitions must compile under `#![no_std]` to permit direct consumption by the Ring 0 kernel filter driver (`openuwf-driver`).
-4. **Framed & Type-Safe IPC:** Named Pipe communication between Session 0 (`OpenUWFService.exe`) and user sessions (`ouwfctl.exe`, `OpenUWF-UI.exe`) uses a fixed 16-byte frame header combined with high-performance `postcard` binary payload serialization.
+4. **Framed & Type-Safe IPC:** Named Pipe communication between Session 0 (`OpenUWFService.exe`) and user sessions (`ouwfctl.exe`, `OpenUWF-UI.exe`) uses a fixed 16-byte frame header combined with `postcard` binary payload serialization.
 
 ---
 

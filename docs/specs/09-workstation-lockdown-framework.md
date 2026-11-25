@@ -57,7 +57,7 @@ The Lockdown Framework is managed in Session 0 by `OpenUWFService.exe` and coord
 ## 3. Subdomain Specifications & Enforcement Mechanics
 
 ### 3.1 Subdomain 1.1: Network Containment Engine (WFP)
-Enforces Layer 3 and Layer 4 stateful packet inspection in pure Rust using the Windows Filtering Platform (`fwpmu.dll`).
+Enforces Layer 3 and Layer 4 stateful packet inspection using the Windows Filtering Platform (`fwpmu.dll`).
 
 1. **Traffic Filter Modes:**
    - `AllowAll`: Engine is dormant.

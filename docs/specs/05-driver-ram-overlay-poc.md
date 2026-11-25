@@ -9,7 +9,7 @@
 
 ## 1. Overview & Objectives
 
-This specification defines the architecture, device stack placement, memory layout, I/O dispatching, and safety invariants for **`openuwf.sys`**, the pure Rust Ring 0 kernel driver for OpenUWF.
+This specification defines the architecture, device stack placement, memory layout, I/O dispatching, and safety invariants for **`openuwf.sys`**, the Ring 0 kernel driver for OpenUWF.
 
 ### Milestone 2 Scope
 Milestone 2 delivers a **RAM-Only Proof-of-Concept (PoC)** driver targeting non-system test volumes (e.g. partition `D:`).

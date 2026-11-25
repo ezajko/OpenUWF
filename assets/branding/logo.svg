@@ -23,11 +23,11 @@
           font-size="48" 
           font-weight="800" 
           letter-spacing="-0.5">
-      <tspan fill="#F4F4F5">Open</tspan><tspan fill="#38BDF8">UWF</tspan>
+      <tspan fill="#0284C7">Open</tspan><tspan fill="#38BDF8">UWF</tspan>
     </text>
 
     <text x="2" y="74" 
-          fill="#A1A1AA" 
+          fill="#64748B" 
           font-family="'Segoe UI', -apple-system, sans-serif" 
           font-size="14.5" 
           font-weight="500" 
@@ -36,11 +36,11 @@
     </text>
 
     <text x="2" y="102" 
-          fill="#71717A" 
+          fill="#64748B" 
           font-family="'Consolas', monospace" 
           font-size="11" 
           font-weight="600">
-      Pure Rust • Ring 0 Driver • Windows Pro &amp; Home
+      Ring 0 Volume Filter • Windows 10 &amp; 11
     </text>
   </g>
 </svg>

@@ -43,7 +43,7 @@ impl Default for EnvironmentGuardStatus {
     }
 }
 
-/// Pure Rust Environmental & Hardware Privacy Guard Engine.
+/// Environmental & Hardware Privacy Guard Engine.
 ///
 /// Controls audio capture endpoints (IAudioEndpointVolume), limits output volume,
 /// and prevents power standby / sleep interruptions (SetThreadExecutionState).

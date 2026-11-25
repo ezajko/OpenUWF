@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
     name = "ouwfctl",
     version,
     about = "OpenUWF Administrative Command-Line Interface",
-    long_about = "High-performance, pure Rust CLI utility for administering the OpenUWF workstation immutability suite."
+    long_about = "Administrative CLI utility for OpenUWF write filtering and workstation lockdown."
 )]
 pub struct Cli {
     #[arg(
