@@ -18,7 +18,10 @@ use openuwf_service::{ConfigStore, OpenUwfService};
     long_about = "Windows Service engine providing write filter orchestration, watchdog monitoring, and Named Pipe IPC."
 )]
 struct Args {
-    #[arg(long, help = "Run service interactively in console mode instead of under SCM")]
+    #[arg(
+        long,
+        help = "Run service interactively in console mode instead of under SCM"
+    )]
     console: bool,
 
     #[arg(long, help = "Use in-memory mock backend instead of live WMI/driver")]
@@ -45,10 +48,16 @@ fn main() {
     if args.init_config {
         let default_cfg = openuwf_protocol::OpenUwfConfig::default();
         if let Err(e) = ConfigStore::save_atomic(&config_path, &default_cfg) {
-            eprintln!("[ERROR] Failed to initialize config at '{}': {e}", config_path.display());
+            eprintln!(
+                "[ERROR] Failed to initialize config at '{}': {e}",
+                config_path.display()
+            );
             std::process::exit(1);
         }
-        println!("[INFO] Initialized configuration at '{}'.", config_path.display());
+        println!(
+            "[INFO] Initialized configuration at '{}'.",
+            config_path.display()
+        );
         return;
     }
 
@@ -65,7 +74,10 @@ fn main() {
 
     let service = OpenUwfService::new(config, args.mock);
 
-    println!("[INFO] OpenUWF Service initialized (config: {}).", config_path.display());
+    println!(
+        "[INFO] OpenUWF Service initialized (config: {}).",
+        config_path.display()
+    );
     println!(
         "[INFO] Mode: {}",
         if args.console {

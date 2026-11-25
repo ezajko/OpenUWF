@@ -11,8 +11,8 @@ pub mod transport;
 
 pub use cli::{Cli, Commands};
 pub use executor::{
-    execute_command, ExecutionResult, EXIT_AUTH_FAILED, EXIT_GENERAL_ERROR,
-    EXIT_INVALID_ARGUMENT, EXIT_IPC_UNAVAILABLE, EXIT_OVERLAY_FULL, EXIT_SUCCESS,
+    execute_command, ExecutionResult, EXIT_AUTH_FAILED, EXIT_GENERAL_ERROR, EXIT_INVALID_ARGUMENT,
+    EXIT_IPC_UNAVAILABLE, EXIT_OVERLAY_FULL, EXIT_SUCCESS,
 };
 pub use output::{CliErrorOutput, CliOutput};
 pub use transport::{IpcTransport, MockIpcTransport, NamedPipeTransport};

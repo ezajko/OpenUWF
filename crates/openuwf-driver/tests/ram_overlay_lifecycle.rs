@@ -24,7 +24,11 @@ impl MockPhysicalDisk {
         }
     }
 
-    fn read_4k_block(&self, block_index: u64, out_buffer: &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError> {
+    fn read_4k_block(
+        &self,
+        block_index: u64,
+        out_buffer: &mut [u8; BLOCK_SIZE],
+    ) -> Result<(), CacheError> {
         let base_sector = block_index * 8;
         for i in 0..8 {
             let sector_lba = base_sector + i;
@@ -59,7 +63,7 @@ fn test_end_to_end_ram_overlay_lifecycle_and_instant_rollback() {
     let mut fido = VolumeFilterExtension::new(3, core::ptr::null_mut());
     fido.overlay_cache.configure(&OuwfOverlayConfigReq {
         magic: OUWF_PROTOCOL_MAGIC,
-        overlay_type: 1, // RAM-only
+        overlay_type: 1,                   // RAM-only
         tier1_max_bytes: 64 * 1024 * 1024, // 64 MB
         tier2_max_bytes: 0,
         warning_threshold_pct: 80,

@@ -64,19 +64,18 @@ impl StandardLockdownCoordinator {
     /// Constant-time verification of a break-glass secret against a configured secret or SHA-256 hex digest.
     fn verify_break_glass_secret(configured: &str, candidate: &str) -> bool {
         let candidate_hash: [u8; 32] = Sha256::digest(candidate.as_bytes()).into();
-        let expected_hash: [u8; 32] = if configured.len() == 64
-            && configured.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            let mut out = [0u8; 32];
-            for (idx, chunk) in configured.as_bytes().chunks_exact(2).enumerate() {
-                if let Ok(s) = std::str::from_utf8(chunk) {
-                    out[idx] = u8::from_str_radix(s, 16).unwrap_or(0);
+        let expected_hash: [u8; 32] =
+            if configured.len() == 64 && configured.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let mut out = [0u8; 32];
+                for (idx, chunk) in configured.as_bytes().chunks_exact(2).enumerate() {
+                    if let Ok(s) = std::str::from_utf8(chunk) {
+                        out[idx] = u8::from_str_radix(s, 16).unwrap_or(0);
+                    }
                 }
-            }
-            out
-        } else {
-            Sha256::digest(configured.as_bytes()).into()
-        };
+                out
+            } else {
+                Sha256::digest(configured.as_bytes()).into()
+            };
 
         let mut diff = 0u8;
         for (a, b) in expected_hash.iter().zip(candidate_hash.iter()) {
@@ -137,9 +136,7 @@ impl LockdownCoordinator for StandardLockdownCoordinator {
         // 1. Pre-Flight Verification
         let report = self.pre_flight.check_readiness(&profile)?;
         if !report.is_ready {
-            return Err(LockdownError::PreFlightFailed(
-                report.failed_checks().len(),
-            ));
+            return Err(LockdownError::PreFlightFailed(report.failed_checks().len()));
         }
 
         self.state = LockdownState::Validating {
@@ -311,7 +308,11 @@ impl LockdownCoordinator for StandardLockdownCoordinator {
         {
             if current_time_utc >= expires_at {
                 // Session expired: submit workspace before tearing down network & containment policies.
-                let profile_name = self.profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+                let profile_name = self
+                    .profile
+                    .as_ref()
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
                 let action = self
                     .profile
                     .as_ref()

@@ -128,8 +128,12 @@ impl UdpTelemetryBeacon {
             }
         }
 
-        if self.config.unicast_targets.is_empty() && !self.config.multicast_group.trim().is_empty() {
-            let addr = format!("{}:{}", self.config.multicast_group, self.config.beacon_port);
+        if self.config.unicast_targets.is_empty() && !self.config.multicast_group.trim().is_empty()
+        {
+            let addr = format!(
+                "{}:{}",
+                self.config.multicast_group, self.config.beacon_port
+            );
             socket.send_to(&payload, &addr).map_err(|e| {
                 OuwfError::IpcTransport(format!(
                     "Failed to send multicast UDP heartbeat to '{addr}': {e}"
@@ -221,7 +225,11 @@ impl SignatureVerifier for KeyedSha256Verifier {
             return false;
         }
         let mut diff = 0u8;
-        for (a, b) in expected.as_bytes().iter().zip(envelope.signature_hex.as_bytes()) {
+        for (a, b) in expected
+            .as_bytes()
+            .iter()
+            .zip(envelope.signature_hex.as_bytes())
+        {
             diff |= a ^ b;
         }
         diff == 0

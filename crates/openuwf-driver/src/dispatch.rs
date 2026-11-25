@@ -396,10 +396,16 @@ where
             }
 
             // If reading a single aligned 4 KB block and it hits in cache, complete directly
-            if sector_count == 8 && starting_lba.sector_offset_in_block() == 0 && buffer.len() >= BLOCK_SIZE {
+            if sector_count == 8
+                && starting_lba.sector_offset_in_block() == 0
+                && buffer.len() >= BLOCK_SIZE
+            {
                 let block_idx = starting_lba.to_block_index();
                 let mut block_buf = [0u8; BLOCK_SIZE];
-                match vol.overlay_cache.read_block(block_idx, &mut block_buf, disk_reader) {
+                match vol
+                    .overlay_cache
+                    .read_block(block_idx, &mut block_buf, disk_reader)
+                {
                     Ok(crate::cache::CacheLookup::HitRam)
                     | Ok(crate::cache::CacheLookup::HitDisk { .. }) => {
                         buffer[..BLOCK_SIZE].copy_from_slice(&block_buf);
@@ -438,7 +444,10 @@ mod tests {
         );
 
         match action {
-            DispatchAction::Complete { status, information } => {
+            DispatchAction::Complete {
+                status,
+                information,
+            } => {
                 assert_eq!(status, STATUS_SUCCESS);
                 assert_eq!(information, 64);
                 let reply = unsafe { &*(out_buf.as_ptr() as *const OuwfStatusReply) };

@@ -68,7 +68,9 @@ pub struct DRIVER_OBJECT {
     pub driver_init: *mut c_void,
     pub driver_start_io: *mut c_void,
     pub driver_unload: Option<unsafe extern "system" fn(driver_object: *mut DRIVER_OBJECT)>,
-    pub major_function: [Option<unsafe extern "system" fn(device_object: PDEVICE_OBJECT, irp: *mut c_void) -> NTSTATUS>; 28],
+    pub major_function: [Option<
+        unsafe extern "system" fn(device_object: PDEVICE_OBJECT, irp: *mut c_void) -> NTSTATUS,
+    >; 28],
 }
 
 pub type PDRIVER_OBJECT = *mut DRIVER_OBJECT;
@@ -179,7 +181,11 @@ mod tests {
             driver_size: 0,
             driver_section: core::ptr::null_mut(),
             driver_extension: core::ptr::null_mut(),
-            driver_name: UNICODE_STRING { length: 0, maximum_length: 0, buffer: core::ptr::null_mut() },
+            driver_name: UNICODE_STRING {
+                length: 0,
+                maximum_length: 0,
+                buffer: core::ptr::null_mut(),
+            },
             hardware_database: core::ptr::null_mut(),
             fast_io_dispatch: core::ptr::null_mut(),
             driver_init: core::ptr::null_mut(),

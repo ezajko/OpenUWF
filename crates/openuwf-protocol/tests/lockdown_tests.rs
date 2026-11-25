@@ -24,20 +24,14 @@ fn test_network_policy_validation_boundary_conditions() {
     net.mode = TrafficFilterMode::BlockAllExceptWhitelist;
     net.allowed_hosts.clear();
     net.allowed_subnets.clear();
-    assert!(matches!(
-        net.validate(),
-        Err(ConfigError::InvalidValue(_))
-    ));
+    assert!(matches!(net.validate(), Err(ConfigError::InvalidValue(_))));
 
     net.allowed_hosts.push(String::from("lms.university.edu"));
     assert!(net.validate().is_ok());
 
     // Empty host in list fails validation
     net.allowed_hosts.push(String::new());
-    assert!(matches!(
-        net.validate(),
-        Err(ConfigError::InvalidValue(_))
-    ));
+    assert!(matches!(net.validate(), Err(ConfigError::InvalidValue(_))));
 }
 
 #[test]
@@ -61,12 +55,18 @@ fn test_peripheral_policy_defaults_and_validation() {
 #[test]
 fn test_peripheral_policy_device_id_whitelisting_and_blacklisting() {
     let mut periph = PeripheralPolicy::default();
-    periph.allowed_device_ids.push(String::from("USB\\VID_0781*"));
-    periph.blocked_device_ids.push(String::from("USB\\VID_16C0*"));
+    periph
+        .allowed_device_ids
+        .push(String::from("USB\\VID_0781*"));
+    periph
+        .blocked_device_ids
+        .push(String::from("USB\\VID_16C0*"));
 
     assert!(periph.is_device_permitted("USB\\VID_0781&PID_5583\\123", Some(USB_CLASS_MASS_STORAGE)));
     assert!(!periph.is_device_permitted("USB\\VID_16C0&PID_05DF\\456", Some(USB_CLASS_HID)));
-    assert!(!periph.is_device_permitted("USB\\VID_9999&PID_1111\\789", Some(USB_CLASS_MASS_STORAGE)));
+    assert!(
+        !periph.is_device_permitted("USB\\VID_9999&PID_1111\\789", Some(USB_CLASS_MASS_STORAGE))
+    );
     assert!(periph.is_device_permitted("USB\\VID_9999&PID_1111\\789", Some(USB_CLASS_HID)));
 }
 
@@ -77,10 +77,7 @@ fn test_execution_policy_allowlist_requirement() {
 
     exec.mode = ExecutionContainmentMode::AllowlistOnly;
     exec.binaries.clear();
-    assert!(matches!(
-        exec.validate(),
-        Err(ConfigError::InvalidValue(_))
-    ));
+    assert!(matches!(exec.validate(), Err(ConfigError::InvalidValue(_))));
 
     exec.binaries.push(MonitoredBinary {
         executable_name: String::from("msedge.exe"),
@@ -130,10 +127,7 @@ fn test_environment_policy_volume_boundary() {
     assert!(env.validate().is_ok());
 
     env.max_audio_output_volume_pct = Some(150);
-    assert!(matches!(
-        env.validate(),
-        Err(ConfigError::InvalidValue(_))
-    ));
+    assert!(matches!(env.validate(), Err(ConfigError::InvalidValue(_))));
 
     env.max_audio_output_volume_pct = Some(80);
     assert!(env.validate().is_ok());
@@ -263,19 +257,32 @@ fn test_toml_deserialization_full_profile() {
         tick_interval_seconds = 1
     "#;
 
-    let profile: LockdownProfile = toml::from_str(toml_str).expect("Failed to deserialize TOML profile");
+    let profile: LockdownProfile =
+        toml::from_str(toml_str).expect("Failed to deserialize TOML profile");
     assert_eq!(profile.name, "academic-exam");
-    assert_eq!(profile.network.mode, TrafficFilterMode::BlockAllExceptWhitelist);
+    assert_eq!(
+        profile.network.mode,
+        TrafficFilterMode::BlockAllExceptWhitelist
+    );
     assert_eq!(profile.network.allowed_hosts.len(), 2);
-    assert_eq!(profile.peripherals.display_policy, DisplayTopologyPolicy::EnforceSingleDisplay);
-    assert_eq!(profile.execution.mode, ExecutionContainmentMode::AllowlistOnly);
+    assert_eq!(
+        profile.peripherals.display_policy,
+        DisplayTopologyPolicy::EnforceSingleDisplay
+    );
+    assert_eq!(
+        profile.execution.mode,
+        ExecutionContainmentMode::AllowlistOnly
+    );
     assert_eq!(profile.execution.binaries.len(), 1);
     assert_eq!(profile.execution.binaries[0].executable_name, "msedge.exe");
     assert!(profile.desktop.enable_watermark);
     assert!(profile.workspace.enabled);
     assert!(profile.updates.block_windows_update);
     assert_eq!(profile.session.duration_minutes, 90);
-    assert_eq!(profile.session.break_glass_auth, BreakGlassAuthMethod::ProctorPin);
+    assert_eq!(
+        profile.session.break_glass_auth,
+        BreakGlassAuthMethod::ProctorPin
+    );
     assert!(profile.validate().is_ok());
 }
 

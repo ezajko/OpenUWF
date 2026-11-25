@@ -7,10 +7,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use openuwf_protocol::lockdown::{LockdownProfile, LockdownState};
-use openuwf_protocol::OpenUwfConfig;
 use crate::backend::WriteFilterBackend;
 use crate::lockdown::{LockdownCoordinator, PreFlightChecker};
+use openuwf_protocol::lockdown::{LockdownProfile, LockdownState};
+use openuwf_protocol::OpenUwfConfig;
 
 // WMI Status Codes & HRESULTs
 pub const WBEM_S_NO_ERROR: u32 = 0;
@@ -147,7 +147,10 @@ impl OpenUwfWmiDispatcher {
                 Ok(instances)
             }
             "UWF_Overlay" => {
-                let telemetry = self.backend.get_overlay_telemetry().map_err(|_| WBEM_E_FAILED)?;
+                let telemetry = self
+                    .backend
+                    .get_overlay_telemetry()
+                    .map_err(|_| WBEM_E_FAILED)?;
                 Ok(vec![WmiInstance::Overlay(WmiOverlayInstance {
                     id: String::from("UWF_Overlay"),
                     tier1_ram_used_bytes: telemetry.tier1_ram_used_bytes,
@@ -273,11 +276,15 @@ impl OpenUwfWmiDispatcher {
         match class_name {
             "UWF_Filter" => match method_name {
                 "Enable" => {
-                    self.backend.set_protection(true, false).map_err(|_| WBEM_E_FAILED)?;
+                    self.backend
+                        .set_protection(true, false)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "Disable" => {
-                    self.backend.set_protection(false, false).map_err(|_| WBEM_E_FAILED)?;
+                    self.backend
+                        .set_protection(false, false)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "SetThawReboots" => {
@@ -285,12 +292,18 @@ impl OpenUwfWmiDispatcher {
                         Some(WmiValue::Uint32(val)) => *val,
                         _ => return Err(WBEM_E_INVALID_PARAMETER),
                     };
-                    self.backend.thaw_for_reboots(reboot_count).map_err(|_| WBEM_E_FAILED)?;
+                    self.backend
+                        .thaw_for_reboots(reboot_count)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "ResetSettings" => {
-                    self.backend.set_protection(true, false).map_err(|_| WBEM_E_FAILED)?;
-                    self.backend.thaw_for_reboots(0).map_err(|_| WBEM_E_FAILED)?;
+                    self.backend
+                        .set_protection(true, false)
+                        .map_err(|_| WBEM_E_FAILED)?;
+                    self.backend
+                        .thaw_for_reboots(0)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     if let Ok(exclusions) = self.backend.get_exclusions() {
                         for path in exclusions {
                             let _ = self.backend.remove_exclusion(&path);
@@ -305,20 +318,22 @@ impl OpenUwfWmiDispatcher {
                         .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
-                "RestartSystem" | "ShutdownSystem" => {
-                    Ok(WmiMethodResult::success())
-                }
+                "RestartSystem" | "ShutdownSystem" => Ok(WmiMethodResult::success()),
                 _ => Err(WBEM_E_INVALID_METHOD),
             },
             "UWF_Volume" => match method_name {
                 "Protect" => {
                     let drive = self.extract_drive_letter(params)?;
-                    self.backend.protect_volume(drive).map_err(|_| WBEM_E_FAILED)?;
+                    self.backend
+                        .protect_volume(drive)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "Unprotect" => {
                     let drive = self.extract_drive_letter(params)?;
-                    self.backend.unprotect_volume(drive).map_err(|_| WBEM_E_FAILED)?;
+                    self.backend
+                        .unprotect_volume(drive)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "CommitFile" => {
@@ -342,7 +357,9 @@ impl OpenUwfWmiDispatcher {
                         Some(WmiValue::String(s)) => s,
                         _ => return Err(WBEM_E_INVALID_PARAMETER),
                     };
-                    self.backend.add_exclusion(path).map_err(|_| WBEM_E_FAILED)?;
+                    self.backend
+                        .add_exclusion(path)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "RemoveExclusion" => {
@@ -350,13 +367,18 @@ impl OpenUwfWmiDispatcher {
                         Some(WmiValue::String(s)) => s,
                         _ => return Err(WBEM_E_INVALID_PARAMETER),
                     };
-                    self.backend.remove_exclusion(path).map_err(|_| WBEM_E_FAILED)?;
+                    self.backend
+                        .remove_exclusion(path)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "GetExclusions" => {
                     let exclusions = self.backend.get_exclusions().map_err(|_| WBEM_E_FAILED)?;
                     let mut out = HashMap::new();
-                    out.insert(String::from("ExcludedFiles"), WmiValue::StringArray(exclusions));
+                    out.insert(
+                        String::from("ExcludedFiles"),
+                        WmiValue::StringArray(exclusions),
+                    );
                     Ok(WmiMethodResult {
                         return_value: WBEM_S_NO_ERROR,
                         out_params: out,
@@ -370,7 +392,10 @@ impl OpenUwfWmiDispatcher {
                         Some(WmiValue::Uint32(v)) if *v <= 100 => *v as u8,
                         _ => return Err(WBEM_E_INVALID_PARAMETER),
                     };
-                    let telemetry = self.backend.get_overlay_telemetry().map_err(|_| WBEM_E_FAILED)?;
+                    let telemetry = self
+                        .backend
+                        .get_overlay_telemetry()
+                        .map_err(|_| WBEM_E_FAILED)?;
                     self.backend
                         .set_overlay_thresholds(pct, telemetry.critical_threshold_percent)
                         .map_err(|_| WBEM_E_FAILED)?;
@@ -381,7 +406,10 @@ impl OpenUwfWmiDispatcher {
                         Some(WmiValue::Uint32(v)) if *v <= 100 => *v as u8,
                         _ => return Err(WBEM_E_INVALID_PARAMETER),
                     };
-                    let telemetry = self.backend.get_overlay_telemetry().map_err(|_| WBEM_E_FAILED)?;
+                    let telemetry = self
+                        .backend
+                        .get_overlay_telemetry()
+                        .map_err(|_| WBEM_E_FAILED)?;
                     self.backend
                         .set_overlay_thresholds(telemetry.warning_threshold_percent, pct)
                         .map_err(|_| WBEM_E_FAILED)?;
@@ -463,7 +491,9 @@ impl OpenUwfWmiDispatcher {
                             .map_err(|_| WBEM_E_FAILED)?
                     } else {
                         let checker = crate::lockdown::StandardPreFlightChecker::new();
-                        checker.check_readiness(&profile).map_err(|_| WBEM_E_FAILED)?
+                        checker
+                            .check_readiness(&profile)
+                            .map_err(|_| WBEM_E_FAILED)?
                     };
 
                     let json = serde_json::to_string(&report).map_err(|_| WBEM_E_FAILED)?;

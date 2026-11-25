@@ -2,12 +2,10 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use std::sync::{Arc, Mutex};
 use sha2::{Digest, Sha256};
+use std::sync::{Arc, Mutex};
 
-use openuwf_protocol::{
-    FilterStatusDto, IpcRequest, IpcResponse, OverlayTelemetryDto, OuwfError,
-};
+use openuwf_protocol::{FilterStatusDto, IpcRequest, IpcResponse, OuwfError, OverlayTelemetryDto};
 
 use crate::config::UiConfig;
 

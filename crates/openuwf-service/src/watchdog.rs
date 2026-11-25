@@ -14,13 +14,8 @@ use crate::backend::WriteFilterBackend;
 #[derive(Debug, PartialEq)]
 pub enum WatchdogAction {
     Normal,
-    WarningToast {
-        usage_pct: f32,
-    },
-    CriticalRebootTrigger {
-        usage_pct: f32,
-        countdown_secs: u32,
-    },
+    WarningToast { usage_pct: f32 },
+    CriticalRebootTrigger { usage_pct: f32, countdown_secs: u32 },
 }
 
 pub struct OverlayWatchdog {
@@ -75,9 +70,7 @@ impl OverlayWatchdog {
         while !self.stop_signal.load(Ordering::SeqCst) {
             let action = self.evaluate_once();
             callback(action);
-            thread::sleep(Duration::from_millis(
-                self.watchdog_config.poll_interval_ms,
-            ));
+            thread::sleep(Duration::from_millis(self.watchdog_config.poll_interval_ms));
         }
     }
 }

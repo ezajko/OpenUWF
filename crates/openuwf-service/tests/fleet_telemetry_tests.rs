@@ -21,7 +21,9 @@ use openuwf_service::{
     ClientCertIdentity, KeyedSha256Verifier, MtlsManagementServer, ReplayGuard, UdpTelemetryBeacon,
 };
 
-fn build_test_beacon(cfg: TelemetryConfig) -> (Arc<MockWriteFilterBackend>, Arc<UdpTelemetryBeacon>) {
+fn build_test_beacon(
+    cfg: TelemetryConfig,
+) -> (Arc<MockWriteFilterBackend>, Arc<UdpTelemetryBeacon>) {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coordinator = Arc::new(Mutex::new(StandardLockdownCoordinator::new(
         Box::new(MockNetworkEngine::default()),
@@ -159,7 +161,9 @@ fn test_mtls_management_server_auth_and_dispatch() {
     ));
 
     // 3. Valid CN & valid signature succeeds
-    let res = server.handle_envelope(Some(&valid_cert), &env, now).unwrap();
+    let res = server
+        .handle_envelope(Some(&valid_cert), &env, now)
+        .unwrap();
     assert!(res.accepted);
     assert_eq!(*backend.thaw_reboots_remaining.read().unwrap(), 3);
 

@@ -192,7 +192,9 @@ pub fn encode_frame<T: Serialize>(
 }
 
 /// Decodes and validates the fixed 16-byte frame header from raw buffer bytes.
-pub fn decode_header(buffer: &[u8; OUWF_IPC_FRAME_HEADER_SIZE]) -> Result<IpcHeader, ProtocolError> {
+pub fn decode_header(
+    buffer: &[u8; OUWF_IPC_FRAME_HEADER_SIZE],
+) -> Result<IpcHeader, ProtocolError> {
     let magic = [buffer[0], buffer[1], buffer[2], buffer[3]];
     if magic != OUWF_IPC_MAGIC {
         return Err(ProtocolError::InvalidMagic);

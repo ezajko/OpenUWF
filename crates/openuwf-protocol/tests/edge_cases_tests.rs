@@ -14,7 +14,9 @@ use openuwf_protocol::{
 #[test]
 fn test_ipc_framing_hostile_and_boundary_inputs() {
     // Unknown/invalid message type in 16-byte header
-    let bad_type_hdr = [b'O', b'U', b'W', b'F', 1, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0];
+    let bad_type_hdr = [
+        b'O', b'U', b'W', b'F', 1, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
     assert!(matches!(
         decode_header(&bad_type_hdr),
         Err(ProtocolError::InvalidMessageType(_))
@@ -41,9 +43,8 @@ fn test_ipc_framing_hostile_and_boundary_inputs() {
 
     // Corrupt payload bytes on valid header
     let frame = encode_frame(IpcMessageType::Request, 99, &IpcRequest::GetStatus).unwrap();
-    let hdr_arr: [u8; OUWF_IPC_FRAME_HEADER_SIZE] = frame[..OUWF_IPC_FRAME_HEADER_SIZE]
-        .try_into()
-        .unwrap();
+    let hdr_arr: [u8; OUWF_IPC_FRAME_HEADER_SIZE] =
+        frame[..OUWF_IPC_FRAME_HEADER_SIZE].try_into().unwrap();
     let hdr = decode_header(&hdr_arr).unwrap();
     let corrupt_payload = vec![0xFFu8; hdr.payload_len as usize];
     assert!(decode_payload::<IpcRequest>(&hdr, &corrupt_payload).is_err());
@@ -107,7 +108,8 @@ fn test_lockdown_profile_edge_cases() {
     // Peripheral blacklist ALWAYS overrides whitelist
     let mut peri = PeripheralPolicy::default();
     peri.allowed_device_ids.push(String::from("HID\\VID_16C0*"));
-    peri.blocked_device_ids.push(String::from("HID\\VID_16C0&PID_0486"));
+    peri.blocked_device_ids
+        .push(String::from("HID\\VID_16C0&PID_0486"));
     assert!(!peri.is_device_permitted("HID\\VID_16C0&PID_0486", Some(0x03)));
     assert!(peri.is_device_permitted("HID\\VID_16C0&PID_0001", Some(0x03)));
 

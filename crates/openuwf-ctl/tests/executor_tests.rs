@@ -4,16 +4,13 @@
 
 use clap::Parser;
 
-use openuwf_protocol::{
-    FilterStatusDto, IpcRequest, IpcResponse, OuwfError, VolumeStatusDto,
-};
 use openuwf_ctl::cli::Cli;
 use openuwf_ctl::executor::{
-    execute_command, EXIT_AUTH_FAILED, EXIT_INVALID_ARGUMENT, EXIT_IPC_UNAVAILABLE,
-    EXIT_SUCCESS,
+    execute_command, EXIT_AUTH_FAILED, EXIT_INVALID_ARGUMENT, EXIT_IPC_UNAVAILABLE, EXIT_SUCCESS,
 };
 use openuwf_ctl::output::CliOutput;
 use openuwf_ctl::transport::MockIpcTransport;
+use openuwf_protocol::{FilterStatusDto, IpcRequest, IpcResponse, OuwfError, VolumeStatusDto};
 
 #[test]
 fn test_status_command_mock_execution() {
@@ -68,13 +65,8 @@ fn test_status_json_output_format() {
 
 #[test]
 fn test_auth_failure_exit_code() {
-    let cli = Cli::try_parse_from(vec![
-        "ouwfctl",
-        "--password",
-        "wrongpassword",
-        "enable",
-    ])
-    .unwrap();
+    let cli =
+        Cli::try_parse_from(vec!["ouwfctl", "--password", "wrongpassword", "enable"]).unwrap();
 
     let mut transport = MockIpcTransport::new(vec![Ok(IpcResponse::Error {
         code: 401,
@@ -173,7 +165,8 @@ fn test_lock_apply_mock_execution() {
 
 #[test]
 fn test_lock_check_mock_execution() {
-    let cli = Cli::try_parse_from(vec!["ouwfctl", "lock", "check", "--profile", "default"]).unwrap();
+    let cli =
+        Cli::try_parse_from(vec!["ouwfctl", "lock", "check", "--profile", "default"]).unwrap();
     let report = openuwf_protocol::lockdown::PreFlightReport::new(
         String::from("default"),
         vec![openuwf_protocol::lockdown::PreFlightCheckItem {

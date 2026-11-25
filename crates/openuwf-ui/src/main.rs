@@ -4,8 +4,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
 use clap::Parser;
+use std::sync::Arc;
 
 use openuwf_ui::{ApplicationWindow, UiConfig, UiController};
 
@@ -17,7 +17,10 @@ use openuwf_ui::{ApplicationWindow, UiConfig, UiController};
     long_about = "Stealth background daemon and native administrative console for OpenUWF."
 )]
 struct Args {
-    #[arg(long, help = "Immediately summon window rather than starting in stealth mode")]
+    #[arg(
+        long,
+        help = "Immediately summon window rather than starting in stealth mode"
+    )]
     show: bool,
 }
 

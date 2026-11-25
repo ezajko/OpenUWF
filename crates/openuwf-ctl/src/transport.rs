@@ -52,9 +52,8 @@ impl IpcTransport for NamedPipeTransport {
                 })?;
 
             let frame = encode_frame(IpcMessageType::Request, seq_id, request)?;
-            pipe.write_all(&frame).map_err(|e| {
-                OuwfError::IpcTransport(format!("Failed to write request: {}", e))
-            })?;
+            pipe.write_all(&frame)
+                .map_err(|e| OuwfError::IpcTransport(format!("Failed to write request: {}", e)))?;
             pipe.flush()
                 .map_err(|e| OuwfError::IpcTransport(format!("Failed to flush pipe: {}", e)))?;
 

@@ -44,7 +44,10 @@ fn test_coordinator_lifecycle_nominal_path() {
     let state = coordinator.current_state();
     assert!(state.is_locked());
     assert_eq!(state.active_profile_name(), Some("biology-midterm"));
-    assert_eq!(coordinator.active_profile().unwrap().name, "biology-midterm");
+    assert_eq!(
+        coordinator.active_profile().unwrap().name,
+        "biology-midterm"
+    );
 
     // Applying again while locked must fail with IllegalStateTransition
     assert!(matches!(
@@ -188,13 +191,19 @@ fn test_ipc_dispatcher_with_lockdown() {
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
     let coordinator = Arc::new(Mutex::new(create_test_coordinator()));
 
-    let dispatcher = IpcDispatcher::new(backend, maintenance, AuthConfig::default())
-        .with_lockdown(coordinator);
+    let dispatcher =
+        IpcDispatcher::new(backend, maintenance, AuthConfig::default()).with_lockdown(coordinator);
 
     // Query initial status
-    let status_resp = dispatcher.dispatch(&IpcRequest::QueryLockdownStatus).unwrap();
+    let status_resp = dispatcher
+        .dispatch(&IpcRequest::QueryLockdownStatus)
+        .unwrap();
     match status_resp {
-        IpcResponse::LockdownStatus { state, active_profile, .. } => {
+        IpcResponse::LockdownStatus {
+            state,
+            active_profile,
+            ..
+        } => {
             assert_eq!(state, LockdownState::Unlocked);
             assert_eq!(active_profile, None);
         }

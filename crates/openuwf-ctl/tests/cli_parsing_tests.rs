@@ -187,7 +187,13 @@ fn test_cli_parse_lock_commands() {
         _ => panic!("Expected lock check command"),
     }
 
-    let bg_args = vec!["ouwfctl", "lock", "break-glass", "--secret", "supersecretpin"];
+    let bg_args = vec![
+        "ouwfctl",
+        "lock",
+        "break-glass",
+        "--secret",
+        "supersecretpin",
+    ];
     let cli = Cli::try_parse_from(bg_args).expect("Lock break-glass parse failed");
     match cli.command {
         Commands::Lock(args) => assert_eq!(

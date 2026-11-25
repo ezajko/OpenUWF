@@ -37,7 +37,8 @@ fn load_or_create_profile(
     path_or_name: &str,
     duration_override: Option<u32>,
 ) -> Result<LockdownProfile, String> {
-    let default_profiles_dir = PathBuf::from(expand_system_path(&ServiceConfig::default().profiles_dir));
+    let default_profiles_dir =
+        PathBuf::from(expand_system_path(&ServiceConfig::default().profiles_dir));
     let repo_candidate = default_profiles_dir.join(if path_or_name.ends_with(".toml") {
         path_or_name.to_string()
     } else {
@@ -50,10 +51,20 @@ fn load_or_create_profile(
         toml::from_str::<LockdownProfile>(&content)
             .map_err(|e| format!("Failed to parse profile TOML in '{}': {}", path_or_name, e))?
     } else if repo_candidate.is_file() {
-        let content = std::fs::read_to_string(&repo_candidate)
-            .map_err(|e| format!("Failed to read profile file '{}': {}", repo_candidate.display(), e))?;
-        toml::from_str::<LockdownProfile>(&content)
-            .map_err(|e| format!("Failed to parse profile TOML in '{}': {}", repo_candidate.display(), e))?
+        let content = std::fs::read_to_string(&repo_candidate).map_err(|e| {
+            format!(
+                "Failed to read profile file '{}': {}",
+                repo_candidate.display(),
+                e
+            )
+        })?;
+        toml::from_str::<LockdownProfile>(&content).map_err(|e| {
+            format!(
+                "Failed to parse profile TOML in '{}': {}",
+                repo_candidate.display(),
+                e
+            )
+        })?
     } else {
         let mut p = LockdownProfile::default();
         p.name = path_or_name.to_string();
@@ -224,7 +235,10 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
             }
         },
         Commands::Maintenance(args) => match &args.action {
-            MaintenanceAction::Run { profile, timeout: _ } => IpcRequest::TriggerMaintenance {
+            MaintenanceAction::Run {
+                profile,
+                timeout: _,
+            } => IpcRequest::TriggerMaintenance {
                 profile_name: profile.clone(),
             },
         },
@@ -376,7 +390,10 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                 }
                 if let Some(tel) = overlay {
                     table.push_str("\n[OVERLAY TELEMETRY]\n");
-                    table.push_str(&format!("  Usage            : {:.1}%\n", tel.usage_percentage));
+                    table.push_str(&format!(
+                        "  Usage            : {:.1}%\n",
+                        tel.usage_percentage
+                    ));
                     table.push_str(&format!(
                         "  Tier 1 RAM       : {} MB / {} MB\n",
                         tel.tier1_ram_used_bytes / (1024 * 1024),
@@ -598,7 +615,10 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                     out.push_str("  OpenUWF Pre-Flight Compliance Verification\n");
                     out.push_str("================================================================================\n");
                 }
-                out.push_str(&format!("  Target Profile       : {}\n", report.profile_name));
+                out.push_str(&format!(
+                    "  Target Profile       : {}\n",
+                    report.profile_name
+                ));
                 out.push_str(&format!(
                     "  Readiness Status     : {}\n\n",
                     if report.is_ready {
@@ -647,11 +667,9 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
 fn map_transport_error(json: bool, err: OuwfError) -> ExecutionResult {
     match err {
         OuwfError::IpcTransport(msg) => format_error(json, EXIT_IPC_UNAVAILABLE, msg),
-        OuwfError::AuthenticationFailed | OuwfError::AccountLockedOut => format_error(
-            json,
-            EXIT_AUTH_FAILED,
-            format!("{err}"),
-        ),
+        OuwfError::AuthenticationFailed | OuwfError::AccountLockedOut => {
+            format_error(json, EXIT_AUTH_FAILED, format!("{err}"))
+        }
         OuwfError::OverlayExhausted => format_error(
             json,
             EXIT_OVERLAY_FULL,

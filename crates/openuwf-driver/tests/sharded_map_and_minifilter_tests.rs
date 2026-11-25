@@ -10,9 +10,7 @@ use openuwf_driver::cache::{OverlayCache, OverlayThresholdState};
 use openuwf_driver::minifilter::{MinifilterDecision, MinifilterExclusionTable};
 use openuwf_driver::radix::{CacheSlot, BLOCK_SIZE};
 use openuwf_driver::sharded_map::ShardedOverlayMap;
-use openuwf_protocol::ioctl::{
-    OuwfSwapConfigReq, OuwfSwapExtentDescriptor, OUWF_PROTOCOL_MAGIC,
-};
+use openuwf_protocol::ioctl::{OuwfSwapConfigReq, OuwfSwapExtentDescriptor, OUWF_PROTOCOL_MAGIC};
 
 #[test]
 fn test_sharded_map_concurrent_readers_and_writers() {
@@ -48,7 +46,9 @@ fn test_sharded_map_concurrent_readers_and_writers() {
                 let key = 100 + (t * 100) + i;
                 let mut data = [0u8; BLOCK_SIZE];
                 data[0] = (key & 0xFF) as u8;
-                let existing = m.upsert_ram_or_disk(key, &data, |_, _| Ok::<(), ()>(())).unwrap();
+                let existing = m
+                    .upsert_ram_or_disk(key, &data, |_, _| Ok::<(), ()>(()))
+                    .unwrap();
                 if existing.is_none() {
                     m.insert(key, CacheSlot::new_ram(&data));
                 }
@@ -159,7 +159,9 @@ fn test_minifilter_exclusions_and_swap_self_protection() {
     );
 
     // Live commit tracking
-    table.record_commit_file(r"C:\Windows\System32\drivers\etc\hosts").unwrap();
+    table
+        .record_commit_file(r"C:\Windows\System32\drivers\etc\hosts")
+        .unwrap();
     table.record_commit_deletion(r"C:\Temp\stale.tmp").unwrap();
     assert_eq!(table.committed_files().len(), 1);
     assert_eq!(table.committed_deletions().len(), 1);

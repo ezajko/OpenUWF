@@ -100,8 +100,7 @@ impl PreFlightChecker for StandardPreFlightChecker {
             message: if desktop_valid {
                 format!(
                     "Desktop policy valid (display affinity: {}, watermark: {})",
-                    profile.desktop.enable_display_affinity,
-                    profile.desktop.enable_watermark
+                    profile.desktop.enable_display_affinity, profile.desktop.enable_watermark
                 )
             } else {
                 String::from("Desktop policy configuration or watermark opacity is invalid")
@@ -140,8 +139,7 @@ impl PreFlightChecker for StandardPreFlightChecker {
             message: if update_valid {
                 format!(
                     "Update containment ready (block updates: {}, pause BITS: {})",
-                    profile.updates.block_windows_update,
-                    profile.updates.pause_bits_service
+                    profile.updates.block_windows_update, profile.updates.pause_bits_service
                 )
             } else {
                 String::from("Update containment policy is invalid")

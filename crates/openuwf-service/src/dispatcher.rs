@@ -218,8 +218,10 @@ impl IpcDispatcher {
                 let mut failed = self.failed_attempts.lock().unwrap();
                 *failed += 1;
                 if *failed >= self.auth_config.max_failed_attempts {
-                    self.lockout_until
-                        .store(now + self.auth_config.lockout_duration_seconds, Ordering::SeqCst);
+                    self.lockout_until.store(
+                        now + self.auth_config.lockout_duration_seconds,
+                        Ordering::SeqCst,
+                    );
                     return Err(OuwfError::AccountLockedOut);
                 }
                 return Err(OuwfError::AuthenticationFailed);

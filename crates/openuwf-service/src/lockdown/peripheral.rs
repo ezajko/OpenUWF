@@ -9,9 +9,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use openuwf_protocol::error::LockdownError;
-use openuwf_protocol::lockdown::{
-    DisplayTopologyPolicy, PeripheralPolicy, SessionViolation,
-};
+use openuwf_protocol::lockdown::{DisplayTopologyPolicy, PeripheralPolicy, SessionViolation};
 
 use super::traits::PeripheralControlEngine;
 
@@ -181,8 +179,7 @@ impl PnpPeripheralControlEngine {
                 return Ok(false);
             }
 
-            if p.display_policy == DisplayTopologyPolicy::EnforceSingleDisplay
-                && monitors.len() > 1
+            if p.display_policy == DisplayTopologyPolicy::EnforceSingleDisplay && monitors.len() > 1
             {
                 self.violations.lock().unwrap().push(SessionViolation {
                     timestamp_utc: Self::current_timestamp(),
@@ -244,7 +241,9 @@ impl PeripheralControlEngine for PnpPeripheralControlEngine {
 
         // 2. Evaluate already connected monitors
         let monitors = self.connected_monitors.lock().unwrap();
-        if policy.display_policy == DisplayTopologyPolicy::EnforceSingleDisplay && monitors.len() > 1 {
+        if policy.display_policy == DisplayTopologyPolicy::EnforceSingleDisplay
+            && monitors.len() > 1
+        {
             self.violations.lock().unwrap().push(SessionViolation {
                 timestamp_utc: Self::current_timestamp(),
                 subdomain: String::from("Peripherals"),

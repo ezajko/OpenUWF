@@ -40,7 +40,10 @@ fn test_workspace_manager_initialize_and_purge() {
 
     // Purge on exit
     mgr.purge_scratchpad(&policy).unwrap();
-    assert!(!temp_root.exists(), "Scratchpad directory must be purged on exit");
+    assert!(
+        !temp_root.exists(),
+        "Scratchpad directory must be purged on exit"
+    );
 }
 
 #[test]

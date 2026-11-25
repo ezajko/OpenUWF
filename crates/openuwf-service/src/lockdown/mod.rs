@@ -11,8 +11,8 @@ pub mod preflight;
 pub mod process;
 pub mod traits;
 pub mod update;
-pub mod workspace;
 pub mod wfp;
+pub mod workspace;
 
 pub use coordinator::StandardLockdownCoordinator;
 pub use desktop::{DesktopShellStatus, Win32DesktopShellEngine};
@@ -32,5 +32,5 @@ pub use update::{
     SERVICE_USOSVC, SERVICE_WUAUSERV, VAL_AU_OPTIONS, VAL_NO_AUTO_REBOOT_WITH_USERS,
     VAL_NO_AUTO_UPDATE,
 };
-pub use workspace::DefaultWorkspaceManager;
 pub use wfp::{CompiledFilterRule, FilterAction, WfpEngineStatus, WfpNetworkContainmentEngine};
+pub use workspace::DefaultWorkspaceManager;

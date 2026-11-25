@@ -24,10 +24,6 @@ pub use config::{
     AuthConfig, ExamConfig, MaintenanceConfig, MtlsConfig, OpenUwfConfig, OverlayConfig,
     ServiceConfig, TelemetryConfig, WatchdogConfig,
 };
-pub use telemetry::{
-    FleetHeartbeatPacket, RemoteCommandResult, RemoteFleetCommand, SignedCommandEnvelope,
-    FLEET_TELEMETRY_SCHEMA_VERSION,
-};
 pub use error::{ConfigError, LockdownError, OuwfError, ProtocolError};
 pub use ioctl::{
     crc32_ieee, ctl_code, OuwfAntiTamperReq, OuwfBasicReply, OuwfBootSuperblock, OuwfExtentReq,
@@ -51,4 +47,8 @@ pub use lockdown::{
     NetworkPolicy, PeripheralPolicy, PortRule, PostSessionAction, PreFlightCheckItem,
     PreFlightReport, SessionPolicy, SessionTickOutcome, SessionViolation, TrafficFilterMode,
     TransportProtocol, UpdatePolicy, WorkspacePolicy,
+};
+pub use telemetry::{
+    FleetHeartbeatPacket, RemoteCommandResult, RemoteFleetCommand, SignedCommandEnvelope,
+    FLEET_TELEMETRY_SCHEMA_VERSION,
 };

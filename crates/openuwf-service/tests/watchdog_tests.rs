@@ -58,10 +58,7 @@ fn test_watchdog_warning_toast_threshold() {
     );
 
     let action = watchdog.evaluate_once();
-    assert_eq!(
-        action,
-        WatchdogAction::WarningToast { usage_pct: 85.0 }
-    );
+    assert_eq!(action, WatchdogAction::WarningToast { usage_pct: 85.0 });
 }
 
 #[test]

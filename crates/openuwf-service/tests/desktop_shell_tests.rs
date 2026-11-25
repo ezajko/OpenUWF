@@ -4,8 +4,8 @@
 
 use openuwf_protocol::lockdown::DesktopPolicy;
 use openuwf_service::lockdown::desktop::{
-    Win32DesktopShellEngine, VK_ESCAPE, VK_F4, VK_LWIN, VK_RWIN, VK_SNAPSHOT, VK_SPACE,
-    VK_TAB, WDA_MONITOR, WDA_NONE,
+    Win32DesktopShellEngine, VK_ESCAPE, VK_F4, VK_LWIN, VK_RWIN, VK_SNAPSHOT, VK_SPACE, VK_TAB,
+    WDA_MONITOR, WDA_NONE,
 };
 use openuwf_service::lockdown::traits::DesktopShellEngine;
 
@@ -68,17 +68,15 @@ fn test_desktop_shell_watermark_rendering() {
 
     // Enabled watermark with template
     policy.enable_watermark = true;
-    policy.watermark_text_template = String::from("CONFIDENTIAL: {HOSTNAME} - {USERNAME} ({TIMESTAMP})");
+    policy.watermark_text_template =
+        String::from("CONFIDENTIAL: {HOSTNAME} - {USERNAME} ({TIMESTAMP})");
     assert!(engine.apply_policy(&policy).is_ok());
 
     let rendered = engine
         .render_watermark_text("LAB-PC-01", "Student01", 1700000000)
         .expect("Watermark should be rendered");
 
-    assert_eq!(
-        rendered,
-        "CONFIDENTIAL: LAB-PC-01 - Student01 (1700000000)"
-    );
+    assert_eq!(rendered, "CONFIDENTIAL: LAB-PC-01 - Student01 (1700000000)");
 }
 
 #[test]

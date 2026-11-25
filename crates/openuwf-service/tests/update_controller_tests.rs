@@ -43,10 +43,18 @@ fn test_update_controller_apply_and_clear_lifecycle() {
     assert!(status.reboot_notifications_suppressed);
 
     // Verify services marked for suspension
-    assert!(status.suspended_services.contains(&SERVICE_WUAUSERV.to_string()));
-    assert!(status.suspended_services.contains(&SERVICE_USOSVC.to_string()));
-    assert!(status.suspended_services.contains(&SERVICE_BITS.to_string()));
-    assert!(status.suspended_services.contains(&SERVICE_DOSVC.to_string()));
+    assert!(status
+        .suspended_services
+        .contains(&SERVICE_WUAUSERV.to_string()));
+    assert!(status
+        .suspended_services
+        .contains(&SERVICE_USOSVC.to_string()));
+    assert!(status
+        .suspended_services
+        .contains(&SERVICE_BITS.to_string()));
+    assert!(status
+        .suspended_services
+        .contains(&SERVICE_DOSVC.to_string()));
 
     // Verify registry overrides
     let reg_keys: Vec<&str> = status
@@ -87,7 +95,11 @@ fn test_update_controller_selective_policy() {
     assert!(!status.reboot_notifications_suppressed);
 
     assert_eq!(status.suspended_services.len(), 2);
-    assert!(status.suspended_services.contains(&SERVICE_WUAUSERV.to_string()));
-    assert!(status.suspended_services.contains(&SERVICE_USOSVC.to_string()));
+    assert!(status
+        .suspended_services
+        .contains(&SERVICE_WUAUSERV.to_string()));
+    assert!(status
+        .suspended_services
+        .contains(&SERVICE_USOSVC.to_string()));
     assert!(status.active_registry_overrides.is_empty());
 }

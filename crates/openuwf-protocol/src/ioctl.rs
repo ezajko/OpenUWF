@@ -29,29 +29,57 @@ pub const IOCTL_OUWF_GET_STATUS: u32 =
 pub const IOCTL_OUWF_GET_OVERLAY_STATS: u32 =
     ctl_code(FILE_DEVICE_OPENUWF, 0x801, METHOD_BUFFERED, FILE_READ_DATA);
 
-pub const IOCTL_OUWF_SET_NEXT_STATE: u32 =
-    ctl_code(FILE_DEVICE_OPENUWF, 0x802, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+pub const IOCTL_OUWF_SET_NEXT_STATE: u32 = ctl_code(
+    FILE_DEVICE_OPENUWF,
+    0x802,
+    METHOD_BUFFERED,
+    FILE_READ_WRITE_ACCESS,
+);
 
-pub const IOCTL_OUWF_SET_OVERLAY_CONFIG: u32 =
-    ctl_code(FILE_DEVICE_OPENUWF, 0x803, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+pub const IOCTL_OUWF_SET_OVERLAY_CONFIG: u32 = ctl_code(
+    FILE_DEVICE_OPENUWF,
+    0x803,
+    METHOD_BUFFERED,
+    FILE_READ_WRITE_ACCESS,
+);
 
-pub const IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT: u32 =
-    ctl_code(FILE_DEVICE_OPENUWF, 0x804, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+pub const IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT: u32 = ctl_code(
+    FILE_DEVICE_OPENUWF,
+    0x804,
+    METHOD_BUFFERED,
+    FILE_READ_WRITE_ACCESS,
+);
 
-pub const IOCTL_OUWF_COMMIT_EXTENTS: u32 =
-    ctl_code(FILE_DEVICE_OPENUWF, 0x805, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+pub const IOCTL_OUWF_COMMIT_EXTENTS: u32 = ctl_code(
+    FILE_DEVICE_OPENUWF,
+    0x805,
+    METHOD_BUFFERED,
+    FILE_READ_WRITE_ACCESS,
+);
 
-pub const IOCTL_OUWF_SET_ANTITAMPER: u32 =
-    ctl_code(FILE_DEVICE_OPENUWF, 0x806, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+pub const IOCTL_OUWF_SET_ANTITAMPER: u32 = ctl_code(
+    FILE_DEVICE_OPENUWF,
+    0x806,
+    METHOD_BUFFERED,
+    FILE_READ_WRITE_ACCESS,
+);
 
-pub const IOCTL_OUWF_SET_SWAP_EXTENTS: u32 =
-    ctl_code(FILE_DEVICE_OPENUWF, 0x807, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+pub const IOCTL_OUWF_SET_SWAP_EXTENTS: u32 = ctl_code(
+    FILE_DEVICE_OPENUWF,
+    0x807,
+    METHOD_BUFFERED,
+    FILE_READ_WRITE_ACCESS,
+);
 
 pub const IOCTL_OUWF_READ_SUPERBLOCK: u32 =
     ctl_code(FILE_DEVICE_OPENUWF, 0x808, METHOD_BUFFERED, FILE_READ_DATA);
 
-pub const IOCTL_OUWF_WRITE_SUPERBLOCK: u32 =
-    ctl_code(FILE_DEVICE_OPENUWF, 0x809, METHOD_BUFFERED, FILE_READ_WRITE_ACCESS);
+pub const IOCTL_OUWF_WRITE_SUPERBLOCK: u32 = ctl_code(
+    FILE_DEVICE_OPENUWF,
+    0x809,
+    METHOD_BUFFERED,
+    FILE_READ_WRITE_ACCESS,
+);
 
 /// Common response header returned for basic operations.
 #[repr(C)]
@@ -348,7 +376,7 @@ impl Default for OuwfBootSuperblock {
             reserved_flags: 0,
             swap_extent_count: 0,
             _padding: 0,
-            tier1_max_bytes: 1024 * 1024 * 1024, // 1 GB
+            tier1_max_bytes: 1024 * 1024 * 1024,      // 1 GB
             tier2_max_bytes: 20 * 1024 * 1024 * 1024, // 20 GB
             last_shutdown_timestamp: 0,
             _reserved: [0u8; 444],
@@ -407,4 +435,3 @@ impl OuwfBootSuperblock {
 
 const _: () = assert!(core::mem::size_of::<OuwfBootSuperblock>() == 512);
 const _: () = assert!(core::mem::align_of::<OuwfBootSuperblock>() == 8);
-

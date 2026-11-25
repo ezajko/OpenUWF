@@ -23,10 +23,10 @@ pub const LEGACY_MAX_INDEXED_BLOCKS: u64 = 1_048_576;
 pub static ALLOCATED_NONPAGED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Tag bit masks for 64-bit AtomicTaggedPtr (aligned to 16 bytes).
-pub const TAG_LEAF: usize = 0x1;    // Bit 0: 1 = leaf ArtLeaf, 0 = internal routing node
+pub const TAG_LEAF: usize = 0x1; // Bit 0: 1 = leaf ArtLeaf, 0 = internal routing node
 pub const TAG_DELETED: usize = 0x2; // Bit 1: 1 = logically deleted entry
-pub const TAG_FROZEN: usize = 0x4;  // Bit 2: 1 = frozen node undergoing migration/growth
-pub const TAG_EPOCH: usize = 0x8;   // Bit 3: epoch / version bit
+pub const TAG_FROZEN: usize = 0x4; // Bit 2: 1 = frozen node undergoing migration/growth
+pub const TAG_EPOCH: usize = 0x8; // Bit 3: epoch / version bit
 pub const TAG_MASK: usize = 0xF;
 pub const PTR_MASK: usize = !TAG_MASK;
 
@@ -70,7 +70,10 @@ pub struct BlockExtent {
 }
 
 /// Splits a linear sector range into 4 KB block extents.
-pub fn calculate_block_extents(starting_lba: SectorLba, sector_count: u64) -> alloc::vec::Vec<BlockExtent> {
+pub fn calculate_block_extents(
+    starting_lba: SectorLba,
+    sector_count: u64,
+) -> alloc::vec::Vec<BlockExtent> {
     if sector_count == 0 {
         return alloc::vec::Vec::new();
     }
@@ -904,7 +907,8 @@ impl RadixTree {
         if (root_val & PTR_MASK) == 0 {
             let leaf = ArtLeaf::new(block_index, slot);
             let leaf_raw = Box::into_raw(leaf);
-            self.root.store((leaf_raw as usize) | TAG_LEAF, Ordering::Release);
+            self.root
+                .store((leaf_raw as usize) | TAG_LEAF, Ordering::Release);
             self.dirty_count.fetch_add(1, Ordering::SeqCst);
             return Ok(());
         }
@@ -996,10 +1000,12 @@ impl RadixTree {
                     split_node.keys[0] = old_node_byte;
                     split_node.children[0].store(curr_tagged, Ordering::Relaxed);
                     split_node.keys[1] = new_key_byte;
-                    split_node.children[1].store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Relaxed);
+                    split_node.children[1]
+                        .store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Relaxed);
                 } else {
                     split_node.keys[0] = new_key_byte;
-                    split_node.children[0].store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Relaxed);
+                    split_node.children[0]
+                        .store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Relaxed);
                     split_node.keys[1] = old_node_byte;
                     split_node.children[1].store(curr_tagged, Ordering::Relaxed);
                 }
@@ -1030,7 +1036,8 @@ impl RadixTree {
                         let new_leaf = ArtLeaf::new(block_index, slot);
                         let new_leaf_raw = Box::into_raw(new_leaf);
                         unsafe {
-                            (*slot_ptr).store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Release);
+                            (*slot_ptr)
+                                .store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Release);
                         }
                         self.dirty_count.fetch_add(1, Ordering::SeqCst);
                         return Ok(());
@@ -1048,7 +1055,8 @@ impl RadixTree {
                         let old_key = child_leaf.block_index.to_be_bytes();
                         let mut leaf_common_len = 0;
                         while (depth + 1 + leaf_common_len) < 8
-                            && old_key[depth + 1 + leaf_common_len] == key_bytes[depth + 1 + leaf_common_len]
+                            && old_key[depth + 1 + leaf_common_len]
+                                == key_bytes[depth + 1 + leaf_common_len]
                         {
                             leaf_common_len += 1;
                         }
@@ -1095,9 +1103,8 @@ impl RadixTree {
                     let new_leaf_raw = Box::into_raw(new_leaf);
                     let leaf_tagged = (new_leaf_raw as usize) | TAG_LEAF;
 
-                    let new_node_tagged = unsafe {
-                        grow_and_insert_node(node_ptr, key_byte, leaf_tagged)
-                    };
+                    let new_node_tagged =
+                        unsafe { grow_and_insert_node(node_ptr, key_byte, leaf_tagged) };
 
                     unsafe {
                         (*parent_slot).store(new_node_tagged, Ordering::Release);
@@ -1190,7 +1197,8 @@ unsafe fn grow_and_insert_node(node_ptr: *mut u8, key_byte: u8, new_child: usize
             let mut new_node = ArtNode16::new(&old.header.prefix[..old.header.prefix_len as usize]);
             for i in 0..4 {
                 new_node.keys[i] = old.keys[i];
-                new_node.children[i].store(old.children[i].load(Ordering::Relaxed), Ordering::Relaxed);
+                new_node.children[i]
+                    .store(old.children[i].load(Ordering::Relaxed), Ordering::Relaxed);
             }
             new_node.keys[4] = key_byte;
             new_node.children[4].store(new_child, Ordering::Relaxed);
@@ -1204,7 +1212,8 @@ unsafe fn grow_and_insert_node(node_ptr: *mut u8, key_byte: u8, new_child: usize
             for i in 0..16 {
                 let k = old.keys[i];
                 new_node.child_index[k as usize] = i as u8;
-                new_node.children[i].store(old.children[i].load(Ordering::Relaxed), Ordering::Relaxed);
+                new_node.children[i]
+                    .store(old.children[i].load(Ordering::Relaxed), Ordering::Relaxed);
             }
             new_node.child_index[key_byte as usize] = 16;
             new_node.children[16].store(new_child, Ordering::Relaxed);
@@ -1214,7 +1223,8 @@ unsafe fn grow_and_insert_node(node_ptr: *mut u8, key_byte: u8, new_child: usize
         }
         ArtNodeType::Node48 => {
             let old = &*(node_ptr as *const ArtNode48);
-            let mut new_node = ArtNode256::new(&old.header.prefix[..old.header.prefix_len as usize]);
+            let mut new_node =
+                ArtNode256::new(&old.header.prefix[..old.header.prefix_len as usize]);
             for b in 0..=255u16 {
                 let idx = old.child_index[b as usize];
                 if idx != EMPTY_INDEX_48 {
@@ -1309,11 +1319,13 @@ mod tests {
         assert_eq!(tree.dirty_count(), 1);
 
         // Block 1023
-        tree.insert(1023, CacheSlot::new(&sample_data_boundary)).unwrap();
+        tree.insert(1023, CacheSlot::new(&sample_data_boundary))
+            .unwrap();
         assert_eq!(tree.dirty_count(), 2);
 
         // Block 1024
-        tree.insert(1024, CacheSlot::new(&sample_data_boundary)).unwrap();
+        tree.insert(1024, CacheSlot::new(&sample_data_boundary))
+            .unwrap();
         assert_eq!(tree.dirty_count(), 3);
 
         // Retrieve and verify data
@@ -1338,7 +1350,10 @@ mod tests {
         // Drop tree and verify zero leak
         drop(tree);
         let final_alloc = ALLOCATED_NONPAGED_BYTES.load(Ordering::SeqCst);
-        assert_eq!(initial_alloc, final_alloc, "All non-paged allocations must be freed");
+        assert_eq!(
+            initial_alloc, final_alloc,
+            "All non-paged allocations must be freed"
+        );
     }
 
     #[test]
@@ -1356,7 +1371,9 @@ mod tests {
         assert!(slot_mut.is_disk());
         assert_eq!(
             slot_mut.location,
-            SlotLocation::Tier2Disk { physical_lba: 20480 }
+            SlotLocation::Tier2Disk {
+                physical_lba: 20480
+            }
         );
 
         drop(tree);
@@ -1367,7 +1384,9 @@ mod tests {
         let mut tree = RadixTree::new_bounded(LEGACY_MAX_INDEXED_BLOCKS);
         let dummy = [0u8; BLOCK_SIZE];
 
-        let err = tree.insert(LEGACY_MAX_INDEXED_BLOCKS, CacheSlot::new(&dummy)).unwrap_err();
+        let err = tree
+            .insert(LEGACY_MAX_INDEXED_BLOCKS, CacheSlot::new(&dummy))
+            .unwrap_err();
         assert_eq!(
             err,
             RadixError::OutOfBounds {

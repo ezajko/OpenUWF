@@ -2,9 +2,7 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use openuwf_protocol::lockdown::{
-    ExecutionContainmentMode, ExecutionPolicy, MonitoredBinary,
-};
+use openuwf_protocol::lockdown::{ExecutionContainmentMode, ExecutionPolicy, MonitoredBinary};
 use openuwf_service::lockdown::process::ProcessSentinel;
 use openuwf_service::lockdown::traits::ProcessSentinelEngine;
 

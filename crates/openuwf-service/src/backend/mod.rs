@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
-use openuwf_protocol::{FilterStatusDto, OverlayTelemetryDto, OuwfError, VolumeStatusDto};
+use openuwf_protocol::{FilterStatusDto, OuwfError, OverlayTelemetryDto, VolumeStatusDto};
 
 /// Abstract trait representing an underlying write filter implementation.
 pub trait WriteFilterBackend: Send + Sync {

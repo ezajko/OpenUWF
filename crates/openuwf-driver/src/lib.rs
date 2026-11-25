@@ -28,7 +28,7 @@ pub use dispatch::{
 pub use minifilter::{MinifilterDecision, MinifilterExclusionTable};
 pub use radix::{
     calculate_block_extents, BlockExtent, CacheSlot, RadixError, RadixTree, SectorLba,
-    SlotLocation, BLOCK_SIZE, MAX_INDEXED_BLOCKS, SECTOR_SIZE, SECTORS_PER_BLOCK,
+    SlotLocation, BLOCK_SIZE, MAX_INDEXED_BLOCKS, SECTORS_PER_BLOCK, SECTOR_SIZE,
 };
 pub use sharded_map::{KernelExSpinLock, OverlayPoolMetrics, ShardedOverlayMap};
 
@@ -57,4 +57,3 @@ unsafe impl core::alloc::GlobalAlloc for DummyAlloc {
 #[cfg(all(not(feature = "std"), not(test), not(target_os = "windows")))]
 #[global_allocator]
 static GLOBAL: DummyAlloc = DummyAlloc;
-

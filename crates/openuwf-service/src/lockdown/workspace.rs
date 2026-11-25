@@ -34,7 +34,10 @@ impl DefaultWorkspaceManager {
     }
 
     /// Resolves the actual scratchpad filesystem path based on policy and environment.
-    pub fn resolve_scratchpad_path(&self, policy: &WorkspacePolicy) -> Result<PathBuf, LockdownError> {
+    pub fn resolve_scratchpad_path(
+        &self,
+        policy: &WorkspacePolicy,
+    ) -> Result<PathBuf, LockdownError> {
         if let Some(ref root) = self.root_override {
             return Ok(root.clone());
         }

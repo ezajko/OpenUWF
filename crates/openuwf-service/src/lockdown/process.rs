@@ -17,18 +17,18 @@ use super::traits::ProcessSentinelEngine;
 
 /// Known virtualization, hypervisor, and sandbox executable names.
 pub const VIRTUALIZATION_BINARIES: &[&str] = &[
-    "vmwp.exe",                  // Hyper-V Virtual Machine Worker Process
-    "wsl.exe",                   // Windows Subsystem for Linux Launcher
-    "wslhost.exe",               // WSL Host Process
-    "vmmem",                     // WSL2 / Hyper-V VM Memory Container
-    "vmmemWSL",                  // WSL2 Specific Memory Container
-    "WindowsSandboxClient.exe",  // Windows Sandbox Client
-    "WindowsSandbox.exe",        // Windows Sandbox Host
-    "VirtualBoxVM.exe",          // Oracle VirtualBox VM Process
-    "VBoxHeadless.exe",          // Oracle VirtualBox Headless Process
-    "vmware-vmx.exe",            // VMware Workstation VM Execution Engine
-    "vmware.exe",                // VMware Workstation UI
-    "qemu-system-x86_64.exe",    // QEMU x86_64 Emulator
+    "vmwp.exe",                 // Hyper-V Virtual Machine Worker Process
+    "wsl.exe",                  // Windows Subsystem for Linux Launcher
+    "wslhost.exe",              // WSL Host Process
+    "vmmem",                    // WSL2 / Hyper-V VM Memory Container
+    "vmmemWSL",                 // WSL2 Specific Memory Container
+    "WindowsSandboxClient.exe", // Windows Sandbox Client
+    "WindowsSandbox.exe",       // Windows Sandbox Host
+    "VirtualBoxVM.exe",         // Oracle VirtualBox VM Process
+    "VBoxHeadless.exe",         // Oracle VirtualBox Headless Process
+    "vmware-vmx.exe",           // VMware Workstation VM Execution Engine
+    "vmware.exe",               // VMware Workstation UI
+    "qemu-system-x86_64.exe",   // QEMU x86_64 Emulator
 ];
 
 /// Essential Windows OS subsystem binaries that must never be terminated.
@@ -147,7 +147,10 @@ impl ProcessSentinel {
                         executable_path,
                         sha256_hash,
                         "TERMINATE_VIRTUALIZATION",
-                        format!("Virtualization / sandbox process detected and terminated: '{}'", process_name),
+                        format!(
+                            "Virtualization / sandbox process detected and terminated: '{}'",
+                            process_name
+                        ),
                     );
                     return false;
                 }
@@ -158,9 +161,10 @@ impl ProcessSentinel {
         match policy.mode {
             ExecutionContainmentMode::Disabled => true,
             ExecutionContainmentMode::AllowlistOnly => {
-                let is_allowed = policy.binaries.iter().any(|b| {
-                    Self::binary_matches(b, &name_lower, executable_path, sha256_hash)
-                });
+                let is_allowed = policy
+                    .binaries
+                    .iter()
+                    .any(|b| Self::binary_matches(b, &name_lower, executable_path, sha256_hash));
 
                 if !is_allowed {
                     self.record_termination(
@@ -176,9 +180,10 @@ impl ProcessSentinel {
                 }
             }
             ExecutionContainmentMode::Denylist => {
-                let is_denied = policy.binaries.iter().any(|b| {
-                    Self::binary_matches(b, &name_lower, executable_path, sha256_hash)
-                });
+                let is_denied = policy
+                    .binaries
+                    .iter()
+                    .any(|b| Self::binary_matches(b, &name_lower, executable_path, sha256_hash));
 
                 if is_denied {
                     self.record_termination(

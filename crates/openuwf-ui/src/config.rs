@@ -23,7 +23,7 @@ impl Default for UiConfig {
             pipe_name: String::from(r"\\.\pipe\OpenUWF_IPC"),
             timeout_secs: 15,
             hotkey_modifiers: 0x0007, // MOD_CONTROL | MOD_ALT | MOD_SHIFT
-            hotkey_vkey: 0x55,       // 'U'
+            hotkey_vkey: 0x55,        // 'U'
             stealth_mode: true,
             show_tray_icon: false,
             telemetry_refresh_ms: 2000,
@@ -39,7 +39,9 @@ impl UiConfig {
             ));
         }
         if self.timeout_secs == 0 {
-            return Err(ConfigError::InvalidValue("timeout_secs must be greater than 0"));
+            return Err(ConfigError::InvalidValue(
+                "timeout_secs must be greater than 0",
+            ));
         }
         if self.hotkey_vkey == 0 {
             return Err(ConfigError::InvalidValue("hotkey_vkey cannot be 0"));

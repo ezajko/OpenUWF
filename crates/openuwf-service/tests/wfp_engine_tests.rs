@@ -4,9 +4,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use openuwf_protocol::lockdown::{
-    NetworkPolicy, PortRule, TrafficFilterMode, TransportProtocol,
-};
+use openuwf_protocol::lockdown::{NetworkPolicy, PortRule, TrafficFilterMode, TransportProtocol};
 use openuwf_service::lockdown::traits::NetworkContainmentEngine;
 use openuwf_service::lockdown::wfp::{
     FilterAction, WfpNetworkContainmentEngine, DOH_DOT_PUBLIC_RESOLVERS_V4,
@@ -59,7 +57,10 @@ fn test_wfp_compile_strict_whitelist_mode() {
     assert!(engine.apply_policy(&policy).is_ok());
     let status = engine.query_status();
     assert!(status.is_active);
-    assert_eq!(status.active_mode, TrafficFilterMode::BlockAllExceptWhitelist);
+    assert_eq!(
+        status.active_mode,
+        TrafficFilterMode::BlockAllExceptWhitelist
+    );
     assert!(status.installed_rules_count > 20);
 
     let rules = engine.installed_rules();
@@ -71,12 +72,16 @@ fn test_wfp_compile_strict_whitelist_mode() {
 
     // Verify DoH/DoT Block Rules
     for resolver in DOH_DOT_PUBLIC_RESOLVERS_V4 {
-        assert!(rules.iter().any(|r| r.name == format!("Block-DoH-{}", resolver)
-            && r.action == FilterAction::Block
-            && r.remote_port == Some(443)));
-        assert!(rules.iter().any(|r| r.name == format!("Block-DoT-{}", resolver)
-            && r.action == FilterAction::Block
-            && r.remote_port == Some(853)));
+        assert!(rules
+            .iter()
+            .any(|r| r.name == format!("Block-DoH-{}", resolver)
+                && r.action == FilterAction::Block
+                && r.remote_port == Some(443)));
+        assert!(rules
+            .iter()
+            .any(|r| r.name == format!("Block-DoT-{}", resolver)
+                && r.action == FilterAction::Block
+                && r.remote_port == Some(853)));
     }
 
     // Verify Lateral LAN Isolation (NetBIOS, mDNS, LLMNR)
@@ -101,9 +106,11 @@ fn test_wfp_compile_strict_whitelist_mode() {
         && r.remote_subnet_mask == Some(16)));
 
     // Verify Internal DNS Whitelisting
-    assert!(rules.iter().any(|r| r.name == "Permit-InternalDNS-10.20.0.2"
-        && r.action == FilterAction::Permit
-        && r.remote_port == Some(53)));
+    assert!(rules
+        .iter()
+        .any(|r| r.name == "Permit-InternalDNS-10.20.0.2"
+            && r.action == FilterAction::Permit
+            && r.remote_port == Some(53)));
 
     // Verify Default Catch-All Drop
     assert!(rules.iter().any(|r| r.name == "Default-Drop-Outbound"
@@ -134,11 +141,26 @@ fn test_wfp_weight_hierarchy() {
 
     let rules = engine.compile_rules(&policy).unwrap();
 
-    let localhost_rule = rules.iter().find(|r| r.name == "Permit-Localhost-IPv4").unwrap();
-    let doh_rule = rules.iter().find(|r| r.name.starts_with("Block-DoH")).unwrap();
-    let lan_rule = rules.iter().find(|r| r.name.starts_with("Block-LAN")).unwrap();
-    let subnet_rule = rules.iter().find(|r| r.name.starts_with("Permit-Subnet")).unwrap();
-    let catchall_rule = rules.iter().find(|r| r.name == "Default-Drop-Outbound").unwrap();
+    let localhost_rule = rules
+        .iter()
+        .find(|r| r.name == "Permit-Localhost-IPv4")
+        .unwrap();
+    let doh_rule = rules
+        .iter()
+        .find(|r| r.name.starts_with("Block-DoH"))
+        .unwrap();
+    let lan_rule = rules
+        .iter()
+        .find(|r| r.name.starts_with("Block-LAN"))
+        .unwrap();
+    let subnet_rule = rules
+        .iter()
+        .find(|r| r.name.starts_with("Permit-Subnet"))
+        .unwrap();
+    let catchall_rule = rules
+        .iter()
+        .find(|r| r.name == "Default-Drop-Outbound")
+        .unwrap();
 
     // Priority ordering: Localhost > AntiBypass > LateralBlock > WhitelistedSubnet > DefaultDrop
     assert!(localhost_rule.weight > doh_rule.weight);

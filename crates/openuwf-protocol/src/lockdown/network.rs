@@ -112,7 +112,11 @@ impl NetworkPolicy {
                 "BlockBlacklisted requires at least one blocked host, subnet, or port rule",
             ));
         }
-        for subnet in self.allowed_subnets.iter().chain(self.blocked_subnets.iter()) {
+        for subnet in self
+            .allowed_subnets
+            .iter()
+            .chain(self.blocked_subnets.iter())
+        {
             if subnet.is_empty() {
                 return Err(ConfigError::InvalidValue("Subnet CIDR cannot be empty"));
             }

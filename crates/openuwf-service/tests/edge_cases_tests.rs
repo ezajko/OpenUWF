@@ -8,7 +8,9 @@ use openuwf_protocol::error::LockdownError;
 use openuwf_protocol::lockdown::{
     LockdownProfile, LockdownState, NetworkPolicy, SessionTickOutcome, TrafficFilterMode,
 };
-use openuwf_protocol::{MtlsConfig, OuwfError, RemoteFleetCommand, SignedCommandEnvelope, TelemetryConfig};
+use openuwf_protocol::{
+    MtlsConfig, OuwfError, RemoteFleetCommand, SignedCommandEnvelope, TelemetryConfig,
+};
 use openuwf_service::backend::MockWriteFilterBackend;
 use openuwf_service::lockdown::{
     LockdownCoordinator, MockDesktopShell, MockEnvironmentGuard, MockNetworkEngine,

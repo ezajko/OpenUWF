@@ -73,7 +73,10 @@ fn test_boot_superblock_lifecycle_and_reboot_countdown() {
 
     // Corrupt one byte and assert invalidation
     sb._reserved[10] = 0xFF;
-    assert!(!sb.is_valid(), "Tampered superblock must fail CRC32 verification");
+    assert!(
+        !sb.is_valid(),
+        "Tampered superblock must fail CRC32 verification"
+    );
 
     // Repair checksum
     sb.update_checksum();

@@ -29,7 +29,9 @@ fn test_standard_preflight_checker_detects_invalid_allowlist() {
     let report = checker.check_readiness(&profile).unwrap();
     assert!(!report.is_ready);
     let failed = report.failed_checks();
-    assert!(failed.iter().any(|c| c.name == "ProcessSentinelReadiness" || c.name == "ProfileSchemaValidation"));
+    assert!(failed
+        .iter()
+        .any(|c| c.name == "ProcessSentinelReadiness" || c.name == "ProfileSchemaValidation"));
 }
 
 #[test]
@@ -43,5 +45,7 @@ fn test_standard_preflight_checker_detects_invalid_workspace() {
     let report = checker.check_readiness(&profile).unwrap();
     assert!(!report.is_ready);
     let failed = report.failed_checks();
-    assert!(failed.iter().any(|c| c.name == "WorkspacePathAccessibility" || c.name == "ProfileSchemaValidation"));
+    assert!(failed
+        .iter()
+        .any(|c| c.name == "WorkspacePathAccessibility" || c.name == "ProfileSchemaValidation"));
 }

@@ -91,7 +91,10 @@ fn test_arctic_node4_to_node16_adaptation() {
     assert_eq!(tree.dirty_count(), 4);
     for i in 0..4u64 {
         let block_idx = base_block + i;
-        let slot = tree.get(block_idx).unwrap().expect("key should exist in Node4");
+        let slot = tree
+            .get(block_idx)
+            .unwrap()
+            .expect("key should exist in Node4");
         assert_eq!(slot.ram_data().unwrap()[0], (i + 1) as u8);
     }
 
@@ -104,7 +107,10 @@ fn test_arctic_node4_to_node16_adaptation() {
     assert_eq!(tree.dirty_count(), 5);
     for i in 0..5u64 {
         let block_idx = base_block + i;
-        let slot = tree.get(block_idx).unwrap().expect("key should exist in Node16");
+        let slot = tree
+            .get(block_idx)
+            .unwrap()
+            .expect("key should exist in Node16");
         assert_eq!(slot.ram_data().unwrap()[0], (i + 1) as u8);
     }
 }
@@ -134,7 +140,10 @@ fn test_arctic_node16_to_node48_adaptation() {
     assert_eq!(tree.dirty_count(), 17);
     for i in 0..17u64 {
         let block_idx = base_block + i;
-        let slot = tree.get(block_idx).unwrap().expect("key should exist in Node48");
+        let slot = tree
+            .get(block_idx)
+            .unwrap()
+            .expect("key should exist in Node48");
         assert_eq!(slot.ram_data().unwrap()[0], (i + 1) as u8);
     }
 }
@@ -164,7 +173,10 @@ fn test_arctic_node48_to_node256_adaptation() {
     assert_eq!(tree.dirty_count(), 49);
     for i in 0..49u64 {
         let block_idx = base_block + i;
-        let slot = tree.get(block_idx).unwrap().expect("key should exist in Node256");
+        let slot = tree
+            .get(block_idx)
+            .unwrap()
+            .expect("key should exist in Node256");
         let expected = if i == 48 { 49 } else { (i % 250) as u8 };
         assert_eq!(slot.ram_data().unwrap()[0], expected);
     }
@@ -188,8 +200,14 @@ fn test_arctic_path_compression_and_split() {
     tree.insert(key1, CacheSlot::new_ram(&data1)).unwrap();
     tree.insert(key2, CacheSlot::new_ram(&data2)).unwrap();
 
-    assert_eq!(tree.get(key1).unwrap().unwrap().ram_data().unwrap()[0], 0x11);
-    assert_eq!(tree.get(key2).unwrap().unwrap().ram_data().unwrap()[0], 0x22);
+    assert_eq!(
+        tree.get(key1).unwrap().unwrap().ram_data().unwrap()[0],
+        0x11
+    );
+    assert_eq!(
+        tree.get(key2).unwrap().unwrap().ram_data().unwrap()[0],
+        0x22
+    );
 
     // Insert key with different high byte: 0x2000_0000_0000_0001 -> splits prefix at depth 0
     let key3 = 0x2000_0000_0000_0001;
@@ -197,9 +215,18 @@ fn test_arctic_path_compression_and_split() {
     data3[0] = 0x33;
     tree.insert(key3, CacheSlot::new_ram(&data3)).unwrap();
 
-    assert_eq!(tree.get(key1).unwrap().unwrap().ram_data().unwrap()[0], 0x11);
-    assert_eq!(tree.get(key2).unwrap().unwrap().ram_data().unwrap()[0], 0x22);
-    assert_eq!(tree.get(key3).unwrap().unwrap().ram_data().unwrap()[0], 0x33);
+    assert_eq!(
+        tree.get(key1).unwrap().unwrap().ram_data().unwrap()[0],
+        0x11
+    );
+    assert_eq!(
+        tree.get(key2).unwrap().unwrap().ram_data().unwrap()[0],
+        0x22
+    );
+    assert_eq!(
+        tree.get(key3).unwrap().unwrap().ram_data().unwrap()[0],
+        0x33
+    );
 }
 
 #[test]
@@ -272,7 +299,8 @@ fn test_arctic_concurrent_readers_during_node_freezing() {
     for i in 0..20u64 {
         let mut data = [0u8; BLOCK_SIZE];
         data[0] = (i + 1) as u8;
-        tree.insert_concurrent(i, CacheSlot::new_ram(&data)).unwrap();
+        tree.insert_concurrent(i, CacheSlot::new_ram(&data))
+            .unwrap();
     }
 
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -302,7 +330,9 @@ fn test_arctic_concurrent_readers_during_node_freezing() {
         for i in 20..100u64 {
             let mut data = [0u8; BLOCK_SIZE];
             data[0] = (i + 1) as u8;
-            tree_writer.insert_concurrent(i, CacheSlot::new_ram(&data)).unwrap();
+            tree_writer
+                .insert_concurrent(i, CacheSlot::new_ram(&data))
+                .unwrap();
             std::thread::yield_now();
         }
     });
@@ -312,7 +342,10 @@ fn test_arctic_concurrent_readers_during_node_freezing() {
 
     for h in reader_handles {
         let reads = h.join().unwrap();
-        assert!(reads > 10, "Reader must have executed multiple wait-free reads");
+        assert!(
+            reads > 10,
+            "Reader must have executed multiple wait-free reads"
+        );
     }
 
     // Verify all 100 keys are present

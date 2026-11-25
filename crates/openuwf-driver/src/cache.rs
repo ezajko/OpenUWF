@@ -5,11 +5,11 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
 use crate::radix::{
     calculate_block_extents, CacheSlot, RadixError, SectorLba, BLOCK_SIZE, SECTORS_PER_BLOCK,
 };
 use crate::sharded_map::{ShardedOverlayMap, DEFAULT_SHARD_COUNT};
+use alloc::vec::Vec;
 use openuwf_protocol::ioctl::{
     OuwfOverlayConfigReq, OuwfOverlayStatsReply, OuwfSwapConfigReq, OuwfSwapExtentDescriptor,
     OUWF_PROTOCOL_MAGIC,
@@ -293,9 +293,11 @@ impl OverlayCache {
             match lookup {
                 Err(()) => {
                     existing_buf[offset..offset + data.len()].copy_from_slice(data);
-                    let _ = self.map.upsert_ram_or_disk(block_index, &existing_buf, |_, _| {
-                        Ok::<(), CacheError>(())
-                    });
+                    let _ = self
+                        .map
+                        .upsert_ram_or_disk(block_index, &existing_buf, |_, _| {
+                            Ok::<(), CacheError>(())
+                        });
                     return Ok(());
                 }
                 Ok(physical_lba) => {
@@ -489,7 +491,9 @@ mod tests {
 
         // 1. Write Block 0 -> Fits in Tier 1 RAM
         cache
-            .write_block(0, &block_0_data, |_lba, _data| panic!("no disk write expected"))
+            .write_block(0, &block_0_data, |_lba, _data| {
+                panic!("no disk write expected")
+            })
             .unwrap();
         assert_eq!(cache.tier1_used_bytes(), 4096);
         assert_eq!(cache.tier2_used_bytes(), 0);
@@ -520,7 +524,11 @@ mod tests {
             .write_block(3, &block_3_data, |_lba, _data| Ok(()))
             .unwrap_err();
         match err {
-            CacheError::CapacityExceeded { used_bytes, max_bytes, .. } => {
+            CacheError::CapacityExceeded {
+                used_bytes,
+                max_bytes,
+                ..
+            } => {
                 assert_eq!(used_bytes, 12288);
                 assert_eq!(max_bytes, 16384);
             }
@@ -530,7 +538,9 @@ mod tests {
         // 5. Verify Reads: Block 0 is HitRam, Block 1 is HitDisk
         let mut read_buf = [0u8; BLOCK_SIZE];
         let lookup_0 = cache
-            .read_block(0, &mut read_buf, |_lba, _buf| panic!("RAM block should not read disk"))
+            .read_block(0, &mut read_buf, |_lba, _buf| {
+                panic!("RAM block should not read disk")
+            })
             .unwrap();
         assert_eq!(lookup_0, CacheLookup::HitRam);
         assert_eq!(read_buf, block_0_data);
@@ -541,7 +551,12 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(lookup_1, CacheLookup::HitDisk { physical_lba: 100_008 });
+        assert_eq!(
+            lookup_1,
+            CacheLookup::HitDisk {
+                physical_lba: 100_008
+            }
+        );
         assert_eq!(read_buf, block_1_data);
 
         // 6. Verify Instant Rollback
@@ -549,11 +564,15 @@ mod tests {
         assert_eq!(cache.tier1_used_bytes(), 0);
         assert_eq!(cache.tier2_used_bytes(), 0);
         assert_eq!(
-            cache.read_block(0, &mut read_buf, |_lba, _b| Ok(())).unwrap(),
+            cache
+                .read_block(0, &mut read_buf, |_lba, _b| Ok(()))
+                .unwrap(),
             CacheLookup::Miss
         );
         assert_eq!(
-            cache.read_block(1, &mut read_buf, |_lba, _b| Ok(())).unwrap(),
+            cache
+                .read_block(1, &mut read_buf, |_lba, _b| Ok(()))
+                .unwrap(),
             CacheLookup::Miss
         );
     }

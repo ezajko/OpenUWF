@@ -33,7 +33,11 @@ impl SimulatedHardware {
         }
     }
 
-    fn read_volume_block(&self, block_index: u64, out: &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError> {
+    fn read_volume_block(
+        &self,
+        block_index: u64,
+        out: &mut [u8; BLOCK_SIZE],
+    ) -> Result<(), CacheError> {
         let base_sector = block_index * 8;
         let volume = self.physical_volume.borrow();
         for i in 0..8 {
@@ -48,12 +52,20 @@ impl SimulatedHardware {
         Ok(())
     }
 
-    fn write_swap_block(&self, physical_lba: u64, data: &[u8; BLOCK_SIZE]) -> Result<(), CacheError> {
+    fn write_swap_block(
+        &self,
+        physical_lba: u64,
+        data: &[u8; BLOCK_SIZE],
+    ) -> Result<(), CacheError> {
         self.swap_storage.borrow_mut().insert(physical_lba, *data);
         Ok(())
     }
 
-    fn read_swap_block(&self, physical_lba: u64, out: &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError> {
+    fn read_swap_block(
+        &self,
+        physical_lba: u64,
+        out: &mut [u8; BLOCK_SIZE],
+    ) -> Result<(), CacheError> {
         let swap = self.swap_storage.borrow();
         if let Some(data) = swap.get(&physical_lba) {
             out.copy_from_slice(data);
@@ -352,7 +364,10 @@ fn test_control_device_swap_and_superblock_ioctls() {
         Some(&mut sb_read_buf),
     );
     match action_read_sb {
-        DispatchAction::Complete { status, information } => {
+        DispatchAction::Complete {
+            status,
+            information,
+        } => {
             assert_eq!(status, STATUS_SUCCESS);
             assert_eq!(information, 512);
             let read_sb = unsafe { &*(sb_read_buf.as_ptr() as *const OuwfBootSuperblock) };

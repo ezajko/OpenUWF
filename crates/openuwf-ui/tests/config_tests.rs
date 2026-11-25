@@ -13,7 +13,7 @@ fn test_default_ui_config_validity() {
     assert_eq!(config.pipe_name, r"\\.\pipe\OpenUWF_IPC");
     assert_eq!(config.timeout_secs, 15);
     assert_eq!(config.hotkey_modifiers, 0x0007); // Ctrl + Alt + Shift
-    assert_eq!(config.hotkey_vkey, 0x55);       // 'U'
+    assert_eq!(config.hotkey_vkey, 0x55); // 'U'
     assert!(config.stealth_mode);
     assert!(!config.show_tray_icon);
 }
@@ -36,7 +36,9 @@ fn test_ui_config_validation_rejections() {
     config.timeout_secs = 0;
     assert_eq!(
         config.validate(),
-        Err(ConfigError::InvalidValue("timeout_secs must be greater than 0"))
+        Err(ConfigError::InvalidValue(
+            "timeout_secs must be greater than 0"
+        ))
     );
     config.timeout_secs = 10;
 

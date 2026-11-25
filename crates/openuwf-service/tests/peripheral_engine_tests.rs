@@ -3,8 +3,7 @@
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 use openuwf_protocol::lockdown::{
-    DisplayTopologyPolicy, PeripheralPolicy, USB_CLASS_AUDIO, USB_CLASS_HID,
-    USB_CLASS_MASS_STORAGE,
+    DisplayTopologyPolicy, PeripheralPolicy, USB_CLASS_AUDIO, USB_CLASS_HID, USB_CLASS_MASS_STORAGE,
 };
 use openuwf_service::lockdown::peripheral::{
     DisplayMonitorInfo, PnpDeviceInfo, PnpPeripheralControlEngine,
@@ -171,10 +170,7 @@ fn test_peripheral_capture_card_detection() {
 
     assert!(!engine.register_monitor(capture_card).unwrap());
     assert_eq!(engine.violations().len(), 1);
-    assert_eq!(
-        engine.violations()[0].action_taken,
-        "REJECT_CAPTURE_CARD"
-    );
+    assert_eq!(engine.violations()[0].action_taken, "REJECT_CAPTURE_CARD");
 }
 
 #[test]

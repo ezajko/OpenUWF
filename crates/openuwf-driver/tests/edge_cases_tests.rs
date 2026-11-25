@@ -7,9 +7,7 @@ use std::collections::HashMap;
 use openuwf_driver::cache::{CacheError, CacheLookup, OverlayCache, SwapExtentTable};
 use openuwf_driver::minifilter::{MinifilterDecision, MinifilterExclusionTable};
 use openuwf_driver::radix::{calculate_block_extents, SectorLba, BLOCK_SIZE};
-use openuwf_protocol::ioctl::{
-    OuwfSwapConfigReq, OuwfSwapExtentDescriptor, OUWF_PROTOCOL_MAGIC,
-};
+use openuwf_protocol::ioctl::{OuwfSwapConfigReq, OuwfSwapExtentDescriptor, OUWF_PROTOCOL_MAGIC};
 
 #[test]
 fn test_calculate_block_extents_unaligned_and_empty() {
@@ -153,7 +151,10 @@ fn test_swap_extent_table_multi_extent_and_reset() {
     assert_eq!(table.allocate_block().unwrap(), 1008); // block 1
     assert_eq!(table.allocate_block().unwrap(), 5000); // block 2
     assert_eq!(table.allocate_block().unwrap(), 5008); // block 3
-    assert_eq!(table.allocate_block().unwrap_err(), CacheError::Tier2Exhausted);
+    assert_eq!(
+        table.allocate_block().unwrap_err(),
+        CacheError::Tier2Exhausted
+    );
 
     table.reset();
     assert_eq!(table.allocate_block().unwrap(), 1008);

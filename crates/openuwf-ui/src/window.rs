@@ -18,15 +18,13 @@ impl ApplicationWindow {
     pub fn run(&self) -> Result<(), String> {
         #[cfg(windows)]
         {
-            use winsafe::{gui, co, prelude::*};
+            use winsafe::{co, gui, prelude::*};
 
-            let wnd = gui::WindowMain::new(
-                gui::WindowMainOpts {
-                    title: "OpenUWF Administrative Console",
-                    size: (650, 480),
-                    ..Default::default()
-                },
-            );
+            let wnd = gui::WindowMain::new(gui::WindowMainOpts {
+                title: "OpenUWF Administrative Console",
+                size: (650, 480),
+                ..Default::default()
+            });
 
             let ctrl = self.controller.clone();
             let wnd_clone = wnd.clone();

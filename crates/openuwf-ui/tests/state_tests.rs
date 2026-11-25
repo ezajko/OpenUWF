@@ -2,9 +2,7 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use openuwf_protocol::{
-    FilterStatusDto, IpcRequest, IpcResponse, OverlayTelemetryDto, OuwfError,
-};
+use openuwf_protocol::{FilterStatusDto, IpcRequest, IpcResponse, OuwfError, OverlayTelemetryDto};
 use openuwf_ui::state::{ActiveTab, IpcTransport, UiController, UiState};
 use openuwf_ui::UiConfig;
 
@@ -64,10 +62,7 @@ fn test_ui_controller_login_flow() {
     let res = controller.login("adminpass", &mut transport);
     assert!(res.is_ok());
     assert!(controller.state.lock().unwrap().is_unlocked());
-    assert_eq!(
-        controller.state.lock().unwrap().session_token,
-        Some(token)
-    );
+    assert_eq!(controller.state.lock().unwrap().session_token, Some(token));
 }
 
 #[test]

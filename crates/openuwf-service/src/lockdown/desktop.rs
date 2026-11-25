@@ -18,9 +18,9 @@ pub const VK_TAB: u32 = 0x09;
 pub const VK_ESCAPE: u32 = 0x1B;
 pub const VK_SPACE: u32 = 0x20;
 pub const VK_SNAPSHOT: u32 = 0x2C; // Print Screen
-pub const VK_LWIN: u32 = 0x5B;     // Left Windows Logo Key
-pub const VK_RWIN: u32 = 0x5C;     // Right Windows Logo Key
-pub const VK_F4: u32 = 0x73;       // F4 Function Key
+pub const VK_LWIN: u32 = 0x5B; // Left Windows Logo Key
+pub const VK_RWIN: u32 = 0x5C; // Right Windows Logo Key
+pub const VK_F4: u32 = 0x73; // F4 Function Key
 
 // Windows Display Affinity Modes
 pub const WDA_NONE: u32 = 0x00000000;

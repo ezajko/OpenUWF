@@ -156,7 +156,7 @@ pub struct OverlayConfig {
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
-            overlay_type: 2, // Hybrid
+            overlay_type: 2,                                // Hybrid
             tier1_ram_cache_bytes: 1024 * 1024 * 1024,      // 1 GB
             tier2_swap_file_bytes: 20 * 1024 * 1024 * 1024, // 20 GB
             swap_file_path: String::from(r"%SystemDrive%\openuwf_swap.bin"),
@@ -421,7 +421,9 @@ impl TelemetryConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.beacon_enabled {
             if self.beacon_port == 0 {
-                return Err(ConfigError::InvalidValue("telemetry.beacon_port cannot be 0"));
+                return Err(ConfigError::InvalidValue(
+                    "telemetry.beacon_port cannot be 0",
+                ));
             }
             if self.multicast_group.trim().is_empty() && self.unicast_targets.is_empty() {
                 return Err(ConfigError::MissingRequired(
@@ -454,8 +456,8 @@ pub fn expand_system_path(raw_path: &str) -> String {
     let system_root = std::env::var("SystemRoot")
         .or_else(|_| std::env::var("WINDIR"))
         .unwrap_or_else(|_| format!("{system_drive}\\Windows"));
-    let program_data = std::env::var("ProgramData")
-        .unwrap_or_else(|_| format!("{system_drive}\\ProgramData"));
+    let program_data =
+        std::env::var("ProgramData").unwrap_or_else(|_| format!("{system_drive}\\ProgramData"));
 
     expanded = expanded.replace("%SystemDrive%", &system_drive);
     expanded = expanded.replace("%SystemRoot%", &system_root);

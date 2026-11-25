@@ -6,8 +6,8 @@
 use openuwf_protocol::OpenUwfConfig;
 use openuwf_service::backend::{MockWriteFilterBackend, WriteFilterBackend};
 use openuwf_service::wmi::{
-    OpenUwfWmiDispatcher, WmiInstance, WmiValue, WBEM_E_INVALID_CLASS,
-    WBEM_E_INVALID_METHOD, WBEM_E_INVALID_PARAMETER, WBEM_E_NOT_FOUND, WBEM_S_NO_ERROR,
+    OpenUwfWmiDispatcher, WmiInstance, WmiValue, WBEM_E_INVALID_CLASS, WBEM_E_INVALID_METHOD,
+    WBEM_E_INVALID_PARAMETER, WBEM_E_NOT_FOUND, WBEM_S_NO_ERROR,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -212,7 +212,11 @@ fn test_wmi_exec_method_overlay_thresholds() {
         .unwrap();
     assert_eq!(res.return_value, WBEM_S_NO_ERROR);
     assert_eq!(
-        backend.overlay_telemetry.read().unwrap().warning_threshold_percent,
+        backend
+            .overlay_telemetry
+            .read()
+            .unwrap()
+            .warning_threshold_percent,
         85
     );
 
@@ -223,7 +227,11 @@ fn test_wmi_exec_method_overlay_thresholds() {
         .unwrap();
     assert_eq!(res.return_value, WBEM_S_NO_ERROR);
     assert_eq!(
-        backend.overlay_telemetry.read().unwrap().critical_threshold_percent,
+        backend
+            .overlay_telemetry
+            .read()
+            .unwrap()
+            .critical_threshold_percent,
         95
     );
 }

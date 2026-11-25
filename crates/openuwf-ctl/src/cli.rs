@@ -92,7 +92,12 @@ pub enum Commands {
     },
     #[command(about = "Configure system to remain thawed for N consecutive boot cycles")]
     Thaw {
-        #[arg(short, long, default_value_t = 1, help = "Number of thawed reboot cycles")]
+        #[arg(
+            short,
+            long,
+            default_value_t = 1,
+            help = "Number of thawed reboot cycles"
+        )]
         reboots: u32,
     },
     #[command(about = "Manage volume write protection status")]
