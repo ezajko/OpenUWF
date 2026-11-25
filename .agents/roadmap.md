@@ -103,8 +103,8 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
   - Implement PnP `USBSTOR` blocking, device ID black/whitelists, display topology guard, and Bluetooth/spooler suppression.
 - [x] **Task 5.6 (Process Sentinel & Desktop Shell Containment):**
   - Implement process creation watcher, anti-VM (WSL/Hyper-V) containment, `WH_KEYBOARD_LL` hook, and system policy enforcement.
-- [ ] **Task 5.7 (Environment Guard & Workspace Ingress/Egress):**
-  - Implement Core Audio mic muting, power/sleep suppression, and ephemeral scratchpad manager with archive submission.
+- [x] **Task 5.7 (Environment Guard & Workspace Ingress/Egress):**
+  - Implement Core Audio mic muting, power/sleep suppression, ephemeral scratchpad manager with archive submission, and Windows Update containment.
 - [ ] **Task 5.8 (Management Interfaces):**
   - Implement `ouwfctl lock` CLI commands, IPC contracts, and `OpenUWF_Lockdown` WMI class.
 
