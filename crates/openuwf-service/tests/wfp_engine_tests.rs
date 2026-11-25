@@ -1,0 +1,164 @@
+//! Unit and Integration Tests for WFP Network Containment Engine
+//!
+//! Author: Ernedin Zajko <ezajko@root.ba>
+
+use std::net::{IpAddr, Ipv4Addr};
+
+use openuwf_protocol::lockdown::{
+    NetworkPolicy, PortRule, TrafficFilterMode, TransportProtocol,
+};
+use openuwf_service::lockdown::traits::NetworkContainmentEngine;
+use openuwf_service::lockdown::wfp::{
+    FilterAction, WfpNetworkContainmentEngine, DOH_DOT_PUBLIC_RESOLVERS_V4,
+};
+
+#[test]
+fn test_wfp_engine_default_state() {
+    let engine = WfpNetworkContainmentEngine::new();
+    let status = engine.query_status();
+    assert!(!status.is_active);
+    assert_eq!(status.installed_rules_count, 0);
+    assert_eq!(status.active_mode, TrafficFilterMode::AllowAll);
+    assert!(engine.installed_rules().is_empty());
+}
+
+#[test]
+fn test_wfp_compile_allow_all_mode() {
+    let mut engine = WfpNetworkContainmentEngine::new();
+    let policy = NetworkPolicy {
+        mode: TrafficFilterMode::AllowAll,
+        ..Default::default()
+    };
+
+    assert!(engine.apply_policy(&policy).is_ok());
+    let status = engine.query_status();
+    assert!(!status.is_active);
+    assert_eq!(status.installed_rules_count, 0);
+}
+
+#[test]
+fn test_wfp_compile_strict_whitelist_mode() {
+    let mut engine = WfpNetworkContainmentEngine::new();
+    let policy = NetworkPolicy {
+        mode: TrafficFilterMode::BlockAllExceptWhitelist,
+        allowed_hosts: vec![String::from("lms.university.edu")],
+        allowed_subnets: vec![String::from("10.20.0.0/16")],
+        allowed_port_rules: vec![PortRule {
+            protocol: TransportProtocol::Tcp,
+            port: 443,
+            description: String::from("HTTPS"),
+        }],
+        block_doh_dot: true,
+        isolate_lan: true,
+        block_vpn: true,
+        internal_dns_servers: vec![String::from("10.20.0.2")],
+        wfp_sublayer_weight: 0x8000,
+    };
+
+    assert!(engine.apply_policy(&policy).is_ok());
+    let status = engine.query_status();
+    assert!(status.is_active);
+    assert_eq!(status.active_mode, TrafficFilterMode::BlockAllExceptWhitelist);
+    assert!(status.installed_rules_count > 20);
+
+    let rules = engine.installed_rules();
+
+    // Verify Loopback Whitelist
+    assert!(rules.iter().any(|r| r.name == "Permit-Localhost-IPv4"
+        && r.action == FilterAction::Permit
+        && r.remote_ip == Some(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)))));
+
+    // Verify DoH/DoT Block Rules
+    for resolver in DOH_DOT_PUBLIC_RESOLVERS_V4 {
+        assert!(rules.iter().any(|r| r.name == format!("Block-DoH-{}", resolver)
+            && r.action == FilterAction::Block
+            && r.remote_port == Some(443)));
+        assert!(rules.iter().any(|r| r.name == format!("Block-DoT-{}", resolver)
+            && r.action == FilterAction::Block
+            && r.remote_port == Some(853)));
+    }
+
+    // Verify Lateral LAN Isolation (NetBIOS, mDNS, LLMNR)
+    assert!(rules.iter().any(|r| r.name == "Block-LAN-Discovery-5353"
+        && r.action == FilterAction::Block
+        && r.remote_port == Some(5353)));
+    assert!(rules.iter().any(|r| r.name == "Block-LAN-Discovery-5355"
+        && r.action == FilterAction::Block
+        && r.remote_port == Some(5355)));
+
+    // Verify VPN Port Blocking
+    assert!(rules.iter().any(|r| r.name == "Block-VPN-Port-51820"
+        && r.action == FilterAction::Block
+        && r.remote_port == Some(51820)));
+    assert!(rules.iter().any(|r| r.name == "Block-VPN-Port-1194"
+        && r.action == FilterAction::Block
+        && r.remote_port == Some(1194)));
+
+    // Verify Subnet Whitelisting
+    assert!(rules.iter().any(|r| r.name == "Permit-Subnet-10.20.0.0/16"
+        && r.action == FilterAction::Permit
+        && r.remote_subnet_mask == Some(16)));
+
+    // Verify Internal DNS Whitelisting
+    assert!(rules.iter().any(|r| r.name == "Permit-InternalDNS-10.20.0.2"
+        && r.action == FilterAction::Permit
+        && r.remote_port == Some(53)));
+
+    // Verify Default Catch-All Drop
+    assert!(rules.iter().any(|r| r.name == "Default-Drop-Outbound"
+        && r.action == FilterAction::Block
+        && r.remote_ip.is_none()
+        && r.remote_port.is_none()));
+}
+
+#[test]
+fn test_wfp_weight_hierarchy() {
+    let engine = WfpNetworkContainmentEngine::new();
+    let policy = NetworkPolicy {
+        mode: TrafficFilterMode::BlockAllExceptWhitelist,
+        allowed_hosts: vec![String::from("lms.university.edu")],
+        allowed_subnets: vec![String::from("10.0.0.0/8")],
+        allowed_port_rules: vec![PortRule {
+            protocol: TransportProtocol::Tcp,
+            port: 443,
+            description: String::from("HTTPS"),
+        }],
+        block_doh_dot: true,
+        isolate_lan: true,
+        block_vpn: true,
+        internal_dns_servers: vec![String::from("10.0.0.2")],
+        wfp_sublayer_weight: 1000,
+    };
+
+    let rules = engine.compile_rules(&policy).unwrap();
+
+    let localhost_rule = rules.iter().find(|r| r.name == "Permit-Localhost-IPv4").unwrap();
+    let doh_rule = rules.iter().find(|r| r.name.starts_with("Block-DoH")).unwrap();
+    let lan_rule = rules.iter().find(|r| r.name.starts_with("Block-LAN")).unwrap();
+    let subnet_rule = rules.iter().find(|r| r.name.starts_with("Permit-Subnet")).unwrap();
+    let catchall_rule = rules.iter().find(|r| r.name == "Default-Drop-Outbound").unwrap();
+
+    // Priority ordering: Localhost > AntiBypass > LateralBlock > WhitelistedSubnet > DefaultDrop
+    assert!(localhost_rule.weight > doh_rule.weight);
+    assert!(doh_rule.weight > lan_rule.weight);
+    assert!(lan_rule.weight > subnet_rule.weight);
+    assert!(subnet_rule.weight > catchall_rule.weight);
+}
+
+#[test]
+fn test_wfp_apply_and_clear_lifecycle() {
+    let mut engine = WfpNetworkContainmentEngine::new();
+    let policy = NetworkPolicy {
+        mode: TrafficFilterMode::BlockAllExceptWhitelist,
+        allowed_hosts: vec![String::from("lms.org")],
+        ..Default::default()
+    };
+
+    assert!(engine.apply_policy(&policy).is_ok());
+    assert!(engine.query_status().is_active);
+    assert!(!engine.installed_rules().is_empty());
+
+    assert!(engine.clear_policy().is_ok());
+    assert!(!engine.query_status().is_active);
+    assert!(engine.installed_rules().is_empty());
+}

@@ -91,13 +91,13 @@ Every milestone is executed following the **Research -> Specification -> TDD -> 
 - [x] **Task 5.1 (Research & Specification):**
   - Author formal specification: `docs/specs/09-workstation-lockdown-framework.md`.
   - Document ADR-012 in `.agents/overview.md`.
-- [ ] **Task 5.2 (Abstractions & Typed Contracts):**
+- [x] **Task 5.2 (Abstractions & Typed Contracts):**
   - Implement typed `LockdownProfile` configuration models and subdomain contracts in `crates/openuwf-protocol/src/lockdown/`.
   - Implement comprehensive serialization and boundary unit tests (TDD).
-- [ ] **Task 5.3 (Engine Traits & Coordinator State Machine):**
+- [x] **Task 5.3 (Engine Traits & Coordinator State Machine):**
   - Implement engine traits and `LockdownCoordinator` state machine in `crates/openuwf-service/src/lockdown/`.
   - Implement mock engine harness and state transition tests.
-- [ ] **Task 5.4 (WFP Layer 3/4 Network Containment Engine):**
+- [x] **Task 5.4 (WFP Layer 3/4 Network Containment Engine):**
   - Implement pure Rust WFP firewall, LMS whitelist, DoH/DoT suppression, and LAN lateral isolation in `openuwf-service`.
 - [ ] **Task 5.5 (Peripheral & Hardware Policy Engine):**
   - Implement PnP `USBSTOR` blocking, display topology guard, and Bluetooth/spooler suppression.
