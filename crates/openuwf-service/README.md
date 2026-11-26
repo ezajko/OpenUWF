@@ -8,11 +8,11 @@ Kernel drivers cannot parse TOML profiles, authenticate administrators, host WMI
 
 ## Solution
 
-- **`dispatcher.rs` (`IpcDispatcher`)**: Handles `IpcRequest` messages over Named Pipes, manages SHA-256 session tokens with TTL/capacity caps, and enforces constant-time passphrase verification with timed lockout.
+- **`dispatcher.rs` (`IpcDispatcher`)**: Handles `IpcRequest` messages over Named Pipes, manages SHA-256 session tokens with TTL/capacity caps, enforces `WithSession` token validation on privileged requests when a passphrase is configured, and enforces constant-time passphrase verification with timed lockout.
 - **`backend/mod.rs`**: `WriteFilterBackend` trait abstracting `MockWriteFilterBackend` (testing) and `NativeMsUwfBackend` (Windows).
 - **`wmi/mod.rs` (`OpenUwfWmiDispatcher`)**: Decoupled WMI provider for `root\openuwf` exposing `UWF_Filter`, `UWF_Volume`, `UWF_Overlay`, and `OpenUWF_Lockdown` (`mof/openuwf.mof`).
 - **`watchdog.rs` (`OverlayWatchdog`)**: Polls overlay usage against warning and critical reboot thresholds, handling `NaN` safely.
-- **`telemetry/mod.rs`**: `UdpTelemetryBeacon` for fleet discovery and `MtlsManagementServer` with `KeyedSha256Verifier` signature checks and `ReplayGuard` (timestamp skew + expiring nonce cache).
+- **`telemetry/mod.rs` & `service.rs`**: `UdpTelemetryBeacon` (`run_loop`) for fleet discovery and `MtlsManagementServer` (`serve_on_listener`) with `KeyedSha256Verifier` signature checks and `ReplayGuard`, spawned via `OpenUwfService::spawn_telemetry_loops()`.
 - **`lockdown/`**: `StandardLockdownCoordinator` orchestrates 7 engines (`WfpNetworkContainmentEngine`, `PnpPeripheralControlEngine`, `ProcessSentinel`, `Win32DesktopShellEngine`, `Win32EnvironmentGuardEngine`, `DefaultWorkspaceManager`, `WindowsUpdateController`) plus `StandardPreFlightChecker` with automatic rollback if any engine fails during `apply_profile`.
 - **`config_store.rs` & `maintenance.rs`**: Atomic config persistence (`ConfigStore`), profile repository, and maintenance script runner.
 

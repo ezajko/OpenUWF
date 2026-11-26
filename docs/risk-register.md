@@ -1,7 +1,7 @@
 # OpenUWF — Test Baseline & Risk Register
 
 **Author:** Ernedin Zajko `<ezajko@root.ba>`  
-**Baseline Commit:** `18ec41e` (`trunk`)
+**Baseline Commit:** `d3f8159` (`trunk`)
 
 ---
 
@@ -9,7 +9,7 @@
 
 | Metric | Value | Scope |
 | :--- | :---: | :--- |
-| **Total Automated Tests** | **223** | **183** user-mode (`--workspace --exclude openuwf-driver`) + **40** `openuwf-driver` |
+| **Total Automated Tests** | **224** | **184** user-mode (`--workspace --exclude openuwf-driver`) + **40** `openuwf-driver` |
 | **Production Source (`crates/*/src/`)** | **12,574 LOC** | Across all 6 workspace crates |
 | **Integration Tests (`crates/*/tests/`)** | **8,042 LOC** | Excluding inline `#[cfg(test)]` modules in `src/` |
 | **`#[cfg(windows)]` Blocks** | **7** | Verified on Windows (`windows-latest` CI / VM), not executed on Linux |
@@ -31,5 +31,5 @@
 | **R-02** | **P0** | `openuwf-driver` (`dispatch.rs`) | `dispatch_volume_filter` only intercepts aligned 4 KB single-block reads (`sector_count == 8 && offset == 0`); multi-sector or unaligned reads fall through to `PassThrough`, risking stale reads over dirty overlay blocks. Raw IOCTL buffer casts also lack alignment checks. | Merge dirty overlay blocks on multi-sector/unaligned reads, use `read_unaligned` for IOCTL structs, and wire `IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT` / `IOCTL_OUWF_COMMIT_EXTENTS`. |
 | **R-03** | **P1** | `openuwf-win32`, `openuwf-service` | `openuwf-win32` currently has 0 tests and only wraps `SetThreadExecutionState`. Named Pipe DACLs, `DeviceIoControl`, WFP callouts, SetupAPI PnP control, and `ProcessSentinel` termination are stubs/placeholders on Windows. | Implement Windows FFI shims in `openuwf-win32` behind safe wrappers, add Windows unit tests, and verify via the `windows-build` CI job. |
 | **R-04** | **P1** | `openuwf-driver` (WDK / VM) | Driver has not yet been compiled with `cargo-wdk` against WDK 10/11 or loaded under `Driver Verifier` in Windows. | Build `.sys` with `nightly-x86_64-pc-windows-msvc` + `cargo-wdk` and validate on an isolated `D:` QCOW2 volume in QEMU/KVM with `Driver Verifier` + KDNET before attaching to `C:` (see [Testing Guide](testing-guide.md)). |
-| **R-05** | **P2** | `openuwf-service`, `openuwf-ctl` | `MtlsManagementServer::serve_on_listener` currently uses plain TCP + `KeyedSha256Verifier` (`client: None`) rather than encrypted mTLS 1.3 (`rustls`) with X.509 client cert validation. `NamedPipeTransport::transact` does not yet validate `header.sequence_id`. | Integrate `rustls` mutual TLS on TCP port `8443` and validate `header.sequence_id` and `timeout_secs` in `NamedPipeTransport`. |
-| **R-06** | **P2** | Workspace Testing | All 223 tests are deterministic example-based tests; no property-based fuzzing (`proptest`/`cargo-fuzz`) or automated line/branch coverage gate (`cargo-llvm-cov`) is active. | Add `proptest` / fuzz targets for IPC framing, `OuwfBootSuperblock`, `calculate_block_extents`, and `RadixTree`, plus `cargo-llvm-cov` reporting in CI. |
+| **R-05** | **P2** | `openuwf-service`, `openuwf-ctl` | `MtlsManagementServer::serve_on_listener` currently uses plain TCP + `KeyedSha256Verifier` (`client: None`). `FleetTransportMode` (`Disabled \| PskAead \| Mtls`) is modeled in Spec 10 and `openuwf-protocol`, but `ChaCha20-Poly1305` (`PskAead`) and `rustls` (`Mtls`) wire ciphers are not yet wired. `NamedPipeTransport::transact` also does not validate `header.sequence_id`. | Fetch `chacha20poly1305` / `rustls` online, wire `PskAead` (`ChaCha20-Poly1305`) and `Mtls` (`rustls`) into `MtlsManagementServer` and `ouwfctl fleet send`, and validate `header.sequence_id` in `NamedPipeTransport`. |
+| **R-06** | **P2** | Workspace Testing | All 224 tests are deterministic example-based tests; no property-based fuzzing (`proptest`/`cargo-fuzz`) or automated line/branch coverage gate (`cargo-llvm-cov`) is active. | Add `proptest` / fuzz targets for IPC framing, `OuwfBootSuperblock`, `calculate_block_extents`, and `RadixTree`, plus `cargo-llvm-cov` reporting in CI. |

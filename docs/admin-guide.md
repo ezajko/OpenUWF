@@ -64,8 +64,10 @@ lockout_duration_seconds = 300
 
 [mtls]
 enabled = false
+transport_mode = "Disabled"             # Disabled | PskAead | Mtls
 listen_address = "0.0.0.0"
 listen_port = 8443
+psk_key_path = '%ProgramData%\OpenUWF\fleet.key'
 ca_certificate_path = '%ProgramData%\OpenUWF\certs\ca.crt'
 server_certificate_path = '%ProgramData%\OpenUWF\certs\server.crt'
 server_private_key_path = '%ProgramData%\OpenUWF\certs\server.key'
@@ -136,6 +138,12 @@ ouwfctl maintenance run --profile lab-base-dev
 
 # Query fleet telemetry & mTLS beacon summary
 ouwfctl fleet status [--json]
+
+# Discover workstations emitting UDP telemetry beacons on the LAN
+ouwfctl fleet discover [--bind 0.0.0.0:9555] [--multicast 239.255.77.88] [--listen-ms 2000]
+
+# Sign and send a remote fleet command (or --dry-run to print the signed envelope)
+ouwfctl fleet send --target 10.10.20.15:8443 --secret "<FLEET_KEY>" --action query [--json]
 ```
 
 ### Workstation Lockdown Commands (`ouwfctl lock`)
