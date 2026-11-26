@@ -22,3 +22,4 @@ toml = { workspace = true }
 windows-service = "0.8"
 
 [dev-dependencies]
+openuwf-ctl = { path = "../openuwf-ctl" }
