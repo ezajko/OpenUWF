@@ -185,4 +185,69 @@ fn test_wfp_apply_and_clear_lifecycle() {
     assert!(engine.clear_policy().is_ok());
     assert!(!engine.query_status().is_active);
     assert!(engine.installed_rules().is_empty());
+    assert!(engine.active_host_plan().nrpt_blocked_suffixes.is_empty());
+}
+
+#[test]
+fn test_wfp_blocked_subnets_ports_and_host_containment_plan() {
+    use openuwf_protocol::lockdown::PortRule;
+
+    let mut engine = WfpNetworkContainmentEngine::new();
+    let policy = NetworkPolicy {
+        mode: TrafficFilterMode::BlockBlacklisted,
+        blocked_hosts: vec![
+            String::from("facebook.com"),
+            String::from("https://youtube.com/shorts"),
+            String::from("tiktok.com"),
+        ],
+        blocked_subnets: vec![String::from("198.51.100.0/24")],
+        blocked_port_rules: vec![PortRule {
+            port: 3389,
+            protocol: TransportProtocol::Tcp,
+            description: String::from("RDP"),
+        }],
+        block_doh_dot: true,
+        ..Default::default()
+    };
+
+    engine.apply_policy(&policy).unwrap();
+    let rules = engine.installed_rules();
+    assert!(rules
+        .iter()
+        .any(|r| r.name == "Block-Subnet-198.51.100.0/24"
+            && r.action == FilterAction::Block
+            && r.remote_subnet_mask == Some(24)));
+    assert!(rules.iter().any(|r| r.name == "Block-Port-3389-RDP"
+        && r.action == FilterAction::Block
+        && r.remote_port == Some(3389)));
+
+    let plan = engine.active_host_plan();
+    assert!(plan.disable_browser_doh);
+    assert_eq!(
+        plan.nrpt_blocked_suffixes,
+        vec![String::from(".facebook.com"), String::from(".tiktok.com")]
+    );
+    assert_eq!(
+        plan.browser_url_blocklist,
+        vec![
+            String::from("facebook.com"),
+            String::from("https://youtube.com/shorts"),
+            String::from("tiktok.com"),
+        ]
+    );
+    assert!(plan.browser_url_allowlist.is_empty());
+
+    // Whitelist mode compiles browser_url_blocklist = ["*"] + browser_url_allowlist
+    let wl_policy = NetworkPolicy {
+        mode: TrafficFilterMode::BlockAllExceptWhitelist,
+        allowed_hosts: vec![String::from("lms.example.edu")],
+        block_doh_dot: true,
+        ..Default::default()
+    };
+    let wl_plan = WfpNetworkContainmentEngine::compile_host_policies(&wl_policy);
+    assert_eq!(wl_plan.browser_url_blocklist, vec![String::from("*")]);
+    assert_eq!(
+        wl_plan.browser_url_allowlist,
+        vec![String::from("lms.example.edu")]
+    );
 }

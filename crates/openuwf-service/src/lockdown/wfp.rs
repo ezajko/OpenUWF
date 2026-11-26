@@ -69,10 +69,25 @@ pub struct WfpEngineStatus {
     pub active_mode: TrafficFilterMode,
 }
 
+/// Compiled host-level DNS (NRPT) and Browser Enterprise Policy containment plan
+/// derived from `NetworkPolicy` (applied via standard Windows APIs in R-03).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostContainmentPlan {
+    /// Wildcard DNS suffix rules for Windows NRPT (`MSFT_DnsClientNrptRule`), e.g. `.facebook.com`.
+    pub nrpt_blocked_suffixes: Vec<String>,
+    /// URL/domain patterns for Edge/Chrome `URLBlocklist` (`["*"]` in whitelist mode).
+    pub browser_url_blocklist: Vec<String>,
+    /// URL/domain patterns for Edge/Chrome `URLAllowlist`.
+    pub browser_url_allowlist: Vec<String>,
+    /// Forces browser `DnsOverHttpsMode = "off"` when `block_doh_dot` is enabled.
+    pub disable_browser_doh: bool,
+}
+
 /// Concrete WFP Network Containment Engine.
 pub struct WfpNetworkContainmentEngine {
     state: Mutex<WfpEngineStatus>,
     rules: Mutex<Vec<CompiledFilterRule>>,
+    host_plan: Mutex<HostContainmentPlan>,
     next_rule_id: Mutex<u64>,
 }
 
@@ -87,8 +102,13 @@ impl WfpNetworkContainmentEngine {
         Self {
             state: Mutex::new(WfpEngineStatus::default()),
             rules: Mutex::new(Vec::new()),
+            host_plan: Mutex::new(HostContainmentPlan::default()),
             next_rule_id: Mutex::new(1),
         }
+    }
+
+    pub fn active_host_plan(&self) -> HostContainmentPlan {
+        self.host_plan.lock().unwrap().clone()
     }
 
     /// Queries the live in-memory status of compiled WFP rules.
@@ -254,6 +274,36 @@ impl WfpNetworkContainmentEngine {
             }
         }
 
+        // 7b. Blocked Subnet Rules
+        for subnet_str in &policy.blocked_subnets {
+            if let Some((ip, mask)) = Self::parse_cidr(subnet_str) {
+                compiled.push(CompiledFilterRule {
+                    id: self.allocate_rule_id(),
+                    name: format!("Block-Subnet-{}", subnet_str),
+                    action: FilterAction::Block,
+                    protocol: TransportProtocol::All,
+                    remote_ip: Some(ip),
+                    remote_subnet_mask: Some(mask),
+                    remote_port: None,
+                    weight: policy.wfp_sublayer_weight.saturating_add(60),
+                });
+            }
+        }
+
+        // 7c. Blocked Port Rules
+        for port_rule in &policy.blocked_port_rules {
+            compiled.push(CompiledFilterRule {
+                id: self.allocate_rule_id(),
+                name: format!("Block-Port-{}-{}", port_rule.port, port_rule.description),
+                action: FilterAction::Block,
+                protocol: port_rule.protocol,
+                remote_ip: None,
+                remote_subnet_mask: None,
+                remote_port: Some(port_rule.port),
+                weight: policy.wfp_sublayer_weight.saturating_add(55),
+            });
+        }
+
         // 8. Default Outbound Quarantine Catch-All
         if policy.mode == TrafficFilterMode::BlockAllExceptWhitelist {
             compiled.push(CompiledFilterRule {
@@ -269,6 +319,78 @@ impl WfpNetworkContainmentEngine {
         }
 
         Ok(compiled)
+    }
+
+    /// Compiles domain/URL containment policies into Windows NRPT DNS suffixes and
+    /// Edge/Chrome `URLBlocklist` / `URLAllowlist` policy entries.
+    pub fn compile_host_policies(policy: &NetworkPolicy) -> HostContainmentPlan {
+        if policy.mode == TrafficFilterMode::AllowAll {
+            return HostContainmentPlan::default();
+        }
+
+        let mut plan = HostContainmentPlan {
+            disable_browser_doh: policy.block_doh_dot,
+            ..Default::default()
+        };
+
+        let extract_domain = |raw: &str| -> Option<String> {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let without_scheme = trimmed
+                .strip_prefix("https://")
+                .or_else(|| trimmed.strip_prefix("http://"))
+                .unwrap_or(trimmed);
+            let host_port = without_scheme.split('/').next().unwrap_or("");
+            let host = host_port.split(':').next().unwrap_or("").trim();
+            if host.is_empty() {
+                None
+            } else {
+                Some(host.to_ascii_lowercase())
+            }
+        };
+
+        match policy.mode {
+            TrafficFilterMode::BlockBlacklisted => {
+                for entry in &policy.blocked_hosts {
+                    let trimmed = entry.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    plan.browser_url_blocklist.push(trimmed.to_string());
+                    // NRPT operates on DNS domain suffixes (only entries without URL paths)
+                    let no_scheme = trimmed
+                        .strip_prefix("https://")
+                        .or_else(|| trimmed.strip_prefix("http://"))
+                        .unwrap_or(trimmed);
+                    if !no_scheme.contains('/') {
+                        if let Some(domain) = extract_domain(trimmed) {
+                            let suffix = if domain.starts_with('.') {
+                                domain
+                            } else {
+                                format!(".{domain}")
+                            };
+                            if !plan.nrpt_blocked_suffixes.contains(&suffix) {
+                                plan.nrpt_blocked_suffixes.push(suffix);
+                            }
+                        }
+                    }
+                }
+            }
+            TrafficFilterMode::BlockAllExceptWhitelist => {
+                plan.browser_url_blocklist.push(String::from("*"));
+                for entry in &policy.allowed_hosts {
+                    let trimmed = entry.trim();
+                    if !trimmed.is_empty() {
+                        plan.browser_url_allowlist.push(trimmed.to_string());
+                    }
+                }
+            }
+            TrafficFilterMode::AllowAll => {}
+        }
+
+        plan
     }
 
     /// Parses a CIDR string (e.g. "10.20.0.0/16") into an IP and prefix length.
@@ -298,10 +420,12 @@ impl WfpNetworkContainmentEngine {
 impl NetworkContainmentEngine for WfpNetworkContainmentEngine {
     fn apply_policy(&mut self, policy: &NetworkPolicy) -> Result<(), LockdownError> {
         let compiled = self.compile_rules(policy)?;
+        let host_plan = Self::compile_host_policies(policy);
 
-        // Apply rules in memory
+        // Apply rules and host containment plan in memory
         let mut rules_guard = self.rules.lock().unwrap();
         *rules_guard = compiled;
+        *self.host_plan.lock().unwrap() = host_plan;
 
         let mut status = self.state.lock().unwrap();
         status.is_active = policy.mode != TrafficFilterMode::AllowAll;
@@ -315,6 +439,7 @@ impl NetworkContainmentEngine for WfpNetworkContainmentEngine {
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
         self.rules.lock().unwrap().clear();
+        *self.host_plan.lock().unwrap() = HostContainmentPlan::default();
 
         let mut status = self.state.lock().unwrap();
         status.is_active = false;
