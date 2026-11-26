@@ -1,0 +1,72 @@
+# OpenUWF Service Configuration Example (DeepFreeze Mode + Fixed-VHDX ThawSpace Preset)
+# Copy to %ProgramData%\OpenUWF\config.toml (SYSTEM-only ACL recommended)
+
+protection_mode = "DeepFreeze"
+
+[thaw_space]
+enabled = true
+drive_letter = "T"
+vhdx_path = '%ProgramData%\OpenUWF\thawspace.vhdx'
+size_mb = 10240                         # 10 GB Fixed VHDX persistent ThawSpace
+auto_mount = true
+
+[service]
+pipe_name = '\\.\pipe\OpenUWF_IPC'
+telemetry_pipe_name = '\\.\pipe\OpenUWF_Telemetry'
+driver_device_name = '\\.\OpenUWFControl'
+wmi_namespace = 'root\openuwf'
+profiles_dir = '%ProgramData%\OpenUWF\profiles'
+log_level = "info"
+max_concurrent_ipc_clients = 16
+max_frame_size_bytes = 16777216
+
+[overlay]
+overlay_type = 2                        # Hybrid RAM + Disk Swap (Tier 2 absorbs large writes)
+tier1_ram_cache_bytes = 536870912       # 512 MB non-paged RAM pool
+tier2_swap_file_bytes = 21474836480     # 20 GB NTFS swap file
+swap_file_path = '%SystemDrive%\openuwf_swap.bin'
+warning_threshold_percent = 80
+critical_reboot_threshold_percent = 92
+
+[watchdog]
+poll_interval_ms = 2000
+critical_reboot_delay_seconds = 60
+enable_toast_notifications = true
+
+[auth]
+session_ttl_seconds = 900
+max_failed_attempts = 5
+lockout_duration_seconds = 300
+allow_elevated_admin_bypass = false     # Require OpenUWF passphrase even for local Admins
+
+[maintenance]
+enabled = true
+scheduled_cron = "0 3 * * *"
+jitter_max_seconds = 300
+execution_timeout_seconds = 1800
+script_runner_path = '%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe'
+
+[exam]
+process_poll_interval_ms = 250
+allowed_lms_url = "https://lms.example.edu"
+block_usb_storage = true
+
+[mtls]
+enabled = false
+transport_mode = "Disabled"             # Use PskAead for Linux-managed labs or Mtls for PKI fleets
+listen_address = "0.0.0.0"
+listen_port = 8443
+psk_key_path = '%ProgramData%\OpenUWF\fleet.key'
+ca_certificate_path = '%ProgramData%\OpenUWF\certs\ca.crt'
+server_certificate_path = '%ProgramData%\OpenUWF\certs\server.crt'
+server_private_key_path = '%ProgramData%\OpenUWF\certs\server.key'
+require_client_cert = true
+allowed_client_common_names = []
+
+[telemetry]
+beacon_enabled = false
+beacon_port = 9555
+multicast_group = "239.255.77.88"
+unicast_targets = []
+heartbeat_interval_seconds = 30
+max_replay_skew_seconds = 60

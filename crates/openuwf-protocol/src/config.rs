@@ -344,6 +344,8 @@ pub struct AuthConfig {
     pub session_ttl_seconds: u64,
     pub max_failed_attempts: u32,
     pub lockout_duration_seconds: u64,
+    #[serde(default)]
+    pub allow_elevated_admin_bypass: bool,
 }
 
 impl Default for AuthConfig {
@@ -352,6 +354,7 @@ impl Default for AuthConfig {
             session_ttl_seconds: 900, // 15 minutes
             max_failed_attempts: 5,
             lockout_duration_seconds: 300, // 5 minutes
+            allow_elevated_admin_bypass: false,
         }
     }
 }

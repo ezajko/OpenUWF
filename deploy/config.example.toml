@@ -1,5 +1,14 @@
-# OpenUWF Service Configuration Example
-# Copy to %ProgramData%\OpenUWF\config.toml
+# OpenUWF Service Configuration Example (UWF Mode Preset)
+# Copy to %ProgramData%\OpenUWF\config.toml (SYSTEM-only ACL recommended)
+
+protection_mode = "Uwf"
+
+[thaw_space]
+enabled = false
+drive_letter = "T"
+vhdx_path = '%ProgramData%\OpenUWF\thawspace.vhdx'
+size_mb = 10240
+auto_mount = true
 
 [service]
 pipe_name = '\\.\pipe\OpenUWF_IPC'
@@ -13,7 +22,7 @@ max_frame_size_bytes = 16777216
 
 [overlay]
 overlay_type = 2                        # 0 = RAM, 1 = Disk, 2 = Hybrid
-tier1_ram_cache_bytes = 1073741824      # 1 GB non-paged RAM pool
+tier1_ram_cache_bytes = 536870912       # 512 MB non-paged RAM pool (safe on 4-8 GB+ PCs)
 tier2_swap_file_bytes = 21474836480     # 20 GB NTFS swap file
 swap_file_path = '%SystemDrive%\openuwf_swap.bin'
 warning_threshold_percent = 80
@@ -28,6 +37,7 @@ enable_toast_notifications = true
 session_ttl_seconds = 900
 max_failed_attempts = 5
 lockout_duration_seconds = 300
+allow_elevated_admin_bypass = false     # Require OpenUWF passphrase even for local Admins
 
 [maintenance]
 enabled = false

@@ -17,6 +17,7 @@ fn test_dispatcher_auth_lockout_and_token_validation() {
         session_ttl_seconds: 600,
         max_failed_attempts: 2,
         lockout_duration_seconds: 300,
+        allow_elevated_admin_bypass: false,
     };
 
     let expected_hash: [u8; 32] = Sha256::digest(b"correct-horse-battery").into();

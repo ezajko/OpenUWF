@@ -144,12 +144,24 @@ fn test_fleet_send_dry_run_and_loopback_tcp_dispatch() {
 
 #[test]
 fn test_shipped_deploy_configs_and_profiles_validate_cleanly() {
-    use openuwf_protocol::config::OpenUwfConfig;
+    use openuwf_protocol::config::{OpenUwfConfig, ProtectionMode};
     use openuwf_protocol::lockdown::LockdownProfile;
 
     let cfg_raw = include_str!("../../../deploy/config.example.toml");
     let cfg: OpenUwfConfig = toml::from_str(cfg_raw).expect("config.example.toml must parse");
     cfg.validate().expect("config.example.toml must validate");
+    assert_eq!(cfg.protection_mode, ProtectionMode::Uwf);
+    assert!(!cfg.auth.allow_elevated_admin_bypass);
+
+    let df_raw = include_str!("../../../deploy/config.deepfreeze.example.toml");
+    let df_cfg: OpenUwfConfig =
+        toml::from_str(df_raw).expect("config.deepfreeze.example.toml must parse");
+    df_cfg
+        .validate()
+        .expect("config.deepfreeze.example.toml must validate");
+    assert_eq!(df_cfg.protection_mode, ProtectionMode::DeepFreeze);
+    assert!(df_cfg.thaw_space.enabled);
+    assert!(!df_cfg.auth.allow_elevated_admin_bypass);
 
     let exam_raw = include_str!("../../../deploy/profiles/academic-exam.toml");
     let exam: LockdownProfile = toml::from_str(exam_raw).expect("academic-exam.toml must parse");

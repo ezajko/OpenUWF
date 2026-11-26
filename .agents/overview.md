@@ -280,6 +280,21 @@
   - [docs/specs/11-protection-modes-and-driver-optimizations.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/11-protection-modes-and-driver-optimizations.md)
   - [Microsoft Learn: DeviceDsmAction_Trim / Storage Data Set Management](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-ioctl_storage_manage_data_set_attributes)
 
+---
+
+### ADR-017: Two-Tier Config Security, `SYSTEM`-Only ACLs, and Deep Freeze Operator Auth Model
+- **Date:** 2026-11-26
+- **Status:** Accepted
+- **Context:**
+  Shared lab/kiosk workstations often grant local Windows accounts Administrator privileges for legacy application compatibility while reserving reboot-to-restore control for IT staff. Storing `config.toml` in MBR/VBR boot sectors is incompatible with UEFI/GPT, BitLocker, and 4Kn drives, whereas allowing passwordless local Admin bypass (`ImpersonateNamedPipeClient`) would let local Admin users unfreeze workstations without knowing the OpenUWF passphrase.
+- **Decision:**
+  1. **No Boot-Sector Config Storage:** Keep boot-critical driver state (~512 B) strictly in `HKLM\SYSTEM\CurrentControlSet\Services\openuwf\Parameters` + the 4K-aligned A/B `OuwfBootSuperblock` inside Block 0 of `openuwf_swap.bin`.
+  2. **`SYSTEM`-Only Config Directory + `FltMgr` Self-Defense:** Lock `%ProgramData%\OpenUWF\` to `D:P(A;OICI;GA;;;SY)` (`SYSTEM`-only), encrypt secrets (`fleet.key`) with DPAPI (`CRYPTPROTECT_LOCAL_MACHINE`), and block non-service disk writes via `openuwf-driver` `FltMgr` self-defense while `Frozen`.
+  3. **Passphrase/Key Required by Default (`auth.allow_elevated_admin_bypass = false`):** In the `Shortcut → UI → Service` flow, all operators (including local Windows Administrators) must authenticate with the OpenUWF passphrase/key unless `allow_elevated_admin_bypass` is explicitly enabled.
+- **Citations & References:**
+  - [docs/specs/06-hybrid-overlay-and-boot-immutability.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/06-hybrid-overlay-and-boot-immutability.md)
+  - [docs/specs/11-protection-modes-and-driver-optimizations.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/11-protection-modes-and-driver-optimizations.md)
+
 
 
 
