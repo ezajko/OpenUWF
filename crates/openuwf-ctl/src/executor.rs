@@ -532,15 +532,37 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
             };
             let verbose = matches!(cli.command, Commands::Status { verbose: true });
 
+            let active_cfg = cli
+                .config
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|s: String| toml::from_str::<openuwf_protocol::OpenUwfConfig>(&s).ok())
+                .unwrap_or_default();
             if cli.json {
                 #[derive(serde::Serialize)]
                 struct StatusWithOverlay {
                     #[serde(flatten)]
                     status: FilterStatusDto,
+                    protection_mode: openuwf_protocol::ProtectionMode,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    thaw_space_drive: Option<char>,
                     #[serde(skip_serializing_if = "Option::is_none")]
                     overlay: Option<OverlayTelemetryDto>,
                 }
-                let out = CliOutput::ok(StatusWithOverlay { status, overlay });
+                let thaw_space_drive = if active_cfg.protection_mode
+                    == openuwf_protocol::ProtectionMode::DeepFreeze
+                    && active_cfg.thaw_space.enabled
+                {
+                    Some(active_cfg.thaw_space.drive_letter)
+                } else {
+                    None
+                };
+                let out = CliOutput::ok(StatusWithOverlay {
+                    status,
+                    protection_mode: active_cfg.protection_mode,
+                    thaw_space_drive,
+                    overlay,
+                });
                 ExecutionResult {
                     exit_code: EXIT_SUCCESS,
                     message: serde_json::to_string_pretty(&out).unwrap_or_default(),
@@ -553,6 +575,23 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                     table.push_str("================================================================================\n");
                 }
                 table.push_str(&format!("  Backend Type     : {}\n", status.backend_type));
+                match active_cfg.protection_mode {
+                    openuwf_protocol::ProtectionMode::Uwf => {
+                        table.push_str(
+                            "  Protection Mode  : Uwf (FltMgr Exclusions + RAM/Disk Overlay)\n",
+                        );
+                    }
+                    openuwf_protocol::ProtectionMode::DeepFreeze => {
+                        if active_cfg.thaw_space.enabled {
+                            table.push_str(&format!(
+                                "  Protection Mode  : DeepFreeze (ThawSpace {}:)\n",
+                                active_cfg.thaw_space.drive_letter
+                            ));
+                        } else {
+                            table.push_str("  Protection Mode  : DeepFreeze\n");
+                        }
+                    }
+                }
                 table.push_str(&format!(
                     "  Current State    : {}\n",
                     if status.is_currently_protected {

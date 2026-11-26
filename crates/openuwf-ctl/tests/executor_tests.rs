@@ -64,6 +64,54 @@ fn test_status_json_output_format() {
 }
 
 #[test]
+fn test_status_reports_deep_freeze_mode_and_thaw_space_from_config() {
+    use openuwf_protocol::config::{OpenUwfConfig, ProtectionMode, ThawSpaceConfig};
+
+    let tmp_cfg = std::env::temp_dir().join(format!(
+        "openuwf_ctl_df_status_{}_{:?}.toml",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let mut cfg = OpenUwfConfig::default();
+    cfg.protection_mode = ProtectionMode::DeepFreeze;
+    cfg.thaw_space = ThawSpaceConfig {
+        enabled: true,
+        drive_letter: 'T',
+        vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
+        size_mb: 4096,
+        auto_mount: true,
+    };
+    std::fs::write(&tmp_cfg, toml::to_string(&cfg).unwrap()).unwrap();
+
+    let status_dto = FilterStatusDto {
+        backend_type: String::from("OpenUwfDriver"),
+        is_currently_protected: true,
+        is_next_boot_protected: true,
+        thaw_reboots_remaining: 0,
+        uptime_seconds: 120,
+        volumes: Vec::new(),
+    };
+    let cli = Cli::try_parse_from(vec![
+        "ouwfctl",
+        "--config",
+        tmp_cfg.to_str().unwrap(),
+        "--json",
+        "status",
+    ])
+    .unwrap();
+    let mut transport = MockIpcTransport::new(vec![
+        Ok(IpcResponse::Status(status_dto)),
+        Err(OuwfError::IpcTransport(String::from("overlay unavailable"))),
+    ]);
+    let res = execute_command(&cli, &mut transport);
+    assert_eq!(res.exit_code, EXIT_SUCCESS);
+    assert!(res.message.contains("\"protection_mode\": \"DeepFreeze\""));
+    assert!(res.message.contains("\"thaw_space_drive\": \"T\""));
+
+    let _ = std::fs::remove_file(&tmp_cfg);
+}
+
+#[test]
 fn test_auth_failure_exit_code() {
     let cli =
         Cli::try_parse_from(vec!["ouwfctl", "--password", "wrongpassword", "enable"]).unwrap();

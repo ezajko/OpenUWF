@@ -31,6 +31,15 @@ pub struct Cli {
     pub quiet: bool,
 
     #[arg(
+        short = 'c',
+        long,
+        global = true,
+        env = "OUWF_CONFIG_PATH",
+        help = "Path to OpenUWF TOML configuration file"
+    )]
+    pub config: Option<String>,
+
+    #[arg(
         short = 'p',
         long,
         global = true,

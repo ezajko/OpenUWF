@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use openuwf_protocol::OpenUwfConfig;
+use openuwf_protocol::{OpenUwfConfig, ProtectionMode};
 
 use crate::backend::{MockWriteFilterBackend, NativeMsUwfBackend, WriteFilterBackend};
 use crate::dispatcher::IpcDispatcher;
@@ -95,6 +95,16 @@ impl OpenUwfService {
             fleet_server,
             stop_signal,
         }
+    }
+
+    /// Returns the configured operational protection mode (`Uwf` or `DeepFreeze`).
+    pub fn protection_mode(&self) -> ProtectionMode {
+        self.config.protection_mode
+    }
+
+    /// Returns `true` when `DeepFreeze` mode is active with an enabled `ThawSpace` volume.
+    pub fn is_thaw_space_active(&self) -> bool {
+        self.config.protection_mode == ProtectionMode::DeepFreeze && self.config.thaw_space.enabled
     }
 
     /// Spawns background UDP beacon and TCP management listener threads when enabled in config.
