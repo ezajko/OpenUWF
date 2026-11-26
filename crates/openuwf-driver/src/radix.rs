@@ -653,6 +653,7 @@ pub struct RadixTree {
     max_blocks: AtomicU64,
     active_readers: AtomicUsize,
     retired_nodes: RetiredNodes,
+    reclaimed_retired_count: AtomicUsize,
 }
 
 struct ReadGuard<'a>(&'a AtomicUsize);
@@ -691,6 +692,7 @@ impl RadixTree {
             max_blocks: AtomicU64::new(max_blocks),
             active_readers: AtomicUsize::new(0),
             retired_nodes: RetiredNodes(core::cell::UnsafeCell::new(alloc::vec::Vec::new())),
+            reclaimed_retired_count: AtomicUsize::new(0),
         }
     }
 
@@ -704,11 +706,30 @@ impl RadixTree {
             // 4. Memory Ownership: Nodes were unlinked prior to retirement and are freed once.
             unsafe {
                 let retired = &mut *self.retired_nodes.0.get();
+                let count = retired.len();
                 for addr in retired.drain(..) {
                     free_single_node(addr as *mut u8);
                 }
+                if count > 0 {
+                    self.reclaimed_retired_count
+                        .fetch_add(count, Ordering::Relaxed);
+                }
             }
         }
+    }
+
+    /// Returns the count of retired internal nodes awaiting reclamation.
+    pub fn pending_retired_count(&self) -> usize {
+        self.acquire_writer_lock();
+        // SAFETY: `writer_lock` serializes access to `retired_nodes`.
+        let len = unsafe { (*self.retired_nodes.0.get()).len() };
+        self.release_writer_lock();
+        len
+    }
+
+    /// Returns the cumulative number of retired internal nodes freed by reclamation.
+    pub fn reclaimed_retired_count(&self) -> usize {
+        self.reclaimed_retired_count.load(Ordering::Relaxed)
     }
 
     pub fn set_max_blocks(&self, max_blocks: u64) {
@@ -1192,8 +1213,13 @@ impl RadixTree {
         // SAFETY: Exclusive `&mut self` guarantees zero active readers; drain any retired nodes.
         unsafe {
             let retired = &mut *self.retired_nodes.0.get();
+            let count = retired.len();
             for addr in retired.drain(..) {
                 free_single_node(addr as *mut u8);
+            }
+            if count > 0 {
+                self.reclaimed_retired_count
+                    .fetch_add(count, Ordering::Relaxed);
             }
         }
     }

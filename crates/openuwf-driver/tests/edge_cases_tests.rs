@@ -657,6 +657,12 @@ fn test_radix_tree_concurrent_readers_with_deferred_reclamation() {
             let slot = tree.get(k).unwrap().unwrap();
             assert_eq!(slot.ram_data().unwrap()[0], (k & 0xFF) as u8);
         }
+        // Perform one final concurrent insert with zero active readers so any remaining
+        // retired internal nodes are drained deterministically.
+        tree.insert_concurrent(300, CacheSlot::new_ram(&[0xEE; BLOCK_SIZE]))
+            .unwrap();
+        assert_eq!(tree.pending_retired_count(), 0);
+        assert!(tree.reclaimed_retired_count() > 0);
     }
 }
 
@@ -1180,4 +1186,92 @@ fn test_tier2_swap_blocks_recycled_after_trim_and_commit() {
         );
         assert_eq!(cache.tier2_used_bytes(), 0);
     }
+}
+
+#[test]
+fn test_cross_region_bitmap_read_and_partial_passthrough_overlap() {
+    use openuwf_driver::device::VolumeFilterExtension;
+    use openuwf_driver::dispatch::{
+        dispatch_volume_filter, DispatchAction, IrpMajorFunction, STATUS_SUCCESS,
+    };
+    use openuwf_driver::radix::{SectorLba, BLOCK_SIZE, SECTORS_PER_BLOCK};
+
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+
+    // 1. Cross-region DirtyRegionBitmap read:
+    // Region 0 covers blocks 0..256; Region 1 covers blocks 256..512.
+    // Dirty block 256 (first block of Region 1), leave block 255 (last block of Region 0) clean.
+    let mut dirty_data = [0xCCu8; BLOCK_SIZE];
+    assert_eq!(
+        dispatch_volume_filter(
+            &mut vol,
+            IrpMajorFunction::Write,
+            SectorLba(256 * SECTORS_PER_BLOCK),
+            SECTORS_PER_BLOCK,
+            &mut dirty_data,
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: BLOCK_SIZE
+        }
+    );
+
+    // Multi-block read spanning block 255 (Region 0, clean) and block 256 (Region 1, dirty)
+    // must NOT take the PassThrough fast-path; it must merge base block 255 + dirty block 256.
+    let mut span_buf = vec![0u8; BLOCK_SIZE * 2];
+    let act = dispatch_volume_filter(
+        &mut vol,
+        IrpMajorFunction::Read,
+        SectorLba(255 * SECTORS_PER_BLOCK),
+        SECTORS_PER_BLOCK * 2,
+        &mut span_buf,
+        |block_idx, out| {
+            assert_eq!(block_idx, 255);
+            out.fill(0x55);
+            Ok(())
+        },
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+    );
+    assert_eq!(
+        act,
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: BLOCK_SIZE * 2
+        }
+    );
+    assert!(span_buf[..BLOCK_SIZE].iter().all(|&b| b == 0x55));
+    assert!(span_buf[BLOCK_SIZE..].iter().all(|&b| b == 0xCC));
+
+    // 2. Partial overlap with passthrough extent [80, 96):
+    // A write [76, 84) partially straddling the boundary is NOT fully contained,
+    // so it routes through CoW overlay rather than silently bypassing protection.
+    assert!(vol.add_passthrough_extent(80, 16, 0));
+    assert!(!vol.is_passthrough_range(76, 8));
+    assert!(vol.is_passthrough_range(80, 16));
+    let mut partial_buf = vec![0x77u8; BLOCK_SIZE];
+    let prev_redir = vol.redirected_write_ops;
+    assert_eq!(
+        dispatch_volume_filter(
+            &mut vol,
+            IrpMajorFunction::Write,
+            SectorLba(76),
+            8,
+            &mut partial_buf,
+            |_, out| {
+                out.fill(0x11);
+                Ok(())
+            },
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: BLOCK_SIZE
+        }
+    );
+    assert_eq!(vol.redirected_write_ops, prev_redir + 1);
 }
