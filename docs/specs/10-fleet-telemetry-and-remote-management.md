@@ -32,8 +32,16 @@ pub struct TelemetryConfig {
 }
 ```
 
-### 2.2 `MtlsConfig`
-Already defined in `crates/openuwf-protocol/src/config.rs`, extended with `listen_address: String` (`#[serde(default = "default_mtls_listen_address")]`, default `"0.0.0.0"`).
+### 2.2 `MtlsConfig` & `FleetTransportMode`
+Defined in `crates/openuwf-protocol/src/config.rs`, extended with:
+- `listen_address: String` (`#[serde(default = "default_mtls_listen_address")]`, default `"0.0.0.0"`).
+- `transport_mode: FleetTransportMode` (`Disabled` | `PskAead` | `Mtls`, default `Disabled`).
+- `psk_key_path: String` (`#[serde(default = "default_psk_key_path")]`, default `r"%ProgramData%\OpenUWF\fleet.key"`).
+
+Workflow selection:
+- **`Disabled`** (standalone kiosks & AD/WinRM labs): No TCP fleet listener is opened.
+- **`PskAead`** (non-domain / Linux-administered classrooms without PKI): Uses a single 256-bit pre-shared key (`ChaCha20-Poly1305` AEAD with 12-byte nonce and AAD `version || key_id || issued_at_utc`, via the `chacha20poly1305` crate) instead of X.509 certificates, avoiding cert-expiry lockouts on frozen disks.
+- **`Mtls`** (enterprise routed fleets with MDM/ADCS PKI): Full `rustls` mutual TLS 1.3 with X.509 client certificate verification.
 
 ---
 

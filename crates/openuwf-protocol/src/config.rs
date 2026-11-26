@@ -358,12 +358,28 @@ fn default_mtls_listen_address() -> String {
     String::from("0.0.0.0")
 }
 
+fn default_psk_key_path() -> String {
+    String::from(r"%ProgramData%\OpenUWF\fleet.key")
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum FleetTransportMode {
+    #[default]
+    Disabled,
+    PskAead,
+    Mtls,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MtlsConfig {
     pub enabled: bool,
+    #[serde(default)]
+    pub transport_mode: FleetTransportMode,
     #[serde(default = "default_mtls_listen_address")]
     pub listen_address: String,
     pub listen_port: u16,
+    #[serde(default = "default_psk_key_path")]
+    pub psk_key_path: String,
     pub ca_certificate_path: String,
     pub server_certificate_path: String,
     pub server_private_key_path: String,
@@ -375,8 +391,10 @@ impl Default for MtlsConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            transport_mode: FleetTransportMode::Disabled,
             listen_address: default_mtls_listen_address(),
             listen_port: 8443,
+            psk_key_path: default_psk_key_path(),
             ca_certificate_path: String::from(r"%ProgramData%\OpenUWF\certs\ca.crt"),
             server_certificate_path: String::from(r"%ProgramData%\OpenUWF\certs\node.crt"),
             server_private_key_path: String::from(r"%ProgramData%\OpenUWF\certs\node.key"),
@@ -395,20 +413,31 @@ impl MtlsConfig {
             if self.listen_port == 0 {
                 return Err(ConfigError::InvalidValue("mTLS listen_port cannot be 0"));
             }
-            if self.ca_certificate_path.is_empty() {
-                return Err(ConfigError::InvalidValue(
-                    "mTLS ca_certificate_path cannot be empty when mTLS is enabled",
-                ));
-            }
-            if self.server_certificate_path.is_empty() {
-                return Err(ConfigError::InvalidValue(
-                    "mTLS server_certificate_path cannot be empty when mTLS is enabled",
-                ));
-            }
-            if self.server_private_key_path.is_empty() {
-                return Err(ConfigError::InvalidValue(
-                    "mTLS server_private_key_path cannot be empty when mTLS is enabled",
-                ));
+            match self.transport_mode {
+                FleetTransportMode::PskAead => {
+                    if self.psk_key_path.trim().is_empty() {
+                        return Err(ConfigError::InvalidValue(
+                            "psk_key_path cannot be empty when PskAead transport is enabled",
+                        ));
+                    }
+                }
+                FleetTransportMode::Disabled | FleetTransportMode::Mtls => {
+                    if self.ca_certificate_path.is_empty() {
+                        return Err(ConfigError::InvalidValue(
+                            "mTLS ca_certificate_path cannot be empty when mTLS is enabled",
+                        ));
+                    }
+                    if self.server_certificate_path.is_empty() {
+                        return Err(ConfigError::InvalidValue(
+                            "mTLS server_certificate_path cannot be empty when mTLS is enabled",
+                        ));
+                    }
+                    if self.server_private_key_path.is_empty() {
+                        return Err(ConfigError::InvalidValue(
+                            "mTLS server_private_key_path cannot be empty when mTLS is enabled",
+                        ));
+                    }
+                }
             }
         }
         Ok(())

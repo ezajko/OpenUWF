@@ -219,3 +219,21 @@ fn test_extended_config_validation_rules() {
     cfg.maintenance.scheduled_cron = String::from("   ");
     assert!(cfg.validate().is_err());
 }
+
+#[test]
+fn test_fleet_transport_mode_psk_aead_validation() {
+    use openuwf_protocol::config::{FleetTransportMode, MtlsConfig};
+
+    let mut cfg = MtlsConfig::default();
+    cfg.enabled = true;
+    cfg.transport_mode = FleetTransportMode::PskAead;
+    // PskAead must succeed even when X.509 cert paths are cleared
+    cfg.ca_certificate_path.clear();
+    cfg.server_certificate_path.clear();
+    cfg.server_private_key_path.clear();
+    assert!(cfg.validate().is_ok());
+
+    // Empty psk_key_path must fail in PskAead mode
+    cfg.psk_key_path = String::from("   ");
+    assert!(cfg.validate().is_err());
+}

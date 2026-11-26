@@ -43,8 +43,10 @@ block_usb_storage = true
 
 [mtls]
 enabled = false
+transport_mode = "Disabled"             # Disabled | PskAead | Mtls
 listen_address = "0.0.0.0"
 listen_port = 8443
+psk_key_path = '%ProgramData%\OpenUWF\fleet.key'
 ca_certificate_path = '%ProgramData%\OpenUWF\certs\ca.crt'
 server_certificate_path = '%ProgramData%\OpenUWF\certs\server.crt'
 server_private_key_path = '%ProgramData%\OpenUWF\certs\server.key'
