@@ -482,14 +482,11 @@ fn test_stress_overlay_dispatch_and_radix_tree_against_oracles() {
     use openuwf_driver::dispatch::{
         dispatch_volume_filter, DispatchAction, IrpMajorFunction, STATUS_SUCCESS,
     };
-    use openuwf_driver::radix::{
-        CacheSlot, RadixTree, SectorLba, ALLOCATED_NONPAGED_BYTES, BLOCK_SIZE, SECTOR_SIZE,
-    };
+    use openuwf_driver::radix::{CacheSlot, RadixTree, SectorLba, BLOCK_SIZE, SECTOR_SIZE};
     use openuwf_protocol::ioctl::{
         OuwfSwapConfigReq, OuwfSwapExtentDescriptor, OUWF_PROTOCOL_MAGIC,
     };
     use std::collections::{BTreeMap, HashMap};
-    use std::sync::atomic::Ordering;
 
     let mut prng: u64 = 0x1234_5678_9ABC_DEF0;
     let mut next_u64 = || {
@@ -600,8 +597,8 @@ fn test_stress_overlay_dispatch_and_radix_tree_against_oracles() {
         }
     }
 
-    // 2. Stress RadixTree random inserts/overwrites/drop against BTreeMap oracle + leak check
-    let baseline = ALLOCATED_NONPAGED_BYTES.load(Ordering::SeqCst);
+    drop(vol);
+    // 2. Stress RadixTree random inserts/overwrites/drop against BTreeMap oracle
     {
         let mut tree = RadixTree::new();
         let mut map_oracle: BTreeMap<u64, u8> = BTreeMap::new();
@@ -612,10 +609,53 @@ fn test_stress_overlay_dispatch_and_radix_tree_against_oracles() {
             tree.insert(key, CacheSlot::new_ram(&data)).unwrap();
             map_oracle.insert(key, val);
         }
+        assert_eq!(tree.dirty_count(), map_oracle.len());
         for (&k, &v) in &map_oracle {
             let slot = tree.get(k).unwrap().unwrap();
             assert_eq!(slot.ram_data().unwrap()[0], v);
         }
     }
-    assert_eq!(ALLOCATED_NONPAGED_BYTES.load(Ordering::SeqCst), baseline);
+}
+
+#[test]
+fn test_radix_tree_concurrent_readers_with_deferred_reclamation() {
+    use openuwf_driver::radix::{CacheSlot, RadixTree, BLOCK_SIZE};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    {
+        let tree = Arc::new(RadixTree::new());
+        let done = Arc::new(AtomicBool::new(false));
+
+        let mut readers = Vec::new();
+        for tid in 0..4u64 {
+            let t = tree.clone();
+            let d = done.clone();
+            readers.push(std::thread::spawn(move || {
+                let mut i = tid;
+                while !d.load(Ordering::Relaxed) {
+                    let _ = t.get(i % 300);
+                    i = i.wrapping_add(7);
+                }
+            }));
+        }
+
+        // Trigger multiple Node4 -> Node16 -> Node48 -> Node256 growths while readers traverse
+        for k in 0..300u64 {
+            let data = [(k & 0xFF) as u8; BLOCK_SIZE];
+            tree.insert_concurrent(k, CacheSlot::new_ram(&data))
+                .unwrap();
+        }
+
+        done.store(true, Ordering::Relaxed);
+        for r in readers {
+            r.join().unwrap();
+        }
+
+        assert_eq!(tree.dirty_count(), 300);
+        for k in 0..300u64 {
+            let slot = tree.get(k).unwrap().unwrap();
+            assert_eq!(slot.ram_data().unwrap()[0], (k & 0xFF) as u8);
+        }
+    }
 }

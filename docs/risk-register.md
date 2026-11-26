@@ -9,7 +9,7 @@
 
 | Metric | Value | Scope |
 | :--- | :---: | :--- |
-| **Total Automated Tests** | **227** | **185** user-mode (`--workspace --exclude openuwf-driver`) + **42** `openuwf-driver` |
+| **Total Automated Tests** | **229** | **186** user-mode (`--workspace --exclude openuwf-driver`) + **43** `openuwf-driver` |
 | **Production Source (`crates/*/src/`)** | **12,574 LOC** | Across all 6 workspace crates |
 | **Integration Tests (`crates/*/tests/`)** | **8,042 LOC** | Excluding inline `#[cfg(test)]` modules in `src/` |
 | **`#[cfg(windows)]` Blocks** | **7** | Verified on Windows (`windows-latest` CI / VM), not executed on Linux |
@@ -27,7 +27,7 @@
 
 | ID | Priority | Component | Risk Description | Mitigation |
 | :--- | :---: | :--- | :--- | :--- |
-| **R-01** | **P0** | `openuwf-driver` (`radix.rs`) | `RadixTree::insert_internal` frees replaced nodes (`free_single_node`) immediately without an epoch/RCU grace period for concurrent lock-free `get()` readers (Use-After-Free hazard at `DISPATCH_LEVEL`). | Add epoch/RCU deferred node reclamation in `RadixTree`, or route `RadixTree` operations through `ShardedOverlayMap` spinlocks until SMR is implemented. |
+| **R-01** | **P1** | `openuwf-driver` (`radix.rs`) | Internal ART node reclamation is now deferred via `active_readers` + `retired_nodes` (no node is freed while any `get()` reader traverses); in-place leaf overwrites and non-atomic node fields still rely on `ShardedOverlayMap` spinlock serialization in `OverlayCache`. | Keep `OverlayCache` accesses serialized via `ShardedOverlayMap` spinlocks on Windows until full RCU/EBR leaf reclamation is added for direct `RadixTree` callers. |
 | **R-02** | **P1** | `openuwf-driver` (`dispatch.rs`) | Multi-sector/unaligned dirty-read merging and `read_unaligned` IOCTL parsing are now implemented and oracle-tested; `IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT` and `IOCTL_OUWF_COMMIT_EXTENTS` remain unwired until WDK integration. | Wire `IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT` and `IOCTL_OUWF_COMMIT_EXTENTS` alongside WDK/FltMgr integration (`R-04`). |
 | **R-03** | **P1** | `openuwf-win32`, `openuwf-service` | `openuwf-win32` currently has 0 tests and only wraps `SetThreadExecutionState`. Named Pipe DACLs, `DeviceIoControl`, WFP callouts, SetupAPI PnP control, and `ProcessSentinel` termination are stubs/placeholders on Windows. | Implement Windows FFI shims in `openuwf-win32` behind safe wrappers, add Windows unit tests, and verify via the `windows-build` CI job. |
 | **R-04** | **P1** | `openuwf-driver` (WDK / VM) | Driver has not yet been compiled with `cargo-wdk` against WDK 10/11 or loaded under `Driver Verifier` in Windows. | Build `.sys` with `nightly-x86_64-pc-windows-msvc` + `cargo-wdk` and validate on an isolated `D:` QCOW2 volume in QEMU/KVM with `Driver Verifier` + KDNET before attaching to `C:` (see [Testing Guide](testing-guide.md)). |

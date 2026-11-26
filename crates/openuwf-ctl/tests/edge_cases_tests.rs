@@ -393,3 +393,25 @@ fn test_ctl_wraps_privileged_request_with_session_token() {
         } if session_token == tok
     ));
 }
+
+#[test]
+fn test_validate_response_header_checks_type_and_sequence_id() {
+    use openuwf_ctl::transport::validate_response_header;
+    use openuwf_protocol::ipc::{IpcHeader, IpcMessageType, OUWF_IPC_MAGIC, OUWF_IPC_VERSION};
+
+    let valid = IpcHeader {
+        magic: OUWF_IPC_MAGIC,
+        version: OUWF_IPC_VERSION,
+        message_type: IpcMessageType::Response as u16,
+        payload_len: 1,
+        sequence_id: 42,
+    };
+    assert!(validate_response_header(&valid, 42).is_ok());
+    assert!(validate_response_header(&valid, 43).is_err());
+
+    let wrong_type = IpcHeader {
+        message_type: IpcMessageType::Request as u16,
+        ..valid
+    };
+    assert!(validate_response_header(&wrong_type, 42).is_err());
+}

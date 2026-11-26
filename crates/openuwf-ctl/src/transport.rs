@@ -63,6 +63,7 @@ impl IpcTransport for NamedPipeTransport {
             })?;
 
             let header = decode_header(&header_buf)?;
+            validate_response_header(&header, seq_id)?;
             let mut payload_buf = vec![0u8; header.payload_len as usize];
             pipe.read_exact(&mut payload_buf).map_err(|e| {
                 OuwfError::IpcTransport(format!("Failed to read response payload: {}", e))
@@ -80,6 +81,26 @@ impl IpcTransport for NamedPipeTransport {
             )))
         }
     }
+}
+
+/// Validates that a decoded IPC response header matches the expected response type and sequence ID.
+pub fn validate_response_header(
+    header: &openuwf_protocol::ipc::IpcHeader,
+    expected_seq_id: u32,
+) -> Result<(), OuwfError> {
+    if header.message_type != openuwf_protocol::ipc::IpcMessageType::Response as u16 {
+        return Err(OuwfError::IpcTransport(format!(
+            "Unexpected IPC message type {} (expected Response)",
+            header.message_type
+        )));
+    }
+    if header.sequence_id != expected_seq_id {
+        return Err(OuwfError::IpcTransport(format!(
+            "IPC sequence ID mismatch: expected {}, got {}",
+            expected_seq_id, header.sequence_id
+        )));
+    }
+    Ok(())
 }
 
 /// In-memory mock IPC transport for unit and integration testing without live pipes.

@@ -634,12 +634,34 @@ pub enum RadixError {
     OutOfBounds { block_index: u64, max_blocks: u64 },
 }
 
+struct RetiredNodes(core::cell::UnsafeCell<alloc::vec::Vec<usize>>);
+
+// SAFETY:
+// 1. Pointer Validity: Stores raw node addresses as `usize` until `free_single_node`.
+// 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
+// 3. Thread Synchronization: Accesses are serialized by `RadixTree::writer_lock` or `&mut self`.
+// 4. Memory Ownership: Owned exclusively by `RadixTree` and drained once per pointer.
+unsafe impl Send for RetiredNodes {}
+// SAFETY: Same invariants as `Send`; `writer_lock` guarantees exclusive access across threads.
+unsafe impl Sync for RetiredNodes {}
+
 /// Lock-Free Adaptive Radix Tree translation table.
 pub struct RadixTree {
     root: AtomicTaggedPtr,
     dirty_count: AtomicUsize,
     writer_lock: AtomicBool,
     max_blocks: AtomicU64,
+    active_readers: AtomicUsize,
+    retired_nodes: RetiredNodes,
+}
+
+struct ReadGuard<'a>(&'a AtomicUsize);
+
+impl Drop for ReadGuard<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
 }
 
 impl Default for RadixTree {
@@ -667,6 +689,25 @@ impl RadixTree {
             dirty_count: AtomicUsize::new(0),
             writer_lock: AtomicBool::new(false),
             max_blocks: AtomicU64::new(max_blocks),
+            active_readers: AtomicUsize::new(0),
+            retired_nodes: RetiredNodes(core::cell::UnsafeCell::new(alloc::vec::Vec::new())),
+        }
+    }
+
+    /// Reclaims retired internal nodes only when no concurrent `get()` readers are active.
+    fn try_reclaim_retired(&self) {
+        if self.active_readers.load(Ordering::Acquire) == 0 {
+            // SAFETY:
+            // 1. Pointer Validity: Pointers in `retired_nodes` were allocated as ART internal nodes.
+            // 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
+            // 3. Thread Synchronization: `writer_lock` is held and `active_readers == 0`.
+            // 4. Memory Ownership: Nodes were unlinked prior to retirement and are freed once.
+            unsafe {
+                let retired = &mut *self.retired_nodes.0.get();
+                for addr in retired.drain(..) {
+                    free_single_node(addr as *mut u8);
+                }
+            }
         }
     }
 
@@ -710,6 +751,9 @@ impl RadixTree {
                 max_blocks: max_b,
             });
         }
+
+        self.active_readers.fetch_add(1, Ordering::AcqRel);
+        let _read_guard = ReadGuard(&self.active_readers);
 
         let key_bytes = block_index.to_be_bytes();
         let mut curr_tagged = self.root.load(Ordering::Acquire);
@@ -804,6 +848,9 @@ impl RadixTree {
                 max_blocks: max_b,
             });
         }
+
+        self.active_readers.fetch_add(1, Ordering::AcqRel);
+        let _read_guard = ReadGuard(&self.active_readers);
 
         let key_bytes = block_index.to_be_bytes();
         let mut curr_tagged = self.root.load(Ordering::Acquire);
@@ -902,6 +949,7 @@ impl RadixTree {
 
         self.acquire_writer_lock();
         let res = self.insert_internal(block_index, slot);
+        self.try_reclaim_retired();
         self.release_writer_lock();
         res
     }
@@ -1115,7 +1163,7 @@ impl RadixTree {
 
                     unsafe {
                         (*parent_slot).store(new_node_tagged, Ordering::Release);
-                        free_single_node(node_ptr);
+                        (*self.retired_nodes.0.get()).push(node_ptr as usize);
                     }
                     self.dirty_count.fetch_add(1, Ordering::SeqCst);
                     return Ok(());
@@ -1138,6 +1186,14 @@ impl RadixTree {
             // 4. Memory Ownership: Tree memory reclaimed.
             unsafe {
                 free_art_subtree(old_root);
+            }
+        }
+
+        // SAFETY: Exclusive `&mut self` guarantees zero active readers; drain any retired nodes.
+        unsafe {
+            let retired = &mut *self.retired_nodes.0.get();
+            for addr in retired.drain(..) {
+                free_single_node(addr as *mut u8);
             }
         }
     }
