@@ -14,7 +14,7 @@ OpenUWF provides a high-performance, resilient, and 100% pure Rust workstation s
 
 ## 2. Immutable Operational Invariants
 
-Every agent, contributor, and automated subsystem interacting with this repository MUST strictly abide by these nine non-negotiable engineering principles:
+Every agent, contributor, and automated subsystem interacting with this repository MUST strictly abide by these ten non-negotiable engineering principles:
 
 1. **Language Protocol:**
    - The user communicates in Bosnian.
@@ -49,6 +49,9 @@ Every agent, contributor, and automated subsystem interacting with this reposito
    - Isolate all user-mode Win32/COM/WFP/SetupAPI/IOCTL FFI into `crates/openuwf-win32` (`#![deny(unsafe_code)]` with explicit 4-point `// SAFETY:` comments on every FFI call).
    - In kernel mode (`openuwf-driver`), isolate `unsafe` strictly to FFI and driver hardware boundaries. Every single `unsafe` block must be accompanied by an explicit `// SAFETY:` justification detailing invariants, pointer validity, alignment, and IRQL level.
    - All code must pass `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` with zero warnings.
+10. **Direct, Technically Grounded Assessment (No Sycophancy):**
+   - Never agree with a user proposal out of politeness or deference when technical trade-offs, operational complexity, or risks outweigh the benefit.
+   - Always give a direct, honest, engineering-grounded critique with concrete alternatives.
 
 ---
 
