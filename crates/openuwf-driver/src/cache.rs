@@ -58,6 +58,7 @@ pub struct SwapExtentTable {
     pub extents: Vec<OuwfSwapExtentDescriptor>,
     pub total_swap_bytes: u64,
     pub next_free_virtual_block: u64,
+    pub free_blocks: Vec<u64>,
 }
 
 impl SwapExtentTable {
@@ -66,6 +67,7 @@ impl SwapExtentTable {
             extents: Vec::new(),
             total_swap_bytes: 0,
             next_free_virtual_block: 1, // Block 0 is reserved for Boot Superblock
+            free_blocks: Vec::new(),
         }
     }
 
@@ -74,6 +76,7 @@ impl SwapExtentTable {
         self.extents.extend_from_slice(descriptors);
         self.total_swap_bytes = total_bytes;
         self.next_free_virtual_block = 1;
+        self.free_blocks.clear();
     }
 
     pub fn superblock_physical_lba(&self) -> Option<u64> {
@@ -81,10 +84,13 @@ impl SwapExtentTable {
     }
 
     pub fn allocate_block(&mut self) -> Result<u64, CacheError> {
-        let needed_bytes = (self.next_free_virtual_block + 1) * (BLOCK_SIZE as u64);
         if self.extents.is_empty() {
             return Err(CacheError::Tier2NotConfigured);
         }
+        if let Some(recycled_lba) = self.free_blocks.pop() {
+            return Ok(recycled_lba);
+        }
+        let needed_bytes = (self.next_free_virtual_block + 1) * (BLOCK_SIZE as u64);
         if needed_bytes > self.total_swap_bytes {
             return Err(CacheError::Tier2Exhausted);
         }
@@ -104,8 +110,14 @@ impl SwapExtentTable {
         Err(CacheError::Tier2Exhausted)
     }
 
+    /// Returns a reclaimed Tier 2 physical LBA to the free pool for reuse.
+    pub fn free_block(&mut self, physical_lba: u64) {
+        self.free_blocks.push(physical_lba);
+    }
+
     pub fn reset(&mut self) {
         self.next_free_virtual_block = 1;
+        self.free_blocks.clear();
     }
 }
 
@@ -416,14 +428,20 @@ impl OverlayCache {
             .map
             .commit_range(start_block, end_block, |_, _| Ok::<(), ()>(()))
         {
-            Ok((reclaimed, freed_t1, freed_t2)) => {
+            Ok((reclaimed, freed_t1, freed_t2, freed_lbas)) => {
                 self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
                 self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
+                for lba in freed_lbas {
+                    self.swap_extents.free_block(lba);
+                }
                 reclaimed
             }
-            Err((_, freed_t1, freed_t2)) => {
+            Err((_, freed_t1, freed_t2, freed_lbas)) => {
                 self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
                 self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
+                for lba in freed_lbas {
+                    self.swap_extents.free_block(lba);
+                }
                 0
             }
         }
@@ -455,14 +473,20 @@ impl OverlayCache {
                     }
                 }
             }) {
-            Ok((committed, freed_t1, freed_t2)) => {
+            Ok((committed, freed_t1, freed_t2, freed_lbas)) => {
                 self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
                 self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
+                for lba in freed_lbas {
+                    self.swap_extents.free_block(lba);
+                }
                 Ok(committed)
             }
-            Err((err, freed_t1, freed_t2)) => {
+            Err((err, freed_t1, freed_t2, freed_lbas)) => {
                 self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
                 self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
+                for lba in freed_lbas {
+                    self.swap_extents.free_block(lba);
+                }
                 Err(err)
             }
         }

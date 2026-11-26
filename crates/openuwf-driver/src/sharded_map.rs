@@ -437,23 +437,25 @@ impl ShardedOverlayMap {
     /// Commits (flushes and removes) all cached blocks in `[start_block, end_block)`.
     ///
     /// Invokes `on_block(block_index, slot)` before removing each entry so a failed
-    /// I/O leaves uncommitted blocks intact. Returns `(committed_count, freed_tier1_bytes, freed_tier2_bytes)`.
+    /// I/O leaves uncommitted blocks intact.
+    /// Returns `(committed_count, freed_tier1_bytes, freed_tier2_bytes, freed_tier2_lbas)`.
     pub fn commit_range<F, E>(
         &self,
         start_block: u64,
         end_block: u64,
         mut on_block: F,
-    ) -> Result<(usize, u64, u64), (E, u64, u64)>
+    ) -> Result<(usize, u64, u64, Vec<u64>), (E, u64, u64, Vec<u64>)>
     where
         F: FnMut(u64, &CacheSlot) -> Result<(), E>,
     {
         if start_block >= end_block {
-            return Ok((0, 0, 0));
+            return Ok((0, 0, 0, Vec::new()));
         }
 
         let mut committed = 0usize;
         let mut freed_tier1 = 0u64;
         let mut freed_tier2 = 0u64;
+        let mut freed_lbas = Vec::new();
 
         for shard in &self.shards {
             let _guard = shard.lock.lock_exclusive();
@@ -468,7 +470,7 @@ impl ShardedOverlayMap {
                 for key in keys {
                     if let Some(slot) = map.get(&key) {
                         if let Err(err) = on_block(key, slot) {
-                            return Err((err, freed_tier1, freed_tier2));
+                            return Err((err, freed_tier1, freed_tier2, freed_lbas));
                         }
                     }
                     if let Some(removed) = map.remove(&key) {
@@ -480,8 +482,9 @@ impl ShardedOverlayMap {
                             SlotLocation::Tier1Ram(_) => {
                                 freed_tier1 = freed_tier1.saturating_add(BLOCK_SIZE as u64);
                             }
-                            SlotLocation::Tier2Disk { .. } => {
+                            SlotLocation::Tier2Disk { physical_lba } => {
                                 freed_tier2 = freed_tier2.saturating_add(BLOCK_SIZE as u64);
+                                freed_lbas.push(physical_lba);
                             }
                         }
                     }
@@ -489,7 +492,7 @@ impl ShardedOverlayMap {
             }
         }
 
-        Ok((committed, freed_tier1, freed_tier2))
+        Ok((committed, freed_tier1, freed_tier2, freed_lbas))
     }
 
     /// Discards all entries across all shards (instant reboot-to-restore rollback).

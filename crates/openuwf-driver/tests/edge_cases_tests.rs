@@ -1129,3 +1129,55 @@ fn test_dispatch_volume_trim_reclaims_overlay_without_forwarding_when_frozen() {
         DispatchAction::PassThrough
     );
 }
+
+#[test]
+fn test_tier2_swap_blocks_recycled_after_trim_and_commit() {
+    use openuwf_driver::cache::OverlayCache;
+    use openuwf_driver::radix::BLOCK_SIZE;
+    use openuwf_protocol::ioctl::{
+        OuwfOverlayConfigReq, OuwfSwapConfigReq, OuwfSwapExtentDescriptor, OUWF_PROTOCOL_MAGIC,
+    };
+
+    let mut cache = OverlayCache::default();
+    // Tier 1 = 0, Tier 2 = 2 data blocks (total_swap_bytes = 3 * BLOCK_SIZE including block 0 superblock)
+    cache.configure(&OuwfOverlayConfigReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        overlay_type: 1,
+        tier1_max_bytes: 0,
+        tier2_max_bytes: (BLOCK_SIZE * 2) as u64,
+        warning_threshold_pct: 80,
+        critical_reboot_pct: 92,
+    });
+    let mut swap_cfg = OuwfSwapConfigReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        extent_count: 1,
+        total_swap_bytes: (BLOCK_SIZE * 3) as u64,
+        ..Default::default()
+    };
+    swap_cfg.extents[0] = OuwfSwapExtentDescriptor {
+        virtual_block_start: 1,
+        block_count: 2,
+        physical_lba: 4000,
+    };
+    cache.configure_swap(&swap_cfg);
+
+    // Repeat 10 cycles of filling both Tier 2 slots and reclaiming via TRIM/commit.
+    // Without SwapExtentTable free-list recycling, cycle 2 would fail with CapacityExceeded.
+    for cycle in 0..10u64 {
+        let base_idx = cycle * 10;
+        cache
+            .write_block(base_idx, &[0xAA; BLOCK_SIZE], |_, _| Ok(()))
+            .unwrap();
+        cache
+            .write_block(base_idx + 1, &[0xBB; BLOCK_SIZE], |_, _| Ok(()))
+            .unwrap();
+        assert_eq!(cache.reclaim_block_range(base_idx, base_idx + 1), 1);
+        assert_eq!(
+            cache
+                .commit_block_range(base_idx + 1, base_idx + 2, |_, _| Ok(()), |_, _| Ok(()))
+                .unwrap(),
+            1
+        );
+        assert_eq!(cache.tier2_used_bytes(), 0);
+    }
+}

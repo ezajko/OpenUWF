@@ -83,9 +83,13 @@ Validation invariants (`ThawSpaceConfig::validate()`):
   - After computing `extents`, if `vol.overlay_cache.is_block_range_clean(first_block, last_block)` is `true`, immediately return `DispatchAction::PassThrough` without acquiring any `ShardedOverlayMap` spinlock.
   - Because `mark_block_dirty` runs before/alongside `write_block` insertion and `clear()` runs only on full `rollback()`, false positives (modular aliasing) safely fall through to `ShardedOverlayMap::lookup_copy`, while false negatives are impossible.
 
-### 3.2 `TRIM` / `UNMAP` Reclamation (`crates/openuwf-driver/src/cache.rs`, `dispatch.rs`)
+### 3.2 `TRIM` / `UNMAP` Reclamation & Tier 2 Swap Recycling (`crates/openuwf-driver/src/cache.rs`, `dispatch.rs`)
+- `SwapExtentTable` maintains a `free_blocks: Vec<u64>` LIFO pool alongside `next_free_virtual_block`:
+  - `allocate_block()` pops from `free_blocks` before advancing `next_free_virtual_block`.
+  - `free_block(physical_lba)` pushes reclaimed Tier 2 physical LBAs back into `free_blocks` (cleared on `reset()`).
 - `OverlayCache::reclaim_block_range(&mut self, start_block: u64, end_block: u64) -> usize`:
-  - Removes all cached entries in `[start_block, end_block)` from `ShardedOverlayMap` without flushing to base disk (`commit_range(start_block, end_block, |_, _| Ok::<(), ()>(()))`), decrementing `tier1_used_bytes` and `tier2_used_bytes`.
+  - Removes all cached entries in `[start_block, end_block)` from `ShardedOverlayMap` without flushing to base disk (`commit_range(...)`), decrementing `tier1_used_bytes` and `tier2_used_bytes` and returning freed Tier 2 LBAs to `SwapExtentTable::free_block`.
+- `OverlayCache::commit_block_range(...)` likewise returns freed Tier 2 LBAs to `SwapExtentTable::free_block`.
 - `dispatch_volume_trim(vol: &mut VolumeFilterExtension, starting_lba: SectorLba, sector_count: u64) -> DispatchAction`:
   - If `vol.state == ProtectionState::Thawed || vol.is_passthrough_range(starting_lba.0, sector_count)`: returns `DispatchAction::PassThrough`.
   - If `sector_count == 0` or `starting_lba.0.checked_add(sector_count).is_none()`: returns `DispatchAction::Complete { status: STATUS_INVALID_PARAMETER, information: 0 }`.
