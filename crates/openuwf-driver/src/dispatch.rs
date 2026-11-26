@@ -229,6 +229,36 @@ pub fn dispatch_control_device(
                         information: written,
                     }
                 }
+                IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT => {
+                    let Some(req) = input_buffer.and_then(read_unaligned_struct::<OuwfExtentReq>)
+                    else {
+                        return DispatchAction::Complete {
+                            status: STATUS_BUFFER_TOO_SMALL,
+                            information: 0,
+                        };
+                    };
+                    let reply = cdo.handle_add_passthrough_extent(&req);
+                    let written = write_basic_reply(&reply, output_buffer);
+                    DispatchAction::Complete {
+                        status: reply.status_code,
+                        information: written,
+                    }
+                }
+                IOCTL_OUWF_COMMIT_EXTENTS => {
+                    let Some(req) = input_buffer.and_then(read_unaligned_struct::<OuwfExtentReq>)
+                    else {
+                        return DispatchAction::Complete {
+                            status: STATUS_BUFFER_TOO_SMALL,
+                            information: 0,
+                        };
+                    };
+                    let reply = cdo.handle_commit_extents(&req);
+                    let written = write_basic_reply(&reply, output_buffer);
+                    DispatchAction::Complete {
+                        status: reply.status_code,
+                        information: written,
+                    }
+                }
                 IOCTL_OUWF_READ_SUPERBLOCK => {
                     let out = match output_buffer {
                         Some(b) if b.len() >= core::mem::size_of::<OuwfBootSuperblock>() => b,
@@ -318,7 +348,9 @@ where
         IrpMajorFunction::Write => {
             vol.total_write_ops += 1;
 
-            if vol.state == ProtectionState::Thawed {
+            if vol.state == ProtectionState::Thawed
+                || vol.is_passthrough_range(starting_lba.0, sector_count)
+            {
                 return DispatchAction::PassThrough;
             }
 
@@ -354,7 +386,9 @@ where
         IrpMajorFunction::Read => {
             vol.total_read_ops += 1;
 
-            if vol.state == ProtectionState::Thawed {
+            if vol.state == ProtectionState::Thawed
+                || vol.is_passthrough_range(starting_lba.0, sector_count)
+            {
                 return DispatchAction::PassThrough;
             }
 

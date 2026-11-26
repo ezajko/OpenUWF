@@ -4,13 +4,22 @@
 
 extern crate alloc;
 
-use crate::cache::OverlayCache;
+use crate::cache::{CacheError, OverlayCache};
+use crate::radix::SECTORS_PER_BLOCK;
 use alloc::vec::Vec;
 use openuwf_protocol::ioctl::{
-    OuwfAntiTamperReq, OuwfBasicReply, OuwfBootSuperblock, OuwfOverlayConfigReq,
+    OuwfAntiTamperReq, OuwfBasicReply, OuwfBootSuperblock, OuwfExtentReq, OuwfOverlayConfigReq,
     OuwfOverlayStatsReply, OuwfSetStateReq, OuwfStatusReply, OuwfSwapConfigReq,
     OUWF_PROTOCOL_MAGIC, OUWF_PROTOCOL_VERSION,
 };
+
+/// Physical sector range registered to bypass CoW overlay redirection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassthroughExtent {
+    pub starting_lba: u64,
+    pub sector_count: u64,
+    pub flags: u32,
+}
 
 /// Protection state of a filtered volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +39,7 @@ pub struct VolumeFilterExtension {
     pub total_read_ops: u64,
     pub total_write_ops: u64,
     pub redirected_write_ops: u64,
+    pub passthrough_extents: Vec<PassthroughExtent>,
     pub lower_device_object: *mut core::ffi::c_void,
 }
 
@@ -58,8 +68,46 @@ impl VolumeFilterExtension {
             total_read_ops: 0,
             total_write_ops: 0,
             redirected_write_ops: 0,
+            passthrough_extents: Vec::new(),
             lower_device_object,
         }
+    }
+
+    pub fn add_passthrough_extent(
+        &mut self,
+        starting_lba: u64,
+        sector_count: u64,
+        flags: u32,
+    ) -> bool {
+        if sector_count == 0 || starting_lba.checked_add(sector_count).is_none() {
+            return false;
+        }
+        if self
+            .passthrough_extents
+            .iter()
+            .any(|e| e.starting_lba == starting_lba && e.sector_count == sector_count)
+        {
+            return true;
+        }
+        self.passthrough_extents.push(PassthroughExtent {
+            starting_lba,
+            sector_count,
+            flags,
+        });
+        true
+    }
+
+    pub fn is_passthrough_range(&self, starting_lba: u64, sector_count: u64) -> bool {
+        if sector_count == 0 {
+            return false;
+        }
+        let Some(end) = starting_lba.checked_add(sector_count) else {
+            return false;
+        };
+        self.passthrough_extents.iter().any(|ext| {
+            let ext_end = ext.starting_lba.saturating_add(ext.sector_count);
+            starting_lba >= ext.starting_lba && end <= ext_end
+        })
     }
 
     pub fn freeze(&mut self) {
@@ -282,6 +330,114 @@ impl ControlDeviceExtension {
             message_id: 0,
             _padding: 0,
         }
+    }
+
+    pub fn handle_add_passthrough_extent(&mut self, req: &OuwfExtentReq) -> OuwfBasicReply {
+        if req.magic != OUWF_PROTOCOL_MAGIC
+            || req.sector_count == 0
+            || req.starting_lba.checked_add(req.sector_count).is_none()
+        {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D, // STATUS_INVALID_PARAMETER
+                message_id: 1,
+                _padding: 0,
+            };
+        }
+
+        let Some(vol) = self
+            .volumes
+            .iter_mut()
+            .find(|v| v.volume_index == req.volume_index)
+        else {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D,
+                message_id: 1,
+                _padding: 0,
+            };
+        };
+
+        if !vol.add_passthrough_extent(req.starting_lba, req.sector_count, req.flags) {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D,
+                message_id: 1,
+                _padding: 0,
+            };
+        }
+
+        OuwfBasicReply {
+            magic: OUWF_PROTOCOL_MAGIC,
+            status_code: 0,
+            message_id: 0,
+            _padding: 0,
+        }
+    }
+
+    pub fn handle_commit_extents_with<W, R>(
+        &mut self,
+        req: &OuwfExtentReq,
+        base_writer: W,
+        swap_reader: R,
+    ) -> OuwfBasicReply
+    where
+        W: FnMut(u64, &[u8; crate::radix::BLOCK_SIZE]) -> Result<(), CacheError>,
+        R: FnMut(u64, &mut [u8; crate::radix::BLOCK_SIZE]) -> Result<(), CacheError>,
+    {
+        if req.magic != OUWF_PROTOCOL_MAGIC || req.sector_count == 0 {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D,
+                message_id: 1,
+                _padding: 0,
+            };
+        }
+        let Some(end_lba) = req.starting_lba.checked_add(req.sector_count) else {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D,
+                message_id: 1,
+                _padding: 0,
+            };
+        };
+
+        let Some(vol) = self
+            .volumes
+            .iter_mut()
+            .find(|v| v.volume_index == req.volume_index)
+        else {
+            return OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC000000D,
+                message_id: 1,
+                _padding: 0,
+            };
+        };
+
+        let start_block = req.starting_lba / SECTORS_PER_BLOCK;
+        let end_block = end_lba.div_ceil(SECTORS_PER_BLOCK);
+        match vol
+            .overlay_cache
+            .commit_block_range(start_block, end_block, base_writer, swap_reader)
+        {
+            Ok(committed) => OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0,
+                message_id: committed as u32,
+                _padding: 0,
+            },
+            Err(_) => OuwfBasicReply {
+                magic: OUWF_PROTOCOL_MAGIC,
+                status_code: 0xC0000185, // STATUS_IO_DEVICE_ERROR
+                message_id: 1,
+                _padding: 0,
+            },
+        }
+    }
+
+    pub fn handle_commit_extents(&mut self, req: &OuwfExtentReq) -> OuwfBasicReply {
+        self.handle_commit_extents_with(req, |_, _| Ok(()), |_, _| Ok(()))
     }
 
     pub fn get_superblock(&self) -> Option<OuwfBootSuperblock> {

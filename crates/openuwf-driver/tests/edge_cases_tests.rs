@@ -659,3 +659,295 @@ fn test_radix_tree_concurrent_readers_with_deferred_reclamation() {
         }
     }
 }
+
+#[test]
+fn test_ioctl_add_passthrough_extent_validation_and_bypass() {
+    use openuwf_driver::cache::CacheError;
+    use openuwf_driver::device::{ControlDeviceExtension, VolumeFilterExtension};
+    use openuwf_driver::dispatch::{
+        dispatch_control_device, dispatch_volume_filter, DispatchAction, IrpMajorFunction,
+        STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER, STATUS_SUCCESS,
+    };
+    use openuwf_driver::radix::{SectorLba, SECTOR_SIZE};
+    use openuwf_protocol::ioctl::{
+        OuwfBasicReply, OuwfExtentReq, IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT, OUWF_PROTOCOL_MAGIC,
+    };
+
+    let mut cdo = ControlDeviceExtension::new();
+    cdo.register_volume(VolumeFilterExtension::new(0, core::ptr::null_mut()));
+
+    // Short buffer rejected
+    let mut out = [0u8; core::mem::size_of::<OuwfBasicReply>()];
+    assert_eq!(
+        dispatch_control_device(
+            &mut cdo,
+            IrpMajorFunction::DeviceControl,
+            Some(IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT),
+            Some(&[0u8; 8]),
+            Some(&mut out),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_BUFFER_TOO_SMALL,
+            information: 0
+        }
+    );
+
+    // Invalid sector_count == 0 and overflow rejected
+    let invalid_req = OuwfExtentReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        volume_index: 0,
+        starting_lba: 100,
+        sector_count: 0,
+        flags: 0,
+        _padding: 0,
+    };
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            &invalid_req as *const OuwfExtentReq as *const u8,
+            core::mem::size_of::<OuwfExtentReq>(),
+        )
+    };
+    assert_eq!(
+        dispatch_control_device(
+            &mut cdo,
+            IrpMajorFunction::DeviceControl,
+            Some(IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT),
+            Some(bytes),
+            Some(&mut out),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_INVALID_PARAMETER,
+            information: out.len()
+        }
+    );
+
+    // Register valid passthrough extent [80, 96) on volume 0
+    let valid_req = OuwfExtentReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        volume_index: 0,
+        starting_lba: 80,
+        sector_count: 16,
+        flags: 1,
+        _padding: 0,
+    };
+    let valid_bytes = unsafe {
+        core::slice::from_raw_parts(
+            &valid_req as *const OuwfExtentReq as *const u8,
+            core::mem::size_of::<OuwfExtentReq>(),
+        )
+    };
+    assert_eq!(
+        dispatch_control_device(
+            &mut cdo,
+            IrpMajorFunction::DeviceControl,
+            Some(IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT),
+            Some(valid_bytes),
+            Some(&mut out),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: out.len()
+        }
+    );
+    // Duplicate registration is idempotent
+    assert_eq!(
+        dispatch_control_device(
+            &mut cdo,
+            IrpMajorFunction::DeviceControl,
+            Some(IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT),
+            Some(valid_bytes),
+            Some(&mut out),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: out.len()
+        }
+    );
+    assert_eq!(cdo.volumes[0].passthrough_extents.len(), 1);
+
+    let vol = &mut cdo.volumes[0];
+    let mut write_buf = vec![0xA5u8; SECTOR_SIZE * 8];
+    // Write inside passthrough extent [80, 88) bypasses CoW even while Frozen
+    let act_pt_write = dispatch_volume_filter(
+        vol,
+        IrpMajorFunction::Write,
+        SectorLba(80),
+        8,
+        &mut write_buf,
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+    );
+    assert_eq!(act_pt_write, DispatchAction::PassThrough);
+    assert_eq!(vol.redirected_write_ops, 0);
+
+    // Read inside passthrough extent [80, 88) also passes through
+    let act_pt_read = dispatch_volume_filter(
+        vol,
+        IrpMajorFunction::Read,
+        SectorLba(80),
+        8,
+        &mut write_buf,
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+    );
+    assert_eq!(act_pt_read, DispatchAction::PassThrough);
+
+    // Write outside passthrough extent [160, 168) is redirected to overlay
+    let act_cow = dispatch_volume_filter(
+        vol,
+        IrpMajorFunction::Write,
+        SectorLba(160),
+        8,
+        &mut write_buf,
+        |_, _| Ok(()),
+        |_, _| Ok::<(), CacheError>(()),
+        |_, _| Ok(()),
+    );
+    assert_eq!(
+        act_cow,
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: SECTOR_SIZE * 8
+        }
+    );
+    assert_eq!(vol.redirected_write_ops, 1);
+}
+
+#[test]
+fn test_ioctl_commit_extents_flushes_tier1_and_tier2_and_preserves_on_io_error() {
+    use openuwf_driver::cache::CacheError;
+    use openuwf_driver::device::{ControlDeviceExtension, VolumeFilterExtension};
+    use openuwf_driver::dispatch::{
+        dispatch_control_device, DispatchAction, IrpMajorFunction, STATUS_IO_DEVICE_ERROR,
+        STATUS_SUCCESS,
+    };
+    use openuwf_driver::radix::{BLOCK_SIZE, SECTORS_PER_BLOCK};
+    use openuwf_protocol::ioctl::{
+        OuwfBasicReply, OuwfExtentReq, OuwfOverlayConfigReq, OuwfSwapConfigReq,
+        OuwfSwapExtentDescriptor, IOCTL_OUWF_COMMIT_EXTENTS, OUWF_PROTOCOL_MAGIC,
+    };
+    use std::collections::HashMap;
+
+    let mut cdo = ControlDeviceExtension::new();
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+    // Tier 1 holds 1 block (4096 B); Tier 2 holds 2 blocks
+    vol.configure_overlay(&OuwfOverlayConfigReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        overlay_type: 2,
+        tier1_max_bytes: BLOCK_SIZE as u64,
+        tier2_max_bytes: (BLOCK_SIZE * 4) as u64,
+        warning_threshold_pct: 80,
+        critical_reboot_pct: 92,
+    });
+    let mut swap_cfg = OuwfSwapConfigReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        extent_count: 1,
+        total_swap_bytes: (BLOCK_SIZE * 4) as u64,
+        ..Default::default()
+    };
+    swap_cfg.extents[0] = OuwfSwapExtentDescriptor {
+        virtual_block_start: 1,
+        block_count: 3,
+        physical_lba: 5000,
+    };
+    vol.configure_swap(&swap_cfg);
+
+    let mut swap_disk: HashMap<u64, [u8; BLOCK_SIZE]> = HashMap::new();
+    // Write block 1 (Tier 1), block 2 (Tier 2), and block 10 (Tier 2, outside commit range)
+    vol.overlay_cache
+        .write_block(1, &[0x11u8; BLOCK_SIZE], |lba, buf| {
+            swap_disk.insert(lba, *buf);
+            Ok(())
+        })
+        .unwrap();
+    vol.overlay_cache
+        .write_block(2, &[0x22u8; BLOCK_SIZE], |lba, buf| {
+            swap_disk.insert(lba, *buf);
+            Ok(())
+        })
+        .unwrap();
+    vol.overlay_cache
+        .write_block(10, &[0xAAu8; BLOCK_SIZE], |lba, buf| {
+            swap_disk.insert(lba, *buf);
+            Ok(())
+        })
+        .unwrap();
+    cdo.register_volume(vol);
+
+    // 1. Failing base_writer preserves uncommitted blocks
+    let commit_req = OuwfExtentReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        volume_index: 0,
+        starting_lba: SECTORS_PER_BLOCK,
+        sector_count: SECTORS_PER_BLOCK * 2, // blocks 1 and 2
+        flags: 0,
+        _padding: 0,
+    };
+    let err_reply = cdo.handle_commit_extents_with(
+        &commit_req,
+        |_, _| Err(CacheError::DiskIoFailed),
+        |lba, buf| {
+            *buf = *swap_disk.get(&lba).unwrap();
+            Ok(())
+        },
+    );
+    assert_eq!(err_reply.status_code, STATUS_IO_DEVICE_ERROR);
+    assert_eq!(cdo.volumes[0].overlay_cache.stats(2).dirty_radix_nodes, 3);
+
+    // 2. Successful commit flushes blocks 1 and 2 to base_disk, leaves block 10 dirty
+    let mut base_disk: HashMap<u64, [u8; BLOCK_SIZE]> = HashMap::new();
+    let ok_reply = cdo.handle_commit_extents_with(
+        &commit_req,
+        |block_idx, buf| {
+            base_disk.insert(block_idx, *buf);
+            Ok(())
+        },
+        |lba, buf| {
+            *buf = *swap_disk.get(&lba).unwrap();
+            Ok(())
+        },
+    );
+    assert_eq!(ok_reply.status_code, STATUS_SUCCESS);
+    assert_eq!(ok_reply.message_id, 2);
+    assert_eq!(base_disk.get(&1).unwrap()[0], 0x11);
+    assert_eq!(base_disk.get(&2).unwrap()[0], 0x22);
+    assert!(!base_disk.contains_key(&10));
+    let stats = cdo.volumes[0].overlay_cache.stats(2);
+    assert_eq!(stats.dirty_radix_nodes, 1);
+    assert_eq!(stats.tier1_ram_used_bytes, 0);
+    assert_eq!(stats.tier2_disk_used_bytes, BLOCK_SIZE as u64);
+
+    // 3. Dispatch IOCTL_OUWF_COMMIT_EXTENTS via dispatch_control_device for remaining block 10
+    let commit_10 = OuwfExtentReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        volume_index: 0,
+        starting_lba: 10 * SECTORS_PER_BLOCK,
+        sector_count: SECTORS_PER_BLOCK,
+        flags: 0,
+        _padding: 0,
+    };
+    let req_bytes = unsafe {
+        core::slice::from_raw_parts(
+            &commit_10 as *const OuwfExtentReq as *const u8,
+            core::mem::size_of::<OuwfExtentReq>(),
+        )
+    };
+    let mut out = [0u8; core::mem::size_of::<OuwfBasicReply>()];
+    assert_eq!(
+        dispatch_control_device(
+            &mut cdo,
+            IrpMajorFunction::DeviceControl,
+            Some(IOCTL_OUWF_COMMIT_EXTENTS),
+            Some(req_bytes),
+            Some(&mut out),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: out.len()
+        }
+    );
+    assert_eq!(cdo.volumes[0].overlay_cache.stats(2).dirty_radix_nodes, 0);
+    assert_eq!(cdo.volumes[0].overlay_cache.used_bytes(), 0);
+}

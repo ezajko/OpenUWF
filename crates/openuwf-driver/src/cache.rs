@@ -402,6 +402,45 @@ impl OverlayCache {
         self.tier2_used_bytes = 0;
     }
 
+    /// Synchronously commits dirty overlay blocks in `[start_block, end_block)` to base disk.
+    pub fn commit_block_range<W, R>(
+        &mut self,
+        start_block: u64,
+        end_block: u64,
+        mut base_writer: W,
+        mut swap_reader: R,
+    ) -> Result<usize, CacheError>
+    where
+        W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+        R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+    {
+        let mut buf = [0u8; BLOCK_SIZE];
+        match self
+            .map
+            .commit_range(start_block, end_block, |block_idx, slot| {
+                match &slot.location {
+                    crate::radix::SlotLocation::Tier1Ram(ram) => {
+                        base_writer(block_idx, ram.as_ref())
+                    }
+                    crate::radix::SlotLocation::Tier2Disk { physical_lba } => {
+                        swap_reader(*physical_lba, &mut buf)?;
+                        base_writer(block_idx, &buf)
+                    }
+                }
+            }) {
+            Ok((committed, freed_t1, freed_t2)) => {
+                self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
+                self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
+                Ok(committed)
+            }
+            Err((err, freed_t1, freed_t2)) => {
+                self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
+                self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
+                Err(err)
+            }
+        }
+    }
+
     /// Evaluates current overlay consumption against configured warning/critical thresholds.
     pub fn threshold_state(&self) -> OverlayThresholdState {
         let max = self.max_bytes();

@@ -337,6 +337,64 @@ impl ShardedOverlayMap {
         Ok(false)
     }
 
+    /// Commits (flushes and removes) all cached blocks in `[start_block, end_block)`.
+    ///
+    /// Invokes `on_block(block_index, slot)` before removing each entry so a failed
+    /// I/O leaves uncommitted blocks intact. Returns `(committed_count, freed_tier1_bytes, freed_tier2_bytes)`.
+    pub fn commit_range<F, E>(
+        &self,
+        start_block: u64,
+        end_block: u64,
+        mut on_block: F,
+    ) -> Result<(usize, u64, u64), (E, u64, u64)>
+    where
+        F: FnMut(u64, &CacheSlot) -> Result<(), E>,
+    {
+        if start_block >= end_block {
+            return Ok((0, 0, 0));
+        }
+
+        let mut committed = 0usize;
+        let mut freed_tier1 = 0u64;
+        let mut freed_tier2 = 0u64;
+
+        for shard in &self.shards {
+            let _guard = shard.lock.lock_exclusive();
+            // SAFETY:
+            // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
+            // 2. Alignment: `BTreeMap` is properly aligned.
+            // 3. Thread Synchronization: Exclusive lock held per shard via RAII guard.
+            // 4. Memory Ownership: Entries are removed only after `on_block` succeeds.
+            unsafe {
+                let map = &mut *shard.entries.get();
+                let keys: Vec<u64> = map.range(start_block..end_block).map(|(k, _)| *k).collect();
+                for key in keys {
+                    if let Some(slot) = map.get(&key) {
+                        if let Err(err) = on_block(key, slot) {
+                            return Err((err, freed_tier1, freed_tier2));
+                        }
+                    }
+                    if let Some(removed) = map.remove(&key) {
+                        self.total_entries.fetch_sub(1, Ordering::Relaxed);
+                        self.metadata_bytes
+                            .fetch_sub(ENTRY_METADATA_BYTES, Ordering::Relaxed);
+                        committed += 1;
+                        match removed.location {
+                            SlotLocation::Tier1Ram(_) => {
+                                freed_tier1 = freed_tier1.saturating_add(BLOCK_SIZE as u64);
+                            }
+                            SlotLocation::Tier2Disk { .. } => {
+                                freed_tier2 = freed_tier2.saturating_add(BLOCK_SIZE as u64);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok((committed, freed_tier1, freed_tier2))
+    }
+
     /// Discards all entries across all shards (instant reboot-to-restore rollback).
     pub fn clear(&self) {
         for shard in &self.shards {
