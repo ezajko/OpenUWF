@@ -363,3 +363,259 @@ fn test_cdo_superblock_sync_volume_index_bounds_and_read_io_error() {
         }
     ));
 }
+
+#[test]
+fn test_dispatch_multi_sector_unaligned_dirty_read_merge_and_unaligned_ioctl() {
+    use openuwf_driver::device::{ControlDeviceExtension, VolumeFilterExtension};
+    use openuwf_driver::dispatch::{
+        dispatch_control_device, dispatch_volume_filter, DispatchAction, IrpMajorFunction,
+        STATUS_SUCCESS,
+    };
+    use openuwf_driver::radix::{SectorLba, BLOCK_SIZE, SECTOR_SIZE};
+    use openuwf_protocol::ioctl::{
+        OuwfSetStateReq, IOCTL_OUWF_SET_NEXT_STATE, OUWF_PROTOCOL_MAGIC,
+    };
+
+    // 1. Unaligned input buffer + output_buffer = None on CDO IOCTL
+    let mut cdo = ControlDeviceExtension::new();
+    let req = OuwfSetStateReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        enable_protection: 1,
+        immediate: 1,
+        thaw_reboots_count: 0,
+    };
+    let raw = unsafe {
+        core::slice::from_raw_parts(
+            &req as *const OuwfSetStateReq as *const u8,
+            core::mem::size_of::<OuwfSetStateReq>(),
+        )
+    };
+    // Shift by 1 byte in a larger buffer to force unaligned pointer
+    let mut unaligned = vec![0xAAu8];
+    unaligned.extend_from_slice(raw);
+    let act = dispatch_control_device(
+        &mut cdo,
+        IrpMajorFunction::DeviceControl,
+        Some(IOCTL_OUWF_SET_NEXT_STATE),
+        Some(&unaligned[1..]),
+        None,
+    );
+    assert!(matches!(
+        act,
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: 0
+        }
+    ));
+
+    // 2. Multi-sector unaligned read spanning clean block 0 and dirty block 1
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+    vol.freeze();
+
+    let mut base_disk = vec![0x11u8; BLOCK_SIZE * 4];
+    base_disk[BLOCK_SIZE..BLOCK_SIZE * 2].fill(0x22);
+
+    // Dirty only sector 9..11 (inside block 1)
+    let mut write_buf = vec![0x99u8; SECTOR_SIZE * 2];
+    let w_act = dispatch_volume_filter(
+        &mut vol,
+        IrpMajorFunction::Write,
+        SectorLba(9),
+        2,
+        &mut write_buf,
+        |block_idx, out| {
+            let start = (block_idx as usize) * BLOCK_SIZE;
+            out.copy_from_slice(&base_disk[start..start + BLOCK_SIZE]);
+            Ok(())
+        },
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+    );
+    assert!(matches!(
+        w_act,
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            ..
+        }
+    ));
+
+    // Read 6 sectors starting at sector 6 (spans tail of clean block 0 + head of dirty block 1)
+    let mut read_buf = vec![0u8; SECTOR_SIZE * 6];
+    let r_act = dispatch_volume_filter(
+        &mut vol,
+        IrpMajorFunction::Read,
+        SectorLba(6),
+        6,
+        &mut read_buf,
+        |block_idx, out| {
+            let start = (block_idx as usize) * BLOCK_SIZE;
+            out.copy_from_slice(&base_disk[start..start + BLOCK_SIZE]);
+            Ok(())
+        },
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+    );
+    assert_eq!(
+        r_act,
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: SECTOR_SIZE * 6,
+        }
+    );
+    // Sectors 6..7 (block 0) -> 0x11; sector 8 (block 1 clean) -> 0x22; sectors 9..10 (dirty) -> 0x99; sector 11 (clean) -> 0x22
+    assert!(read_buf[0..SECTOR_SIZE * 2].iter().all(|&b| b == 0x11));
+    assert!(read_buf[SECTOR_SIZE * 2..SECTOR_SIZE * 3]
+        .iter()
+        .all(|&b| b == 0x22));
+    assert!(read_buf[SECTOR_SIZE * 3..SECTOR_SIZE * 5]
+        .iter()
+        .all(|&b| b == 0x99));
+    assert!(read_buf[SECTOR_SIZE * 5..SECTOR_SIZE * 6]
+        .iter()
+        .all(|&b| b == 0x22));
+}
+
+#[test]
+fn test_stress_overlay_dispatch_and_radix_tree_against_oracles() {
+    use openuwf_driver::cache::OverlayCache;
+    use openuwf_driver::device::VolumeFilterExtension;
+    use openuwf_driver::dispatch::{
+        dispatch_volume_filter, DispatchAction, IrpMajorFunction, STATUS_SUCCESS,
+    };
+    use openuwf_driver::radix::{
+        CacheSlot, RadixTree, SectorLba, ALLOCATED_NONPAGED_BYTES, BLOCK_SIZE, SECTOR_SIZE,
+    };
+    use openuwf_protocol::ioctl::{
+        OuwfSwapConfigReq, OuwfSwapExtentDescriptor, OUWF_PROTOCOL_MAGIC,
+    };
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::atomic::Ordering;
+
+    let mut prng: u64 = 0x1234_5678_9ABC_DEF0;
+    let mut next_u64 = || {
+        prng = prng.wrapping_mul(6364136223846793005).wrapping_add(1);
+        prng
+    };
+
+    // 1. Stress OverlayCache + dispatch_volume_filter against flat byte oracle (16 blocks = 128 sectors)
+    const TOTAL_BLOCKS: usize = 16;
+    const TOTAL_SECTORS: u64 = (TOTAL_BLOCKS * 8) as u64;
+    let base_disk = vec![0x3Au8; TOTAL_BLOCKS * BLOCK_SIZE];
+    let mut oracle = base_disk.clone();
+
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+    vol.freeze();
+    // Small Tier 1 (4 blocks) + Tier 2 (16 blocks) so writes spill over to Tier 2
+    vol.overlay_cache =
+        OverlayCache::new((4 * BLOCK_SIZE) as u64, (20 * BLOCK_SIZE) as u64, 80, 92);
+    let mut swap_req = OuwfSwapConfigReq::default();
+    swap_req.magic = OUWF_PROTOCOL_MAGIC;
+    swap_req.extent_count = 1;
+    swap_req.total_swap_bytes = (20 * BLOCK_SIZE) as u64;
+    swap_req.extents[0] = OuwfSwapExtentDescriptor {
+        virtual_block_start: 0,
+        physical_lba: 50_000,
+        block_count: 20,
+    };
+    vol.overlay_cache.configure_swap(&swap_req);
+
+    let swap_storage: std::cell::RefCell<HashMap<u64, [u8; BLOCK_SIZE]>> =
+        std::cell::RefCell::new(HashMap::new());
+
+    for _ in 0..300 {
+        let start_sec = next_u64() % TOTAL_SECTORS;
+        let max_len = (TOTAL_SECTORS - start_sec).min(12);
+        let sec_count = (next_u64() % max_len) + 1;
+        let byte_start = (start_sec as usize) * SECTOR_SIZE;
+        let byte_len = (sec_count as usize) * SECTOR_SIZE;
+
+        if next_u64() % 2 == 0 {
+            let mut wbuf = vec![0u8; byte_len];
+            let pattern = (next_u64() & 0xFF) as u8;
+            wbuf.fill(pattern);
+            oracle[byte_start..byte_start + byte_len].fill(pattern);
+
+            let act = dispatch_volume_filter(
+                &mut vol,
+                IrpMajorFunction::Write,
+                SectorLba(start_sec),
+                sec_count,
+                &mut wbuf,
+                |bidx, out| {
+                    let off = (bidx as usize) * BLOCK_SIZE;
+                    out.copy_from_slice(&base_disk[off..off + BLOCK_SIZE]);
+                    Ok(())
+                },
+                |lba, data| {
+                    swap_storage.borrow_mut().insert(lba, *data);
+                    Ok(())
+                },
+                |lba, out| {
+                    out.copy_from_slice(swap_storage.borrow().get(&lba).unwrap());
+                    Ok(())
+                },
+            );
+            assert!(matches!(
+                act,
+                DispatchAction::Complete {
+                    status: STATUS_SUCCESS,
+                    ..
+                }
+            ));
+        } else {
+            let mut rbuf = vec![0u8; byte_len];
+            let act = dispatch_volume_filter(
+                &mut vol,
+                IrpMajorFunction::Read,
+                SectorLba(start_sec),
+                sec_count,
+                &mut rbuf,
+                |bidx, out| {
+                    let off = (bidx as usize) * BLOCK_SIZE;
+                    out.copy_from_slice(&base_disk[off..off + BLOCK_SIZE]);
+                    Ok(())
+                },
+                |_, _| Ok(()),
+                |lba, out| {
+                    out.copy_from_slice(swap_storage.borrow().get(&lba).unwrap());
+                    Ok(())
+                },
+            );
+            match act {
+                DispatchAction::Complete {
+                    status: STATUS_SUCCESS,
+                    information,
+                } => {
+                    assert_eq!(information, byte_len);
+                    assert_eq!(&rbuf[..], &oracle[byte_start..byte_start + byte_len]);
+                }
+                DispatchAction::PassThrough => {
+                    assert_eq!(
+                        &base_disk[byte_start..byte_start + byte_len],
+                        &oracle[byte_start..byte_start + byte_len]
+                    );
+                }
+                other => panic!("unexpected read action: {other:?}"),
+            }
+        }
+    }
+
+    // 2. Stress RadixTree random inserts/overwrites/drop against BTreeMap oracle + leak check
+    let baseline = ALLOCATED_NONPAGED_BYTES.load(Ordering::SeqCst);
+    {
+        let mut tree = RadixTree::new();
+        let mut map_oracle: BTreeMap<u64, u8> = BTreeMap::new();
+        for _ in 0..800 {
+            let key = next_u64() % 200; // Sparse + frequent overwrites
+            let val = (next_u64() & 0xFF) as u8;
+            let data = [val; BLOCK_SIZE];
+            tree.insert(key, CacheSlot::new_ram(&data)).unwrap();
+            map_oracle.insert(key, val);
+        }
+        for (&k, &v) in &map_oracle {
+            let slot = tree.get(k).unwrap().unwrap();
+            assert_eq!(slot.ram_data().unwrap()[0], v);
+        }
+    }
+    assert_eq!(ALLOCATED_NONPAGED_BYTES.load(Ordering::SeqCst), baseline);
+}

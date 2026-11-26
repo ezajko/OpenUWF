@@ -55,6 +55,39 @@ pub enum DispatchAction {
     Complete { status: u32, information: usize },
 }
 
+/// Safely reads a `#[repr(C)]` `Copy` struct from an arbitrarily aligned byte slice.
+fn read_unaligned_struct<T: Copy>(buf: &[u8]) -> Option<T> {
+    if buf.len() < core::mem::size_of::<T>() {
+        return None;
+    }
+    // SAFETY:
+    // 1. Pointer Validity: `buf` is a valid slice of at least `size_of::<T>()` bytes.
+    // 2. Alignment: `read_unaligned` supports arbitrary byte alignment.
+    // 3. Thread Synchronization: Immutable shared slice read.
+    // 4. Memory Ownership: `T: Copy` duplicates bytes by value without aliasing.
+    Some(unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const T) })
+}
+
+/// Writes an `OuwfBasicReply` to `output_buffer` if present and large enough, returning bytes written.
+fn write_basic_reply(reply: &OuwfBasicReply, output_buffer: Option<&mut [u8]>) -> usize {
+    if let Some(out) = output_buffer {
+        let len = core::mem::size_of::<OuwfBasicReply>();
+        if out.len() >= len {
+            // SAFETY:
+            // 1. Pointer Validity: `reply` is a valid stack reference.
+            // 2. Alignment: Byte slice (`u8`) requires alignment 1.
+            // 3. Thread Synchronization: Exclusive local reference to `reply`.
+            // 4. Memory Ownership: Slice does not outlive `reply`.
+            let slice = unsafe {
+                core::slice::from_raw_parts(reply as *const OuwfBasicReply as *const u8, len)
+            };
+            out[..len].copy_from_slice(slice);
+            return len;
+        }
+    }
+    0
+}
+
 /// Dispatches an IRP arriving at the Control Device Object (\Device\OpenUWFControl).
 pub fn dispatch_control_device(
     cdo: &mut ControlDeviceExtension,
@@ -134,123 +167,66 @@ pub fn dispatch_control_device(
                     }
                 }
                 IOCTL_OUWF_SET_NEXT_STATE => {
-                    let in_buf = match input_buffer {
-                        Some(b) if b.len() >= core::mem::size_of::<OuwfSetStateReq>() => b,
-                        _ => {
-                            return DispatchAction::Complete {
-                                status: STATUS_BUFFER_TOO_SMALL,
-                                information: 0,
-                            }
-                        }
+                    let Some(req) = input_buffer.and_then(read_unaligned_struct::<OuwfSetStateReq>)
+                    else {
+                        return DispatchAction::Complete {
+                            status: STATUS_BUFFER_TOO_SMALL,
+                            information: 0,
+                        };
                     };
-                    let req = unsafe { &*(in_buf.as_ptr() as *const OuwfSetStateReq) };
-                    let reply = cdo.handle_set_state(req);
-
-                    if let Some(out) = output_buffer {
-                        if out.len() >= core::mem::size_of::<OuwfBasicReply>() {
-                            let slice = unsafe {
-                                core::slice::from_raw_parts(
-                                    &reply as *const OuwfBasicReply as *const u8,
-                                    core::mem::size_of::<OuwfBasicReply>(),
-                                )
-                            };
-                            out[..slice.len()].copy_from_slice(slice);
-                        }
-                    }
-
+                    let reply = cdo.handle_set_state(&req);
+                    let written = write_basic_reply(&reply, output_buffer);
                     DispatchAction::Complete {
                         status: reply.status_code,
-                        information: core::mem::size_of::<OuwfBasicReply>(),
+                        information: written,
                     }
                 }
                 IOCTL_OUWF_SET_OVERLAY_CONFIG => {
-                    let in_buf = match input_buffer {
-                        Some(b) if b.len() >= core::mem::size_of::<OuwfOverlayConfigReq>() => b,
-                        _ => {
-                            return DispatchAction::Complete {
-                                status: STATUS_BUFFER_TOO_SMALL,
-                                information: 0,
-                            }
-                        }
+                    let Some(req) =
+                        input_buffer.and_then(read_unaligned_struct::<OuwfOverlayConfigReq>)
+                    else {
+                        return DispatchAction::Complete {
+                            status: STATUS_BUFFER_TOO_SMALL,
+                            information: 0,
+                        };
                     };
-                    let req = unsafe { &*(in_buf.as_ptr() as *const OuwfOverlayConfigReq) };
-                    let reply = cdo.handle_overlay_config(req);
-
-                    if let Some(out) = output_buffer {
-                        if out.len() >= core::mem::size_of::<OuwfBasicReply>() {
-                            let slice = unsafe {
-                                core::slice::from_raw_parts(
-                                    &reply as *const OuwfBasicReply as *const u8,
-                                    core::mem::size_of::<OuwfBasicReply>(),
-                                )
-                            };
-                            out[..slice.len()].copy_from_slice(slice);
-                        }
-                    }
-
+                    let reply = cdo.handle_overlay_config(&req);
+                    let written = write_basic_reply(&reply, output_buffer);
                     DispatchAction::Complete {
                         status: reply.status_code,
-                        information: core::mem::size_of::<OuwfBasicReply>(),
+                        information: written,
                     }
                 }
                 IOCTL_OUWF_SET_ANTITAMPER => {
-                    let in_buf = match input_buffer {
-                        Some(b) if b.len() >= core::mem::size_of::<OuwfAntiTamperReq>() => b,
-                        _ => {
-                            return DispatchAction::Complete {
-                                status: STATUS_BUFFER_TOO_SMALL,
-                                information: 0,
-                            }
-                        }
+                    let Some(req) =
+                        input_buffer.and_then(read_unaligned_struct::<OuwfAntiTamperReq>)
+                    else {
+                        return DispatchAction::Complete {
+                            status: STATUS_BUFFER_TOO_SMALL,
+                            information: 0,
+                        };
                     };
-                    let req = unsafe { &*(in_buf.as_ptr() as *const OuwfAntiTamperReq) };
-                    let reply = cdo.handle_anti_tamper(req);
-
-                    if let Some(out) = output_buffer {
-                        if out.len() >= core::mem::size_of::<OuwfBasicReply>() {
-                            let slice = unsafe {
-                                core::slice::from_raw_parts(
-                                    &reply as *const OuwfBasicReply as *const u8,
-                                    core::mem::size_of::<OuwfBasicReply>(),
-                                )
-                            };
-                            out[..slice.len()].copy_from_slice(slice);
-                        }
-                    }
-
+                    let reply = cdo.handle_anti_tamper(&req);
+                    let written = write_basic_reply(&reply, output_buffer);
                     DispatchAction::Complete {
                         status: reply.status_code,
-                        information: core::mem::size_of::<OuwfBasicReply>(),
+                        information: written,
                     }
                 }
                 IOCTL_OUWF_SET_SWAP_EXTENTS => {
-                    let in_buf = match input_buffer {
-                        Some(b) if b.len() >= core::mem::size_of::<OuwfSwapConfigReq>() => b,
-                        _ => {
-                            return DispatchAction::Complete {
-                                status: STATUS_BUFFER_TOO_SMALL,
-                                information: 0,
-                            }
-                        }
+                    let Some(req) =
+                        input_buffer.and_then(read_unaligned_struct::<OuwfSwapConfigReq>)
+                    else {
+                        return DispatchAction::Complete {
+                            status: STATUS_BUFFER_TOO_SMALL,
+                            information: 0,
+                        };
                     };
-                    let req = unsafe { &*(in_buf.as_ptr() as *const OuwfSwapConfigReq) };
-                    let reply = cdo.handle_swap_config(req);
-
-                    if let Some(out) = output_buffer {
-                        if out.len() >= core::mem::size_of::<OuwfBasicReply>() {
-                            let slice = unsafe {
-                                core::slice::from_raw_parts(
-                                    &reply as *const OuwfBasicReply as *const u8,
-                                    core::mem::size_of::<OuwfBasicReply>(),
-                                )
-                            };
-                            out[..slice.len()].copy_from_slice(slice);
-                        }
-                    }
-
+                    let reply = cdo.handle_swap_config(&req);
+                    let written = write_basic_reply(&reply, output_buffer);
                     DispatchAction::Complete {
                         status: reply.status_code,
-                        information: core::mem::size_of::<OuwfBasicReply>(),
+                        information: written,
                     }
                 }
                 IOCTL_OUWF_READ_SUPERBLOCK => {
@@ -283,33 +259,19 @@ pub fn dispatch_control_device(
                     }
                 }
                 IOCTL_OUWF_WRITE_SUPERBLOCK => {
-                    let in_buf = match input_buffer {
-                        Some(b) if b.len() >= core::mem::size_of::<OuwfBootSuperblock>() => b,
-                        _ => {
-                            return DispatchAction::Complete {
-                                status: STATUS_BUFFER_TOO_SMALL,
-                                information: 0,
-                            }
-                        }
+                    let Some(req) =
+                        input_buffer.and_then(read_unaligned_struct::<OuwfBootSuperblock>)
+                    else {
+                        return DispatchAction::Complete {
+                            status: STATUS_BUFFER_TOO_SMALL,
+                            information: 0,
+                        };
                     };
-                    let req = unsafe { &*(in_buf.as_ptr() as *const OuwfBootSuperblock) };
-                    let reply = cdo.update_superblock(req);
-
-                    if let Some(out) = output_buffer {
-                        if out.len() >= core::mem::size_of::<OuwfBasicReply>() {
-                            let slice = unsafe {
-                                core::slice::from_raw_parts(
-                                    &reply as *const OuwfBasicReply as *const u8,
-                                    core::mem::size_of::<OuwfBasicReply>(),
-                                )
-                            };
-                            out[..slice.len()].copy_from_slice(slice);
-                        }
-                    }
-
+                    let reply = cdo.update_superblock(&req);
+                    let written = write_basic_reply(&reply, output_buffer);
                     DispatchAction::Complete {
                         status: reply.status_code,
-                        information: core::mem::size_of::<OuwfBasicReply>(),
+                        information: written,
                     }
                 }
                 _ => DispatchAction::Complete {
@@ -332,7 +294,7 @@ pub fn dispatch_volume_filter<F, W, R>(
     starting_lba: SectorLba,
     sector_count: u64,
     buffer: &mut [u8],
-    base_fetcher: F,
+    mut base_fetcher: F,
     disk_writer: W,
     mut disk_reader: R,
 ) -> DispatchAction
@@ -396,34 +358,60 @@ where
                 return DispatchAction::PassThrough;
             }
 
-            // If reading a single aligned 4 KB block and it hits in cache, complete directly
-            if sector_count == 8
-                && starting_lba.sector_offset_in_block() == 0
-                && buffer.len() >= BLOCK_SIZE
-            {
-                let block_idx = starting_lba.to_block_index();
-                let mut block_buf = [0u8; BLOCK_SIZE];
-                match vol
-                    .overlay_cache
-                    .read_block(block_idx, &mut block_buf, disk_reader)
-                {
+            let extents = crate::radix::calculate_block_extents(starting_lba, sector_count);
+            let total_bytes: usize = extents.iter().map(|e| e.length).sum();
+            if extents.is_empty() || buffer.len() < total_bytes {
+                return DispatchAction::PassThrough;
+            }
+
+            let mut any_hit = false;
+            let mut missed = alloc::vec::Vec::new();
+            let mut block_buf = [0u8; BLOCK_SIZE];
+
+            for (idx, ext) in extents.iter().enumerate() {
+                match vol.overlay_cache.read_block(
+                    ext.block_index,
+                    &mut block_buf,
+                    &mut disk_reader,
+                ) {
                     Ok(crate::cache::CacheLookup::HitRam)
                     | Ok(crate::cache::CacheLookup::HitDisk { .. }) => {
-                        buffer[..BLOCK_SIZE].copy_from_slice(&block_buf);
-                        DispatchAction::Complete {
-                            status: STATUS_SUCCESS,
-                            information: BLOCK_SIZE,
-                        }
+                        any_hit = true;
+                        buffer[ext.buffer_offset..ext.buffer_offset + ext.length].copy_from_slice(
+                            &block_buf[ext.block_offset..ext.block_offset + ext.length],
+                        );
                     }
-                    Ok(crate::cache::CacheLookup::Miss) => DispatchAction::PassThrough,
-                    Err(_) => DispatchAction::Complete {
+                    Ok(crate::cache::CacheLookup::Miss) => {
+                        missed.push(idx);
+                    }
+                    Err(_) => {
+                        return DispatchAction::Complete {
+                            status: STATUS_IO_DEVICE_ERROR,
+                            information: 0,
+                        };
+                    }
+                }
+            }
+
+            if !any_hit {
+                return DispatchAction::PassThrough;
+            }
+
+            for idx in missed {
+                let ext = &extents[idx];
+                if base_fetcher(ext.block_index, &mut block_buf).is_err() {
+                    return DispatchAction::Complete {
                         status: STATUS_IO_DEVICE_ERROR,
                         information: 0,
-                    },
+                    };
                 }
-            } else {
-                // Multi-block or unaligned reads fall back to pass-through with completion merge
-                DispatchAction::PassThrough
+                buffer[ext.buffer_offset..ext.buffer_offset + ext.length]
+                    .copy_from_slice(&block_buf[ext.block_offset..ext.block_offset + ext.length]);
+            }
+
+            DispatchAction::Complete {
+                status: STATUS_SUCCESS,
+                information: total_bytes,
             }
         }
         _ => DispatchAction::PassThrough,

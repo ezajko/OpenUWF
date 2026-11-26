@@ -561,3 +561,69 @@ fn test_ipc_with_session_roundtrip_and_is_privileged() {
     let decoded: IpcRequest = decode_payload(&hdr, &frame[16..]).unwrap();
     assert_eq!(decoded, wrapped);
 }
+
+#[test]
+fn test_fuzz_ipc_header_payload_and_superblock_no_panic() {
+    use openuwf_protocol::ioctl::OuwfBootSuperblock;
+    use openuwf_protocol::ipc::{decode_header, decode_payload, IpcRequest, IpcResponse};
+
+    // Deterministic SplitMix64 PRNG (no external dependency required)
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next_u64 = || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+
+    // 1. Fuzz 1,000 random headers and payload slices -> must never panic
+    for i in 0..1000usize {
+        let mut hdr_bytes = [0u8; 16];
+        for chunk in hdr_bytes.chunks_mut(8) {
+            let v = next_u64().to_le_bytes();
+            let n = chunk.len();
+            chunk.copy_from_slice(&v[..n]);
+        }
+        // Also test valid magic prefix 25% of the time to reach payload decode paths
+        if i % 4 == 0 {
+            hdr_bytes[0..4].copy_from_slice(b"OUWF");
+            hdr_bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+        }
+        if let Ok(hdr) = decode_header(&hdr_bytes) {
+            let len = (next_u64() as usize) % 256;
+            let mut payload = vec![0u8; len];
+            for b in &mut payload {
+                *b = next_u64() as u8;
+            }
+            let _ = decode_payload::<IpcRequest>(&hdr, &payload);
+            let _ = decode_payload::<IpcResponse>(&hdr, &payload);
+        }
+    }
+
+    // 2. Fuzz 500 random bit-flips in OuwfBootSuperblock -> must fail CRC & refuse transition
+    for _ in 0..500 {
+        let mut sb = OuwfBootSuperblock::default();
+        sb.thaw_reboots_remaining = ((next_u64() % 10) + 1) as u32;
+        sb.is_active = 0;
+        sb.update_checksum();
+        assert!(sb.is_valid());
+
+        // Flip a random bit in the first 64 header bytes
+        let byte_idx = (next_u64() as usize) % 64;
+        let bit_mask = 1u8 << ((next_u64() % 8) as u8);
+        // SAFETY-free field tamper via serialized-like field mutation:
+        match byte_idx % 6 {
+            0 => sb.magic ^= u64::from(bit_mask),
+            1 => sb.version ^= u32::from(bit_mask),
+            2 => sb.generation ^= u32::from(bit_mask),
+            3 => sb.thaw_reboots_remaining ^= u32::from(bit_mask),
+            4 => sb.tier1_max_bytes ^= u64::from(bit_mask),
+            _ => sb.checksum_crc32 ^= u32::from(bit_mask),
+        }
+        assert!(!sb.is_valid());
+        let saved_crc = sb.checksum_crc32;
+        assert!(!sb.transition_reboot());
+        assert_eq!(sb.checksum_crc32, saved_crc);
+    }
+}
