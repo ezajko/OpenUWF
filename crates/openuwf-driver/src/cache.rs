@@ -402,6 +402,33 @@ impl OverlayCache {
         self.tier2_used_bytes = 0;
     }
 
+    /// Returns `true` if no region in `start_block..=end_block_inclusive` has been dirtied.
+    #[inline]
+    pub fn is_block_range_clean(&self, start_block: u64, end_block_inclusive: u64) -> bool {
+        self.map
+            .is_block_range_clean(start_block, end_block_inclusive)
+    }
+
+    /// Reclaims (discards without flushing to base disk) all dirty overlay blocks in
+    /// `[start_block, end_block)` in response to a `TRIM`/`UNMAP` request.
+    pub fn reclaim_block_range(&mut self, start_block: u64, end_block: u64) -> usize {
+        match self
+            .map
+            .commit_range(start_block, end_block, |_, _| Ok::<(), ()>(()))
+        {
+            Ok((reclaimed, freed_t1, freed_t2)) => {
+                self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
+                self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
+                reclaimed
+            }
+            Err((_, freed_t1, freed_t2)) => {
+                self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
+                self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
+                0
+            }
+        }
+    }
+
     /// Synchronously commits dirty overlay blocks in `[start_block, end_block)` to base disk.
     pub fn commit_block_range<W, R>(
         &mut self,

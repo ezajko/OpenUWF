@@ -22,7 +22,7 @@ pub mod telemetry;
 pub use config::expand_system_path;
 pub use config::{
     AuthConfig, ExamConfig, MaintenanceConfig, MtlsConfig, OpenUwfConfig, OverlayConfig,
-    ServiceConfig, TelemetryConfig, WatchdogConfig,
+    ProtectionMode, ServiceConfig, TelemetryConfig, ThawSpaceConfig, WatchdogConfig,
 };
 pub use error::{ConfigError, LockdownError, OuwfError, ProtocolError};
 pub use ioctl::{

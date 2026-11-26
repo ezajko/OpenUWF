@@ -237,3 +237,49 @@ fn test_fleet_transport_mode_psk_aead_validation() {
     cfg.psk_key_path = String::from("   ");
     assert!(cfg.validate().is_err());
 }
+
+#[test]
+fn test_protection_mode_and_thaw_space_config_validation() {
+    use openuwf_protocol::config::{OpenUwfConfig, ProtectionMode, ThawSpaceConfig};
+
+    let mut cfg = OpenUwfConfig::default();
+    assert_eq!(cfg.protection_mode, ProtectionMode::Uwf);
+    assert!(cfg.effective_exclusions_enabled());
+    assert!(!cfg.thaw_space.enabled);
+    assert_eq!(cfg.thaw_space.drive_letter, 'T');
+
+    // Switch to DeepFreeze mode with valid ThawSpace
+    cfg.protection_mode = ProtectionMode::DeepFreeze;
+    assert!(!cfg.effective_exclusions_enabled());
+    cfg.thaw_space = ThawSpaceConfig {
+        enabled: true,
+        drive_letter: 'T',
+        vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
+        size_mb: 2048,
+        auto_mount: true,
+    };
+    assert!(cfg.validate().is_ok());
+
+    // TOML roundtrip preserves ProtectionMode and ThawSpaceConfig
+    let toml_str = toml::to_string(&cfg).unwrap();
+    let parsed: OpenUwfConfig = toml::from_str(&toml_str).unwrap();
+    assert_eq!(parsed.protection_mode, ProtectionMode::DeepFreeze);
+    assert_eq!(parsed.thaw_space, cfg.thaw_space);
+
+    // Reject 'C' drive letter, lowercase drive letter, undersized VHDX, and empty path
+    let mut bad = cfg.clone();
+    bad.thaw_space.drive_letter = 'C';
+    assert!(bad.validate().is_err());
+
+    let mut bad_lower = cfg.clone();
+    bad_lower.thaw_space.drive_letter = 't';
+    assert!(bad_lower.validate().is_err());
+
+    let mut bad_size = cfg.clone();
+    bad_size.thaw_space.size_mb = 32;
+    assert!(bad_size.validate().is_err());
+
+    let mut bad_path = cfg.clone();
+    bad_path.thaw_space.vhdx_path = String::from("   ");
+    assert!(bad_path.validate().is_err());
+}

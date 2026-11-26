@@ -9,9 +9,89 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ConfigError;
 
+/// Operational protection model (Spec 11 / ADR-016).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ProtectionMode {
+    /// Microsoft UWF-compatible mode: FltMgr file/folder exclusions, WMI parity,
+    /// and strict Tier 1 RAM ceiling + watchdog thresholds.
+    #[default]
+    Uwf,
+    /// Deep Freeze-style mode: FltMgr file exclusions bypassed on hot I/O,
+    /// persistent ThawSpace volume/VHDX for user data, and Tier 2 disk-backed
+    /// spillover prioritized with ThawForNReboots maintenance windows.
+    DeepFreeze,
+}
+
+fn default_thaw_space_drive() -> char {
+    'T'
+}
+
+fn default_thaw_space_vhdx_path() -> String {
+    String::from(r"%ProgramData%\OpenUWF\thawspace.vhdx")
+}
+
+fn default_thaw_space_size_mb() -> u64 {
+    10_240
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Persistent ThawSpace virtual volume configuration for `ProtectionMode::DeepFreeze` (Spec 11).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ThawSpaceConfig {
+    pub enabled: bool,
+    #[serde(default = "default_thaw_space_drive")]
+    pub drive_letter: char,
+    #[serde(default = "default_thaw_space_vhdx_path")]
+    pub vhdx_path: String,
+    #[serde(default = "default_thaw_space_size_mb")]
+    pub size_mb: u64,
+    #[serde(default = "default_true")]
+    pub auto_mount: bool,
+}
+
+impl Default for ThawSpaceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            drive_letter: default_thaw_space_drive(),
+            vhdx_path: default_thaw_space_vhdx_path(),
+            size_mb: default_thaw_space_size_mb(),
+            auto_mount: true,
+        }
+    }
+}
+
+impl ThawSpaceConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.enabled {
+            if !self.drive_letter.is_ascii_uppercase() || self.drive_letter == 'C' {
+                return Err(ConfigError::InvalidValue(
+                    "thaw_space.drive_letter must be an uppercase ASCII letter A-Z other than C",
+                ));
+            }
+            if self.vhdx_path.trim().is_empty() {
+                return Err(ConfigError::MissingRequired("thaw_space.vhdx_path"));
+            }
+            if self.size_mb < 64 {
+                return Err(ConfigError::InvalidValue(
+                    "thaw_space.size_mb must be at least 64 MB when enabled",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Master configuration model representing the entire OpenUWF runtime state.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OpenUwfConfig {
+    #[serde(default)]
+    pub protection_mode: ProtectionMode,
+    #[serde(default)]
+    pub thaw_space: ThawSpaceConfig,
     pub service: ServiceConfig,
     pub overlay: OverlayConfig,
     pub watchdog: WatchdogConfig,
@@ -26,6 +106,8 @@ pub struct OpenUwfConfig {
 impl Default for OpenUwfConfig {
     fn default() -> Self {
         Self {
+            protection_mode: ProtectionMode::default(),
+            thaw_space: ThawSpaceConfig::default(),
             service: ServiceConfig::default(),
             overlay: OverlayConfig::default(),
             watchdog: WatchdogConfig::default(),
@@ -40,6 +122,7 @@ impl Default for OpenUwfConfig {
 
 impl OpenUwfConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.thaw_space.validate()?;
         self.service.validate()?;
         self.overlay.validate()?;
         self.watchdog.validate()?;
@@ -49,6 +132,12 @@ impl OpenUwfConfig {
         self.mtls.validate()?;
         self.telemetry.validate()?;
         Ok(())
+    }
+
+    /// Returns `true` when path-based FltMgr exclusions are active (`Uwf` mode).
+    /// In `DeepFreeze` mode, path-matching overhead is bypassed in favor of `ThawSpace`.
+    pub fn effective_exclusions_enabled(&self) -> bool {
+        matches!(self.protection_mode, ProtectionMode::Uwf)
     }
 }
 

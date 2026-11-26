@@ -265,6 +265,21 @@
 - **Citations & References:**
   - [docs/specs/10-fleet-telemetry-and-remote-management.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/10-fleet-telemetry-and-remote-management.md)
 
+---
+
+### ADR-016: Unified Kernel Data Plane with Policy-Layer `ProtectionMode` (`Uwf` / `DeepFreeze`) & Driver Read/TRIM Optimizations
+- **Date:** 2026-11-26
+- **Status:** Accepted
+- **Context:**
+  Workstation deployments span two operational workflows: **UWF** (granular file/folder exclusions, WMI parity, strict RAM overlay caps) and **Deep Freeze** (zero file-exclusion path overhead, persistent **ThawSpace** volume/VHDX for user data, and `ThawForNReboots` maintenance windows). Splitting `openuwf-driver` into two separate Ring-0 CoW engines would double `Driver Verifier` and BSOD risk. Additionally, `IRP_MJ_READ` on `Frozen` volumes currently acquires `EX_SPIN_LOCK` guards even for unmodified regions, and `TRIM`/`UNMAP` handling was unspecified.
+- **Decision:**
+  1. Keep a **single mode-agnostic Ring-0 CoW volume filter** (`openuwf-driver`) and model `ProtectionMode` (`Uwf` | `DeepFreeze`) + `ThawSpaceConfig` as a policy layer in `openuwf-protocol` / `openuwf-service`.
+  2. Add a lockless **`DirtyRegionBitmap`** fast-path in `ShardedOverlayMap` / `OverlayCache` so `IRP_MJ_READ` on untouched regions returns `PassThrough` with a single atomic load.
+  3. Add **`TRIM` / `UNMAP` (`dispatch_volume_trim` + `reclaim_block_range`)** to free trimmed overlay blocks while preventing `TRIM` from corrupting the frozen base disk.
+- **Citations & References:**
+  - [docs/specs/11-protection-modes-and-driver-optimizations.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/11-protection-modes-and-driver-optimizations.md)
+  - [Microsoft Learn: DeviceDsmAction_Trim / Storage Data Set Management](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-ioctl_storage_manage_data_set_attributes)
+
 
 
 

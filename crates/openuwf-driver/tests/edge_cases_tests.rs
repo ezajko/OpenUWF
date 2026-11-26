@@ -951,3 +951,181 @@ fn test_ioctl_commit_extents_flushes_tier1_and_tier2_and_preserves_on_io_error()
     assert_eq!(cdo.volumes[0].overlay_cache.stats(2).dirty_radix_nodes, 0);
     assert_eq!(cdo.volumes[0].overlay_cache.used_bytes(), 0);
 }
+
+#[test]
+fn test_dirty_region_bitmap_fast_path_aliasing_and_rollback() {
+    use openuwf_driver::device::VolumeFilterExtension;
+    use openuwf_driver::dispatch::{dispatch_volume_filter, DispatchAction, IrpMajorFunction};
+    use openuwf_driver::radix::{SectorLba, BLOCK_SIZE, SECTORS_PER_BLOCK, SECTOR_SIZE};
+    use openuwf_driver::sharded_map::DirtyRegionBitmap;
+
+    // 1. Unit check: DirtyRegionBitmap region granularity, modular aliasing, and clear()
+    let bitmap = DirtyRegionBitmap::new(4, 2); // 4 blocks/region, 128 regions total
+    assert!(bitmap.is_range_clean(0, 15));
+    bitmap.mark_block_dirty(9); // region 2
+    assert!(!bitmap.is_range_clean(8, 11));
+    assert!(bitmap.is_range_clean(0, 7));
+    // Span exceeding bitmap capacity conservatively reports dirty (false)
+    assert!(!bitmap.is_range_clean(0, 4 * 128));
+    bitmap.clear();
+    assert!(bitmap.is_range_clean(0, 15));
+
+    // 2. Integration check: VolumeFilterExtension read fast-path vs dirty region
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+    let mut buf = vec![0x5Au8; SECTOR_SIZE * 8];
+    // Clean region read returns PassThrough without touching disk_reader
+    let read_clean = dispatch_volume_filter(
+        &mut vol,
+        IrpMajorFunction::Read,
+        SectorLba(0),
+        8,
+        &mut buf,
+        |_, _| panic!("base_fetcher should not be called on clean fast-path"),
+        |_, _| Ok(()),
+        |_, _| panic!("disk_reader should not be called on clean fast-path"),
+    );
+    assert_eq!(read_clean, DispatchAction::PassThrough);
+
+    // Write to block 512 (region 2) marks that region dirty; reading block 512 hits overlay,
+    // while reading untouched region 0 (block 0) still takes the PassThrough fast-path.
+    let write_act = dispatch_volume_filter(
+        &mut vol,
+        IrpMajorFunction::Write,
+        SectorLba(512 * SECTORS_PER_BLOCK),
+        SECTORS_PER_BLOCK,
+        &mut buf,
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+    );
+    assert_eq!(
+        write_act,
+        DispatchAction::Complete {
+            status: 0,
+            information: BLOCK_SIZE
+        }
+    );
+    assert!(vol.overlay_cache.is_block_range_clean(0, 255));
+    assert!(!vol.overlay_cache.is_block_range_clean(512, 512));
+
+    let mut read_back = vec![0u8; BLOCK_SIZE];
+    let hit = dispatch_volume_filter(
+        &mut vol,
+        IrpMajorFunction::Read,
+        SectorLba(512 * SECTORS_PER_BLOCK),
+        SECTORS_PER_BLOCK,
+        &mut read_back,
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+    );
+    assert_eq!(
+        hit,
+        DispatchAction::Complete {
+            status: 0,
+            information: BLOCK_SIZE
+        }
+    );
+    assert_eq!(read_back, buf);
+
+    // Rollback clears bitmap back to clean
+    vol.rollback();
+    assert!(vol.overlay_cache.is_block_range_clean(512, 512));
+}
+
+#[test]
+fn test_dispatch_volume_trim_reclaims_overlay_without_forwarding_when_frozen() {
+    use openuwf_driver::device::VolumeFilterExtension;
+    use openuwf_driver::dispatch::{
+        dispatch_volume_trim, DispatchAction, STATUS_INVALID_PARAMETER, STATUS_SUCCESS,
+    };
+    use openuwf_driver::radix::{SectorLba, BLOCK_SIZE, SECTORS_PER_BLOCK};
+    use openuwf_protocol::ioctl::{
+        OuwfOverlayConfigReq, OuwfSwapConfigReq, OuwfSwapExtentDescriptor, OUWF_PROTOCOL_MAGIC,
+    };
+
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+    vol.configure_overlay(&OuwfOverlayConfigReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        overlay_type: 2,
+        tier1_max_bytes: BLOCK_SIZE as u64,
+        tier2_max_bytes: (BLOCK_SIZE * 4) as u64,
+        warning_threshold_pct: 80,
+        critical_reboot_pct: 92,
+    });
+    let mut swap_cfg = OuwfSwapConfigReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        extent_count: 1,
+        total_swap_bytes: (BLOCK_SIZE * 4) as u64,
+        ..Default::default()
+    };
+    swap_cfg.extents[0] = OuwfSwapExtentDescriptor {
+        virtual_block_start: 1,
+        block_count: 3,
+        physical_lba: 9000,
+    };
+    vol.configure_swap(&swap_cfg);
+
+    // Populate block 1 (Tier 1), block 2 (Tier 2), and block 20 (Tier 2, outside trim)
+    vol.overlay_cache
+        .write_block(1, &[0x11u8; BLOCK_SIZE], |_, _| Ok(()))
+        .unwrap();
+    vol.overlay_cache
+        .write_block(2, &[0x22u8; BLOCK_SIZE], |_, _| Ok(()))
+        .unwrap();
+    vol.overlay_cache
+        .write_block(20, &[0x33u8; BLOCK_SIZE], |_, _| Ok(()))
+        .unwrap();
+    assert_eq!(vol.overlay_cache.stats(2).dirty_radix_nodes, 3);
+
+    // Invalid zero-sector or overflow TRIM rejected
+    assert_eq!(
+        dispatch_volume_trim(&mut vol, SectorLba(0), 0),
+        DispatchAction::Complete {
+            status: STATUS_INVALID_PARAMETER,
+            information: 0
+        }
+    );
+    assert_eq!(
+        dispatch_volume_trim(&mut vol, SectorLba(u64::MAX - 1), 8),
+        DispatchAction::Complete {
+            status: STATUS_INVALID_PARAMETER,
+            information: 0
+        }
+    );
+
+    // Passthrough extent TRIM passes through to lower disk
+    assert!(vol.add_passthrough_extent(500, 16, 0));
+    assert_eq!(
+        dispatch_volume_trim(&mut vol, SectorLba(500), 8),
+        DispatchAction::PassThrough
+    );
+
+    // Frozen TRIM on blocks 1..3 reclaims both Tier 1 and Tier 2 blocks and completes locally
+    assert_eq!(
+        dispatch_volume_trim(
+            &mut vol,
+            SectorLba(SECTORS_PER_BLOCK),
+            SECTORS_PER_BLOCK * 2
+        ),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: 0
+        }
+    );
+    let stats = vol.overlay_cache.stats(2);
+    assert_eq!(stats.dirty_radix_nodes, 1);
+    assert_eq!(stats.tier1_ram_used_bytes, 0);
+    assert_eq!(stats.tier2_disk_used_bytes, BLOCK_SIZE as u64);
+
+    // Thawed TRIM passes through
+    vol.thaw(1);
+    assert_eq!(
+        dispatch_volume_trim(
+            &mut vol,
+            SectorLba(20 * SECTORS_PER_BLOCK),
+            SECTORS_PER_BLOCK
+        ),
+        DispatchAction::PassThrough
+    );
+}

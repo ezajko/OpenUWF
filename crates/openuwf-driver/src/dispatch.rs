@@ -5,8 +5,11 @@
 
 use crate::cache::CacheError;
 use crate::device::{ControlDeviceExtension, ProtectionState, VolumeFilterExtension};
-use crate::radix::{SectorLba, BLOCK_SIZE};
+use crate::radix::{SectorLba, BLOCK_SIZE, SECTORS_PER_BLOCK};
 use openuwf_protocol::ioctl::*;
+
+/// Windows `IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES` (used for `DeviceDsmAction_Trim` / UNMAP).
+pub const IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES: u32 = 0x002D_5140;
 
 // Windows NT Status Codes
 pub const STATUS_SUCCESS: u32 = 0x00000000;
@@ -398,6 +401,17 @@ where
                 return DispatchAction::PassThrough;
             }
 
+            // Lockless fast-path: if no coarse region in the read span was ever dirtied,
+            // pass straight through without acquiring any ShardedOverlayMap spinlock.
+            if let (Some(first), Some(last)) = (extents.first(), extents.last()) {
+                if vol
+                    .overlay_cache
+                    .is_block_range_clean(first.block_index, last.block_index)
+                {
+                    return DispatchAction::PassThrough;
+                }
+            }
+
             let mut any_hit = false;
             let mut missed = alloc::vec::Vec::new();
             let mut block_buf = [0u8; BLOCK_SIZE];
@@ -449,6 +463,44 @@ where
             }
         }
         _ => DispatchAction::PassThrough,
+    }
+}
+
+/// Handles `TRIM` / `UNMAP` (`DeviceDsmAction_Trim`) requests on a filtered volume (Spec 11).
+///
+/// While `Frozen`, reclaims matching overlay blocks without forwarding `TRIM` to the base disk
+/// so the frozen baseline remains intact.
+pub fn dispatch_volume_trim(
+    vol: &mut VolumeFilterExtension,
+    starting_lba: SectorLba,
+    sector_count: u64,
+) -> DispatchAction {
+    if vol.state == ProtectionState::Thawed
+        || vol.is_passthrough_range(starting_lba.0, sector_count)
+    {
+        return DispatchAction::PassThrough;
+    }
+    let Some(end_lba) = starting_lba.0.checked_add(sector_count) else {
+        return DispatchAction::Complete {
+            status: STATUS_INVALID_PARAMETER,
+            information: 0,
+        };
+    };
+    if sector_count == 0 {
+        return DispatchAction::Complete {
+            status: STATUS_INVALID_PARAMETER,
+            information: 0,
+        };
+    }
+
+    let start_block = starting_lba.0 / SECTORS_PER_BLOCK;
+    let end_block = end_lba.div_ceil(SECTORS_PER_BLOCK);
+    vol.overlay_cache
+        .reclaim_block_range(start_block, end_block);
+
+    DispatchAction::Complete {
+        status: STATUS_SUCCESS,
+        information: 0,
     }
 }
 

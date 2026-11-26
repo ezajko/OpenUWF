@@ -13,12 +13,18 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 
 use crate::radix::{CacheSlot, SlotLocation, BLOCK_SIZE};
 
 /// Default shard count (power of 2) for multi-core DISPATCH_LEVEL scaling.
 pub const DEFAULT_SHARD_COUNT: usize = 64;
+
+/// Default blocks per dirty-region bitmap bit (256 * 4 KiB = 1 MiB per region).
+pub const DEFAULT_DIRTY_REGION_BLOCKS: u64 = 256;
+
+/// Default 64-bit word count for the coarse dirty-region bitmap (4096 * 64 * 1 MiB = 256 GiB).
+pub const DEFAULT_DIRTY_BITMAP_WORDS: usize = 4096;
 
 /// Estimated per-entry BTree/index metadata overhead in non-paged pool bytes.
 pub const ENTRY_METADATA_BYTES: usize = 64;
@@ -149,9 +155,91 @@ pub struct OverlayPoolMetrics {
     pub lookaside_misses: u64,
 }
 
+/// Coarse atomic dirty-region bitmap for lockless `IRP_MJ_READ` fast-path filtering (Spec 11).
+///
+/// Tracks dirty regions via modular bit indexing: false positives safely fall through to
+/// `ShardedOverlayMap::lookup_copy`, while false negatives are impossible because bits are
+/// cleared only on full `rollback()`.
+pub struct DirtyRegionBitmap {
+    blocks_per_region: u64,
+    words: Vec<AtomicU64>,
+}
+
+impl Default for DirtyRegionBitmap {
+    fn default() -> Self {
+        Self::new(DEFAULT_DIRTY_REGION_BLOCKS, DEFAULT_DIRTY_BITMAP_WORDS)
+    }
+}
+
+impl DirtyRegionBitmap {
+    pub fn new(blocks_per_region: u64, word_count: usize) -> Self {
+        let blocks = blocks_per_region.max(1);
+        let count = word_count.max(1);
+        let mut words = Vec::with_capacity(count);
+        for _ in 0..count {
+            words.push(AtomicU64::new(0));
+        }
+        Self {
+            blocks_per_region: blocks,
+            words,
+        }
+    }
+
+    #[inline]
+    fn word_and_mask(&self, region_index: u64) -> (usize, u64) {
+        let total_bits = (self.words.len() as u64).saturating_mul(64);
+        let bit_idx = (region_index % total_bits) as usize;
+        (bit_idx / 64, 1u64 << (bit_idx % 64))
+    }
+
+    /// Marks the region containing `block_index` as dirty.
+    #[inline]
+    pub fn mark_block_dirty(&self, block_index: u64) {
+        let region = block_index / self.blocks_per_region;
+        let (word_idx, mask) = self.word_and_mask(region);
+        self.words[word_idx].fetch_or(mask, Ordering::Release);
+    }
+
+    /// Returns `true` if the region containing `block_index` has been marked dirty.
+    #[inline]
+    pub fn is_block_region_dirty(&self, block_index: u64) -> bool {
+        let region = block_index / self.blocks_per_region;
+        let (word_idx, mask) = self.word_and_mask(region);
+        (self.words[word_idx].load(Ordering::Acquire) & mask) != 0
+    }
+
+    /// Returns `true` if every region in `start_block..=end_block_inclusive` is guaranteed clean.
+    pub fn is_range_clean(&self, start_block: u64, end_block_inclusive: u64) -> bool {
+        if start_block > end_block_inclusive {
+            return true;
+        }
+        let start_region = start_block / self.blocks_per_region;
+        let end_region = end_block_inclusive / self.blocks_per_region;
+        let max_regions = (self.words.len() as u64).saturating_mul(64);
+        if end_region.saturating_sub(start_region) >= max_regions {
+            return false;
+        }
+        for region in start_region..=end_region {
+            let (word_idx, mask) = self.word_and_mask(region);
+            if (self.words[word_idx].load(Ordering::Acquire) & mask) != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Clears all dirty-region bits on full volume rollback.
+    pub fn clear(&self) {
+        for word in &self.words {
+            word.store(0, Ordering::Release);
+        }
+    }
+}
+
 /// Sharded 64-bit LBA Overlay Map guarded by `EX_SPIN_LOCK` per shard.
 pub struct ShardedOverlayMap {
     shards: Vec<OverlayShard>,
+    dirty_bitmap: DirtyRegionBitmap,
     total_entries: AtomicUsize,
     metadata_bytes: AtomicUsize,
     fifo_seq: AtomicUsize,
@@ -173,10 +261,18 @@ impl ShardedOverlayMap {
         }
         Self {
             shards,
+            dirty_bitmap: DirtyRegionBitmap::default(),
             total_entries: AtomicUsize::new(0),
             metadata_bytes: AtomicUsize::new(0),
             fifo_seq: AtomicUsize::new(0),
         }
+    }
+
+    /// Returns `true` if no region in `start_block..=end_block_inclusive` has ever been written.
+    #[inline]
+    pub fn is_block_range_clean(&self, start_block: u64, end_block_inclusive: u64) -> bool {
+        self.dirty_bitmap
+            .is_range_clean(start_block, end_block_inclusive)
     }
 
     #[inline]
@@ -266,6 +362,7 @@ impl ShardedOverlayMap {
 
     /// Inserts a newly allocated `CacheSlot` under exclusive `EX_SPIN_LOCK`.
     pub fn insert(&self, block_index: u64, slot: CacheSlot) {
+        self.dirty_bitmap.mark_block_dirty(block_index);
         let shard = self.shard_for(block_index);
         let inserted = {
             let _guard = shard.lock.lock_exclusive();
@@ -408,6 +505,7 @@ impl ShardedOverlayMap {
                 (*shard.entries.get()).clear();
             }
         }
+        self.dirty_bitmap.clear();
         self.total_entries.store(0, Ordering::Relaxed);
         self.metadata_bytes.store(0, Ordering::Relaxed);
     }
