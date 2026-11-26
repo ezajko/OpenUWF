@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use openuwf_protocol::{OpenUwfConfig, ProtectionMode};
+use openuwf_protocol::{expand_system_path, OpenUwfConfig, OuwfError, ProtectionMode};
 
 use crate::backend::{MockWriteFilterBackend, NativeMsUwfBackend, WriteFilterBackend};
 use crate::dispatcher::IpcDispatcher;
@@ -16,6 +16,10 @@ use crate::lockdown::{
 };
 use crate::maintenance::MaintenanceRunner;
 use crate::telemetry::{KeyedSha256Verifier, MtlsManagementServer, UdpTelemetryBeacon};
+use crate::thaw_space::{
+    extract_drive_letter, MockThawSpaceManager, ThawSpaceManager, ThawSpaceState,
+    Win32ThawSpaceManager,
+};
 use crate::wmi::OpenUwfWmiDispatcher;
 
 pub struct OpenUwfService {
@@ -27,6 +31,7 @@ pub struct OpenUwfService {
     pub lockdown: Arc<Mutex<dyn LockdownCoordinator>>,
     pub beacon: Arc<UdpTelemetryBeacon>,
     pub fleet_server: Arc<MtlsManagementServer>,
+    pub thaw_space: Arc<dyn ThawSpaceManager>,
     pub stop_signal: Arc<AtomicBool>,
 }
 
@@ -82,6 +87,11 @@ impl OpenUwfService {
             lockdown.clone(),
             beacon.clone(),
         ));
+        let thaw_space: Arc<dyn ThawSpaceManager> = if mock {
+            Arc::new(MockThawSpaceManager::default())
+        } else {
+            Arc::new(Win32ThawSpaceManager)
+        };
         let stop_signal = Arc::new(AtomicBool::new(false));
 
         Self {
@@ -93,8 +103,42 @@ impl OpenUwfService {
             lockdown,
             beacon,
             fleet_server,
+            thaw_space,
             stop_signal,
         }
+    }
+
+    /// Provisions and attaches `ThawSpace` when `DeepFreeze` mode is active, and registers
+    /// backing `.vhdx` extents as passthrough when stored on a protected volume (Spec 11).
+    pub fn prepare_thaw_space(&self) -> Result<ThawSpaceState, OuwfError> {
+        if !self.is_thaw_space_active() {
+            return Ok(ThawSpaceState::Disabled);
+        }
+        self.config.thaw_space.validate()?;
+        self.thaw_space.provision(&self.config.thaw_space)?;
+        let extents = self.thaw_space.attach(&self.config.thaw_space)?;
+
+        let expanded_vhdx = expand_system_path(&self.config.thaw_space.vhdx_path);
+        if let Some(host_drive) = extract_drive_letter(&expanded_vhdx) {
+            let status = self.backend.get_status()?;
+            let host_is_protected = status
+                .volumes
+                .iter()
+                .any(|v| v.drive_letter == host_drive && v.is_protected);
+            if host_is_protected {
+                for ext in &extents {
+                    self.backend.add_passthrough_extent(
+                        host_drive,
+                        ext.starting_lba,
+                        ext.sector_count,
+                    )?;
+                }
+            }
+        }
+        let _ = self
+            .backend
+            .unprotect_volume(self.config.thaw_space.drive_letter);
+        self.thaw_space.status(&self.config.thaw_space)
     }
 
     /// Returns the configured operational protection mode (`Uwf` or `DeepFreeze`).

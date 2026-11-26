@@ -20,6 +20,14 @@ pub trait WriteFilterBackend: Send + Sync {
     fn remove_exclusion(&self, path: &str) -> Result<(), OuwfError>;
     fn get_exclusions(&self) -> Result<Vec<String>, OuwfError>;
     fn set_overlay_thresholds(&self, warning: u8, critical: u8) -> Result<(), OuwfError>;
+    fn add_passthrough_extent(
+        &self,
+        _drive_letter: char,
+        _starting_lba: u64,
+        _sector_count: u64,
+    ) -> Result<(), OuwfError> {
+        Ok(())
+    }
 }
 
 /// Simulated in-memory write filter backend for unit testing and cross-platform verification.
@@ -29,6 +37,7 @@ pub struct MockWriteFilterBackend {
     pub thaw_reboots_remaining: RwLock<u32>,
     pub protected_volumes: RwLock<HashMap<char, VolumeStatusDto>>,
     pub exclusions: RwLock<HashSet<String>>,
+    pub passthrough_extents: RwLock<Vec<(char, u64, u64)>>,
     pub overlay_telemetry: RwLock<OverlayTelemetryDto>,
 }
 
@@ -51,6 +60,7 @@ impl Default for MockWriteFilterBackend {
             thaw_reboots_remaining: RwLock::new(0),
             protected_volumes: RwLock::new(volumes),
             exclusions: RwLock::new(HashSet::new()),
+            passthrough_extents: RwLock::new(Vec::new()),
             overlay_telemetry: RwLock::new(OverlayTelemetryDto {
                 overlay_type: 2,
                 tier1_ram_used_bytes: 256 * 1024 * 1024,
@@ -164,6 +174,20 @@ impl WriteFilterBackend for MockWriteFilterBackend {
         let mut t = self.overlay_telemetry.write().unwrap();
         t.warning_threshold_percent = warning;
         t.critical_threshold_percent = critical;
+        Ok(())
+    }
+
+    fn add_passthrough_extent(
+        &self,
+        drive_letter: char,
+        starting_lba: u64,
+        sector_count: u64,
+    ) -> Result<(), OuwfError> {
+        self.passthrough_extents.write().unwrap().push((
+            drive_letter.to_ascii_uppercase(),
+            starting_lba,
+            sector_count,
+        ));
         Ok(())
     }
 }

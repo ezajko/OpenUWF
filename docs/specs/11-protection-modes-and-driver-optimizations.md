@@ -53,6 +53,21 @@ Validation invariants (`ThawSpaceConfig::validate()`):
   - `#[serde(default)] pub thaw_space: ThawSpaceConfig`
   - `OpenUwfConfig::validate()` calls `self.thaw_space.validate()?`.
 
+### 2.3 `ThawSpaceManager` & Fixed-VHDX Orchestration (`openuwf-service`, `openuwf-ctl`)
+- `ThawSpaceExtent { starting_lba: u64, sector_count: u64 }`
+- `ThawSpaceState` (`Disabled` | `Unprovisioned` | `Detached { vhdx_path, size_mb }` | `Attached { drive_letter, vhdx_path, size_mb, extents }`)
+- `ThawSpaceManager` trait:
+  - `provision(&self, cfg: &ThawSpaceConfig) -> Result<(), OuwfError>` (creates a **Fixed** `.vhdx` — never Dynamic, so `C:` NTFS cluster allocation never mutates while Frozen)
+  - `attach(&self, cfg: &ThawSpaceConfig) -> Result<Vec<ThawSpaceExtent>, OuwfError>` (attaches VHDX, assigns `drive_letter`, and resolves backing physical extents via `FSCTL_GET_RETRIEVAL_POINTERS`)
+  - `detach(&self, cfg: &ThawSpaceConfig) -> Result<(), OuwfError>`
+  - `status(&self, cfg: &ThawSpaceConfig) -> Result<ThawSpaceState, OuwfError>`
+- `OpenUwfService::prepare_thaw_space(&self)`:
+  1. Validates `thaw_space` when `ProtectionMode::DeepFreeze` and `thaw_space.enabled`.
+  2. Provisions and attaches the Fixed `.vhdx` on `cfg.drive_letter`.
+  3. If the `.vhdx` backing file resides on a protected volume (e.g. `C:`), registers every returned `ThawSpaceExtent` via `WriteFilterBackend::add_passthrough_extent(host_drive, ext.starting_lba, ext.sector_count)` (`IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT`) so `T:` writes survive reboots without saturating `C:`'s CoW overlay.
+  4. Ensures `cfg.drive_letter` (`T:`) itself remains unprotected (`unprotect_volume`).
+- CLI (`ouwfctl thawspace <status|init|attach|detach>`): displays `ThawSpaceConfig` and validates readiness in both text and `--json` modes.
+
 ---
 
 ## 3. Driver I/O Optimizations (`openuwf-driver`)

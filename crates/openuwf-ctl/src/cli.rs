@@ -126,6 +126,26 @@ pub enum Commands {
     Lock(LockArgs),
     #[command(about = "Fleet telemetry and remote management status")]
     Fleet(FleetArgs),
+    #[command(about = "Manage DeepFreeze ThawSpace persistent virtual volume configuration")]
+    Thawspace(ThawspaceArgs),
+}
+
+#[derive(Args, Debug, Clone, PartialEq)]
+pub struct ThawspaceArgs {
+    #[command(subcommand)]
+    pub action: ThawspaceAction,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum ThawspaceAction {
+    #[command(about = "Display configured ThawSpace state and validation status")]
+    Status,
+    #[command(about = "Validate and plan Fixed-VHDX ThawSpace provisioning")]
+    Init,
+    #[command(about = "Validate and plan ThawSpace VHDX attach + passthrough registration")]
+    Attach,
+    #[command(about = "Validate and plan ThawSpace VHDX detach")]
+    Detach,
 }
 
 #[derive(Args, Debug, Clone, PartialEq)]

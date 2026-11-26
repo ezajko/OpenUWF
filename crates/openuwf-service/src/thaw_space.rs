@@ -1,0 +1,170 @@
+//! ThawSpace Fixed-VHDX Persistent Storage Manager (Spec 11 / DeepFreeze Mode)
+//!
+//! Author: Ernedin Zajko <ezajko@root.ba>
+
+use std::sync::RwLock;
+
+use openuwf_protocol::{OuwfError, ThawSpaceConfig};
+
+/// Physical disk sector extent backing a Fixed `.vhdx` ThawSpace container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThawSpaceExtent {
+    pub starting_lba: u64,
+    pub sector_count: u64,
+}
+
+/// Lifecycle state of a `ThawSpace` persistent virtual volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThawSpaceState {
+    Disabled,
+    Unprovisioned,
+    Detached {
+        vhdx_path: String,
+        size_mb: u64,
+    },
+    Attached {
+        drive_letter: char,
+        vhdx_path: String,
+        size_mb: u64,
+        extents: Vec<ThawSpaceExtent>,
+    },
+}
+
+/// Abstraction over Windows `VirtDisk.dll` (`vhdmp.sys`) + `FSCTL_GET_RETRIEVAL_POINTERS`.
+pub trait ThawSpaceManager: Send + Sync {
+    fn provision(&self, cfg: &ThawSpaceConfig) -> Result<(), OuwfError>;
+    fn attach(&self, cfg: &ThawSpaceConfig) -> Result<Vec<ThawSpaceExtent>, OuwfError>;
+    fn detach(&self, cfg: &ThawSpaceConfig) -> Result<(), OuwfError>;
+    fn status(&self, cfg: &ThawSpaceConfig) -> Result<ThawSpaceState, OuwfError>;
+}
+
+/// Stateful in-memory `ThawSpaceManager` for Linux simulation and E2E testing.
+pub struct MockThawSpaceManager {
+    state: RwLock<ThawSpaceState>,
+}
+
+impl Default for MockThawSpaceManager {
+    fn default() -> Self {
+        Self {
+            state: RwLock::new(ThawSpaceState::Unprovisioned),
+        }
+    }
+}
+
+impl ThawSpaceManager for MockThawSpaceManager {
+    fn provision(&self, cfg: &ThawSpaceConfig) -> Result<(), OuwfError> {
+        cfg.validate()?;
+        if !cfg.enabled {
+            return Ok(());
+        }
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| OuwfError::AuthenticationFailed)?;
+        if matches!(
+            *guard,
+            ThawSpaceState::Unprovisioned | ThawSpaceState::Disabled
+        ) {
+            *guard = ThawSpaceState::Detached {
+                vhdx_path: cfg.vhdx_path.clone(),
+                size_mb: cfg.size_mb,
+            };
+        }
+        Ok(())
+    }
+
+    fn attach(&self, cfg: &ThawSpaceConfig) -> Result<Vec<ThawSpaceExtent>, OuwfError> {
+        cfg.validate()?;
+        if !cfg.enabled {
+            return Ok(Vec::new());
+        }
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| OuwfError::AuthenticationFailed)?;
+        if matches!(
+            *guard,
+            ThawSpaceState::Unprovisioned | ThawSpaceState::Disabled
+        ) {
+            return Err(OuwfError::IoctlFailed { status: 0xC00000BB });
+        }
+        let sectors = cfg.size_mb.saturating_mul(2048);
+        let extents = vec![ThawSpaceExtent {
+            starting_lba: 100_000,
+            sector_count: sectors.max(1),
+        }];
+        *guard = ThawSpaceState::Attached {
+            drive_letter: cfg.drive_letter,
+            vhdx_path: cfg.vhdx_path.clone(),
+            size_mb: cfg.size_mb,
+            extents: extents.clone(),
+        };
+        Ok(extents)
+    }
+
+    fn detach(&self, cfg: &ThawSpaceConfig) -> Result<(), OuwfError> {
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| OuwfError::AuthenticationFailed)?;
+        if let ThawSpaceState::Attached {
+            vhdx_path, size_mb, ..
+        } = &*guard
+        {
+            *guard = ThawSpaceState::Detached {
+                vhdx_path: vhdx_path.clone(),
+                size_mb: *size_mb,
+            };
+        } else if !cfg.enabled {
+            *guard = ThawSpaceState::Disabled;
+        }
+        Ok(())
+    }
+
+    fn status(&self, cfg: &ThawSpaceConfig) -> Result<ThawSpaceState, OuwfError> {
+        if !cfg.enabled {
+            return Ok(ThawSpaceState::Disabled);
+        }
+        let guard = self
+            .state
+            .read()
+            .map_err(|_| OuwfError::AuthenticationFailed)?;
+        Ok(guard.clone())
+    }
+}
+
+/// Windows `VirtDisk.dll` (`vhdmp.sys`) implementation shell (completed in R-03 on Windows).
+#[derive(Default)]
+pub struct Win32ThawSpaceManager;
+
+impl ThawSpaceManager for Win32ThawSpaceManager {
+    fn provision(&self, _cfg: &ThawSpaceConfig) -> Result<(), OuwfError> {
+        Err(OuwfError::IoctlFailed { status: 0xC00000BB })
+    }
+
+    fn attach(&self, _cfg: &ThawSpaceConfig) -> Result<Vec<ThawSpaceExtent>, OuwfError> {
+        Err(OuwfError::IoctlFailed { status: 0xC00000BB })
+    }
+
+    fn detach(&self, _cfg: &ThawSpaceConfig) -> Result<(), OuwfError> {
+        Err(OuwfError::IoctlFailed { status: 0xC00000BB })
+    }
+
+    fn status(&self, cfg: &ThawSpaceConfig) -> Result<ThawSpaceState, OuwfError> {
+        if !cfg.enabled {
+            Ok(ThawSpaceState::Disabled)
+        } else {
+            Ok(ThawSpaceState::Unprovisioned)
+        }
+    }
+}
+
+/// Extracts the uppercase ASCII drive letter from a Windows path (e.g. `C:\...` -> `Some('C')`).
+pub fn extract_drive_letter(path: &str) -> Option<char> {
+    let bytes = path.trim().as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        Some((bytes[0] as char).to_ascii_uppercase())
+    } else {
+        None
+    }
+}

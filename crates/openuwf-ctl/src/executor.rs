@@ -493,6 +493,63 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                 };
             }
         },
+        Commands::Thawspace(args) => {
+            let cfg = cli
+                .config
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|s: String| toml::from_str::<openuwf_protocol::OpenUwfConfig>(&s).ok())
+                .unwrap_or_default();
+            if let Err(err) = cfg.thaw_space.validate() {
+                return format_error(
+                    cli.json,
+                    EXIT_INVALID_ARGUMENT,
+                    format!("Invalid ThawSpace configuration: {err}"),
+                );
+            }
+            let action_name = match args.action {
+                crate::cli::ThawspaceAction::Status => "status",
+                crate::cli::ThawspaceAction::Init => "init",
+                crate::cli::ThawspaceAction::Attach => "attach",
+                crate::cli::ThawspaceAction::Detach => "detach",
+            };
+            #[derive(serde::Serialize)]
+            struct ThawspaceSummary {
+                action: &'static str,
+                protection_mode: openuwf_protocol::ProtectionMode,
+                enabled: bool,
+                drive_letter: char,
+                vhdx_path: String,
+                size_mb: u64,
+                auto_mount: bool,
+            }
+            let summary = ThawspaceSummary {
+                action: action_name,
+                protection_mode: cfg.protection_mode,
+                enabled: cfg.thaw_space.enabled,
+                drive_letter: cfg.thaw_space.drive_letter,
+                vhdx_path: cfg.thaw_space.vhdx_path.clone(),
+                size_mb: cfg.thaw_space.size_mb,
+                auto_mount: cfg.thaw_space.auto_mount,
+            };
+            let msg = if cli.json {
+                let out = CliOutput::ok(summary);
+                serde_json::to_string_pretty(&out).unwrap_or_default()
+            } else {
+                format!(
+                    "[THAWSPACE] action={action_name} mode={:?} enabled={} drive={}: size_mb={} vhdx={}",
+                    summary.protection_mode,
+                    summary.enabled,
+                    summary.drive_letter,
+                    summary.size_mb,
+                    summary.vhdx_path
+                )
+            };
+            return ExecutionResult {
+                exit_code: EXIT_SUCCESS,
+                message: msg,
+            };
+        }
     };
 
     let request = match (session_token, request.is_privileged()) {

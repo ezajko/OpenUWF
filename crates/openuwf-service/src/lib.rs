@@ -11,6 +11,7 @@ pub mod lockdown;
 pub mod maintenance;
 pub mod service;
 pub mod telemetry;
+pub mod thaw_space;
 pub mod watchdog;
 pub mod wmi;
 
@@ -23,5 +24,8 @@ pub use service::OpenUwfService;
 pub use telemetry::{
     ClientCertIdentity, KeyedSha256Verifier, MtlsManagementServer, ReplayGuard, SignatureVerifier,
     UdpTelemetryBeacon,
+};
+pub use thaw_space::{
+    MockThawSpaceManager, ThawSpaceExtent, ThawSpaceManager, ThawSpaceState, Win32ThawSpaceManager,
 };
 pub use watchdog::{OverlayWatchdog, WatchdogAction};

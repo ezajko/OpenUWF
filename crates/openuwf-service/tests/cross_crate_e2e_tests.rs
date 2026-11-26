@@ -667,3 +667,45 @@ fn test_e2e_fleet_mtls_rustls_client_cert_verification_and_cn_allowlist() {
     handle.join().unwrap();
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_e2e_deep_freeze_prepare_thaw_space_registers_c_drive_passthrough_extents() {
+    use openuwf_protocol::config::{OpenUwfConfig, ProtectionMode, ThawSpaceConfig};
+    use openuwf_service::{OpenUwfService, ThawSpaceState};
+
+    let mut cfg = OpenUwfConfig::default();
+    cfg.protection_mode = ProtectionMode::DeepFreeze;
+    cfg.thaw_space = ThawSpaceConfig {
+        enabled: true,
+        drive_letter: 'T',
+        vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
+        size_mb: 512,
+        auto_mount: true,
+    };
+
+    let svc = OpenUwfService::new(cfg.clone(), true);
+    assert_eq!(svc.protection_mode(), ProtectionMode::DeepFreeze);
+    assert!(svc.is_thaw_space_active());
+
+    let state = svc.prepare_thaw_space().unwrap();
+    match state {
+        ThawSpaceState::Attached {
+            drive_letter,
+            size_mb,
+            extents,
+            ..
+        } => {
+            assert_eq!(drive_letter, 'T');
+            assert_eq!(size_mb, 512);
+            assert!(!extents.is_empty());
+        }
+        other => panic!("expected Attached ThawSpaceState, got {other:?}"),
+    }
+
+    // Detach transitions cleanly back to Detached
+    svc.thaw_space.detach(&cfg.thaw_space).unwrap();
+    assert!(matches!(
+        svc.thaw_space.status(&cfg.thaw_space).unwrap(),
+        ThawSpaceState::Detached { .. }
+    ));
+}
