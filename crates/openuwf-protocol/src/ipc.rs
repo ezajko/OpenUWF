@@ -87,11 +87,6 @@ pub enum IpcRequest {
     TriggerMaintenance {
         profile_name: String,
     },
-    SetExamMode {
-        active: bool,
-        allowed_lms_url: String,
-        block_usb_storage: bool,
-    },
     ApplyLockdownProfile {
         profile: LockdownProfile,
     },

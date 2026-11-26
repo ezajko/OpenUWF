@@ -46,10 +46,9 @@ jitter_max_seconds = 300
 execution_timeout_seconds = 1800
 script_runner_path = '%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe'
 
-[exam]
-process_poll_interval_ms = 250
-allowed_lms_url = "https://lms.example.edu"
-block_usb_storage = true
+[lockdown]
+default_profile = "default-lab"
+auto_apply_on_boot = false
 
 [mtls]
 enabled = false

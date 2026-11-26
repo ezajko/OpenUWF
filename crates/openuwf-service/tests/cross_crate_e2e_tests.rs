@@ -381,11 +381,6 @@ fn test_e2e_expired_with_session_and_full_privileged_matrix() {
         IpcRequest::TriggerMaintenance {
             profile_name: String::from("default"),
         },
-        IpcRequest::SetExamMode {
-            active: false,
-            allowed_lms_url: String::new(),
-            block_usb_storage: false,
-        },
         IpcRequest::ApplyLockdownProfile {
             profile: LockdownProfile::default(),
         },
@@ -708,4 +703,42 @@ fn test_e2e_deep_freeze_prepare_thaw_space_registers_c_drive_passthrough_extents
         svc.thaw_space.status(&cfg.thaw_space).unwrap(),
         ThawSpaceState::Detached { .. }
     ));
+}
+
+#[test]
+fn test_e2e_service_apply_startup_lockdown_with_default_lab_profile() {
+    use openuwf_protocol::config::OpenUwfConfig;
+    use openuwf_protocol::lockdown::LockdownState;
+    use openuwf_service::OpenUwfService;
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "openuwf_startup_lock_{}_{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::create_dir_all(&temp_dir);
+    let lab_raw = include_str!("../../../deploy/profiles/default-lab.toml");
+    std::fs::write(temp_dir.join("default-lab.toml"), lab_raw).unwrap();
+
+    // 1. Disabled by default
+    let mut cfg = OpenUwfConfig::default();
+    cfg.service.profiles_dir = temp_dir.to_string_lossy().into_owned();
+    let svc_off = OpenUwfService::new(cfg.clone(), true);
+    assert!(!svc_off.apply_startup_lockdown().unwrap());
+    assert_eq!(
+        svc_off.lockdown.lock().unwrap().current_state(),
+        LockdownState::Unlocked
+    );
+
+    // 2. Enabled auto_apply_on_boot applies default-lab.toml cleanly
+    cfg.lockdown.auto_apply_on_boot = true;
+    cfg.lockdown.default_profile = String::from("default-lab");
+    let svc_on = OpenUwfService::new(cfg, true);
+    assert!(svc_on.apply_startup_lockdown().unwrap());
+    assert!(matches!(
+        svc_on.lockdown.lock().unwrap().current_state(),
+        LockdownState::Locked { .. }
+    ));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

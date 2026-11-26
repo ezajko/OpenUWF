@@ -14,8 +14,8 @@ use openuwf_protocol::{
 };
 
 use crate::cli::{
-    Cli, Commands, ExamAction, ExcludeAction, FleetAction, LockAction, MaintenanceAction,
-    RemoteActionKind, VolumeAction,
+    Cli, Commands, ExcludeAction, FleetAction, LockAction, MaintenanceAction, RemoteActionKind,
+    VolumeAction,
 };
 use crate::output::CliOutput;
 use crate::transport::IpcTransport;
@@ -245,21 +245,6 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                 timeout: _,
             } => IpcRequest::TriggerMaintenance {
                 profile_name: profile.clone(),
-            },
-        },
-        Commands::Exam(args) => match &args.action {
-            ExamAction::Start {
-                allow_url,
-                block_usb,
-            } => IpcRequest::SetExamMode {
-                active: true,
-                allowed_lms_url: allow_url.clone(),
-                block_usb_storage: *block_usb,
-            },
-            ExamAction::Stop => IpcRequest::SetExamMode {
-                active: false,
-                allowed_lms_url: String::new(),
-                block_usb_storage: false,
             },
         },
         Commands::Lock(args) => match &args.action {

@@ -223,14 +223,6 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
             },
         ),
         (
-            &["ouwfctl", "exam", "stop"],
-            IpcRequest::SetExamMode {
-                active: false,
-                allowed_lms_url: String::new(),
-                block_usb_storage: false,
-            },
-        ),
-        (
             &["ouwfctl", "maintenance", "run"],
             IpcRequest::TriggerMaintenance {
                 profile_name: String::from("default"),

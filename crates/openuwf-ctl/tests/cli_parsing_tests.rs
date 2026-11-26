@@ -4,9 +4,7 @@
 
 use clap::Parser;
 
-use openuwf_ctl::cli::{
-    Cli, Commands, ExamAction, ExcludeAction, LockAction, MaintenanceAction, VolumeAction,
-};
+use openuwf_ctl::cli::{Cli, Commands, ExcludeAction, LockAction, MaintenanceAction, VolumeAction};
 
 #[test]
 fn test_cli_parse_status() {
@@ -110,26 +108,6 @@ fn test_cli_parse_maintenance_and_exam() {
             }
         ),
         _ => panic!("Expected maintenance command"),
-    }
-
-    let exam_args = vec![
-        "ouwfctl",
-        "exam",
-        "start",
-        "--allow-url",
-        "https://lms.test.edu",
-        "--block-usb",
-    ];
-    let cli = Cli::try_parse_from(exam_args).expect("Exam parse failed");
-    match cli.command {
-        Commands::Exam(args) => assert_eq!(
-            args.action,
-            ExamAction::Start {
-                allow_url: String::from("https://lms.test.edu"),
-                block_usb: true,
-            }
-        ),
-        _ => panic!("Expected exam command"),
     }
 }
 

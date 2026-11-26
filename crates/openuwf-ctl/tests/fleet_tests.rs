@@ -170,4 +170,11 @@ fn test_shipped_deploy_configs_and_profiles_validate_cleanly() {
     let kiosk_raw = include_str!("../../../deploy/profiles/public-kiosk.toml");
     let kiosk: LockdownProfile = toml::from_str(kiosk_raw).expect("public-kiosk.toml must parse");
     kiosk.validate().expect("public-kiosk.toml must validate");
+
+    let lab_raw = include_str!("../../../deploy/profiles/default-lab.toml");
+    let lab: LockdownProfile = toml::from_str(lab_raw).expect("default-lab.toml must parse");
+    lab.validate().expect("default-lab.toml must validate");
+    assert!(lab.updates.block_windows_update);
+    assert!(lab.network.block_doh_dot);
+    assert!(!lab.network.blocked_hosts.is_empty());
 }

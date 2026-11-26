@@ -120,8 +120,6 @@ pub enum Commands {
     Exclude(ExcludeArgs),
     #[command(about = "Trigger or schedule automated package maintenance cycles")]
     Maintenance(MaintenanceArgs),
-    #[command(about = "Classroom and kiosk exam lockdown mode controls")]
-    Exam(ExamArgs),
     #[command(about = "Manage workstation security lockdown and containment sessions")]
     Lock(LockArgs),
     #[command(about = "Fleet telemetry and remote management status")]
@@ -334,23 +332,4 @@ pub enum MaintenanceAction {
         #[arg(long, help = "Optional execution timeout override in seconds")]
         timeout: Option<u64>,
     },
-}
-
-#[derive(Args, Debug, Clone, PartialEq)]
-pub struct ExamArgs {
-    #[command(subcommand)]
-    pub action: ExamAction,
-}
-
-#[derive(Subcommand, Debug, Clone, PartialEq)]
-pub enum ExamAction {
-    #[command(about = "Activate classroom exam lockdown mode")]
-    Start {
-        #[arg(long, default_value = "", help = "Allowed LMS or testing server URL")]
-        allow_url: String,
-        #[arg(long, help = "Block USB Mass Storage Class devices")]
-        block_usb: bool,
-    },
-    #[command(about = "Deactivate exam mode and restore normal operation")]
-    Stop,
 }

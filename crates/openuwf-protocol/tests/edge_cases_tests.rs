@@ -424,12 +424,13 @@ fn test_config_and_lockdown_remaining_boundaries() {
     maint.script_runner_path.clear();
     assert!(maint.validate().is_err());
 
-    // ExamConfig boundaries
-    let mut exam = ExamConfig::default();
-    exam.process_poll_interval_ms = 19;
-    assert!(exam.validate().is_err());
-    exam.process_poll_interval_ms = 20;
-    assert!(exam.validate().is_ok());
+    // LockdownConfig boundaries
+    let mut lc = LockdownConfig::default();
+    lc.auto_apply_on_boot = true;
+    lc.default_profile = String::from("   ");
+    assert!(lc.validate().is_err());
+    lc.default_profile = String::from("default-lab");
+    assert!(lc.validate().is_ok());
 
     // WatchdogConfig boundaries
     let mut wd = WatchdogConfig::default();

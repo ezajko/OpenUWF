@@ -31,11 +31,7 @@ fn test_ipc_frame_roundtrip_all_requests() {
         IpcRequest::TriggerMaintenance {
             profile_name: String::from("lab-base-dev"),
         },
-        IpcRequest::SetExamMode {
-            active: true,
-            allowed_lms_url: String::from("https://lms.university.edu"),
-            block_usb_storage: true,
-        },
+        IpcRequest::QueryLockdownStatus,
     ];
 
     for (seq, req) in requests.into_iter().enumerate() {

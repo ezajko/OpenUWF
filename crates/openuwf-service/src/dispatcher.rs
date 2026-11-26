@@ -141,7 +141,6 @@ impl IpcDispatcher {
                 self.maintenance.trigger_maintenance(profile_name)?;
                 Ok(IpcResponse::Success)
             }
-            IpcRequest::SetExamMode { .. } => Ok(IpcResponse::Success),
             IpcRequest::ApplyLockdownProfile { profile } => {
                 if let Some(coord) = &self.lockdown {
                     coord

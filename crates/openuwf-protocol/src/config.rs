@@ -97,7 +97,8 @@ pub struct OpenUwfConfig {
     pub watchdog: WatchdogConfig,
     pub auth: AuthConfig,
     pub maintenance: MaintenanceConfig,
-    pub exam: ExamConfig,
+    #[serde(default)]
+    pub lockdown: LockdownConfig,
     pub mtls: MtlsConfig,
     #[serde(default)]
     pub telemetry: TelemetryConfig,
@@ -113,7 +114,7 @@ impl Default for OpenUwfConfig {
             watchdog: WatchdogConfig::default(),
             auth: AuthConfig::default(),
             maintenance: MaintenanceConfig::default(),
-            exam: ExamConfig::default(),
+            lockdown: LockdownConfig::default(),
             mtls: MtlsConfig::default(),
             telemetry: TelemetryConfig::default(),
         }
@@ -128,7 +129,7 @@ impl OpenUwfConfig {
         self.watchdog.validate()?;
         self.auth.validate()?;
         self.maintenance.validate()?;
-        self.exam.validate()?;
+        self.lockdown.validate()?;
         self.mtls.validate()?;
         self.telemetry.validate()?;
         Ok(())
@@ -418,29 +419,32 @@ impl MaintenanceConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ExamConfig {
-    pub allowed_lms_url: String,
-    pub block_usb_storage: bool,
-    pub process_poll_interval_ms: u64,
+fn default_lockdown_profile_name() -> String {
+    String::from("default-lab")
 }
 
-impl Default for ExamConfig {
+/// Service startup lockdown policy reference (profiles live in `profiles_dir`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LockdownConfig {
+    #[serde(default = "default_lockdown_profile_name")]
+    pub default_profile: String,
+    #[serde(default)]
+    pub auto_apply_on_boot: bool,
+}
+
+impl Default for LockdownConfig {
     fn default() -> Self {
         Self {
-            allowed_lms_url: String::new(),
-            block_usb_storage: true,
-            process_poll_interval_ms: 100,
+            default_profile: default_lockdown_profile_name(),
+            auto_apply_on_boot: false,
         }
     }
 }
 
-impl ExamConfig {
+impl LockdownConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.process_poll_interval_ms < 20 {
-            return Err(ConfigError::InvalidValue(
-                "process_poll_interval_ms cannot be below 20ms",
-            ));
+        if self.auto_apply_on_boot && self.default_profile.trim().is_empty() {
+            return Err(ConfigError::MissingRequired("lockdown.default_profile"));
         }
         Ok(())
     }

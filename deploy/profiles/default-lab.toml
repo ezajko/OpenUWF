@@ -1,0 +1,94 @@
+name = "default-lab"
+description = "Default lab/workstation restriction profile: blocks Windows Updates and social media domains"
+version = "1.0.0"
+
+[network]
+# Default: permit general internet/LAN while blocking listed domains and DoH/DoT bypasses.
+# Alternative strict whitelist mode (comment out BlockBlacklisted above and uncomment below):
+# mode = "BlockAllExceptWhitelist"
+# allowed_hosts = ["lms.example.edu", "portal.example.edu"]
+mode = "BlockBlacklisted"
+allowed_hosts = []
+allowed_subnets = []
+blocked_hosts = [
+    "facebook.com",
+    "www.facebook.com",
+    "instagram.com",
+    "www.instagram.com",
+    "tiktok.com",
+    "www.tiktok.com",
+    "x.com",
+    "twitter.com",
+    "reddit.com",
+    "www.reddit.com",
+]
+blocked_subnets = []
+block_doh_dot = true
+isolate_lan = false
+block_vpn = false
+internal_dns_servers = []
+wfp_sublayer_weight = 60000
+allowed_port_rules = []
+blocked_port_rules = []
+
+[peripherals]
+block_usb_storage = false
+allow_hid_devices = true
+display_policy = "AllowAny"
+block_bluetooth_transfer = false
+block_wifi_direct = false
+block_screen_capture_devices = false
+block_print_spooler = false
+pnp_check_interval_ms = 1000
+allowed_device_ids = []
+blocked_device_ids = []
+allowed_usb_classes = []
+blocked_usb_classes = []
+
+[execution]
+mode = "Disabled"
+binaries = []
+block_virtualization = false
+enforce_bare_metal = false
+auto_respawn_kiosk = false
+respawn_delay_ms = 1000
+poll_interval_ms = 1000
+max_kill_latency_ms = 2000
+
+[desktop]
+suppress_system_hotkeys = false
+disable_task_manager = false
+disable_lock_workstation = false
+disable_change_password = false
+hide_fast_user_switching = false
+clear_clipboard_on_focus_loss = false
+enable_display_affinity = false
+enable_watermark = false
+watermark_text_template = ""
+watermark_opacity = 0.0
+
+[environment]
+mute_microphones = false
+lock_microphone_mute = false
+prevent_sleep_and_display_off = false
+max_audio_output_volume_pct = 100
+
+[workspace]
+enabled = false
+scratchpad_path_template = '%SystemDrive%\Workspace'
+purge_on_exit = true
+max_scratchpad_bytes = 536870912
+
+[updates]
+block_windows_update = true
+pause_bits_service = true
+block_delivery_optimization = true
+suppress_reboot_notifications = true
+
+[session]
+duration_minutes = 0
+warning_milestones_minutes = []
+break_glass_auth = "AdminPassphrase"
+post_session_action = "RebootAndRestore"
+tick_interval_seconds = 10
+break_glass_secret = "replace_with_sha256_hex_digest"

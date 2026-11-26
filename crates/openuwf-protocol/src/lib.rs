@@ -21,7 +21,7 @@ pub mod telemetry;
 #[cfg(feature = "std")]
 pub use config::expand_system_path;
 pub use config::{
-    AuthConfig, ExamConfig, MaintenanceConfig, MtlsConfig, OpenUwfConfig, OverlayConfig,
+    AuthConfig, LockdownConfig, MaintenanceConfig, MtlsConfig, OpenUwfConfig, OverlayConfig,
     ProtectionMode, ServiceConfig, TelemetryConfig, ThawSpaceConfig, WatchdogConfig,
 };
 pub use error::{ConfigError, LockdownError, OuwfError, ProtocolError};

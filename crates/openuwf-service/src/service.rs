@@ -141,6 +141,22 @@ impl OpenUwfService {
         self.thaw_space.status(&self.config.thaw_space)
     }
 
+    /// Applies `config.lockdown.default_profile` on service startup when `auto_apply_on_boot` is set.
+    pub fn apply_startup_lockdown(&self) -> Result<bool, OuwfError> {
+        if !self.config.lockdown.auto_apply_on_boot {
+            return Ok(false);
+        }
+        let profile = crate::config_store::ProfileRepository::load_profile(
+            &self.config.service.profiles_dir,
+            &self.config.lockdown.default_profile,
+        )?;
+        self.lockdown
+            .lock()
+            .map_err(|_| OuwfError::AuthenticationFailed)?
+            .apply_profile(profile)?;
+        Ok(true)
+    }
+
     /// Returns the configured operational protection mode (`Uwf` or `DeepFreeze`).
     pub fn protection_mode(&self) -> ProtectionMode {
         self.config.protection_mode
