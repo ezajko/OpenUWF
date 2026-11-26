@@ -175,6 +175,23 @@ pub enum FleetAction {
         delay_seconds: u32,
         #[arg(long, help = "Print the signed JSON envelope without sending over TCP")]
         dry_run: bool,
+        #[arg(
+            long,
+            help = "Path to 256-bit PSK file for ChaCha20-Poly1305 PskAead transport"
+        )]
+        psk_file: Option<String>,
+        #[arg(long, help = "Path to CA PEM certificate for mTLS verification")]
+        tls_ca: Option<String>,
+        #[arg(long, help = "Path to client PEM certificate for mTLS")]
+        tls_cert: Option<String>,
+        #[arg(long, help = "Path to client PEM private key for mTLS")]
+        tls_key: Option<String>,
+        #[arg(
+            long,
+            default_value = "localhost",
+            help = "TLS server name (SNI) for mTLS"
+        )]
+        tls_server_name: String,
     },
 }
 

@@ -1,0 +1,30 @@
+[package]
+name = "openuwf-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+openuwf-protocol = { path = "../crates/openuwf-protocol" }
+openuwf-driver = { path = "../crates/openuwf-driver" }
+
+[[bin]]
+name = "fuzz_ipc_framing"
+path = "fuzz_targets/fuzz_ipc_framing.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_superblock"
+path = "fuzz_targets/fuzz_superblock.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_block_extents"
+path = "fuzz_targets/fuzz_block_extents.rs"
+doc = false

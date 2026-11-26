@@ -368,6 +368,11 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                 immediate,
                 delay_seconds,
                 dry_run,
+                psk_file,
+                tls_ca,
+                tls_cert,
+                tls_key,
+                tls_server_name,
             } => {
                 if secret.trim().is_empty() {
                     return format_error(
@@ -415,7 +420,58 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                         "--target <HOST:PORT> is required unless --dry-run is set".into(),
                     );
                 };
-                return match crate::fleet::send_signed_envelope(dest, &env, cli.timeout) {
+                let send_res = if let Some(psk_path) = psk_file {
+                    match std::fs::read(psk_path)
+                        .map_err(|e| format!("Failed to read PSK file '{psk_path}': {e}"))
+                        .and_then(|raw| crate::fleet::parse_psk_key(&raw))
+                    {
+                        Ok(psk) => {
+                            crate::fleet::send_signed_envelope_psk(dest, &env, &psk, cli.timeout)
+                        }
+                        Err(err) => Err(err),
+                    }
+                } else if let Some(ca_path) = tls_ca {
+                    match (
+                        std::fs::read(ca_path)
+                            .map_err(|e| format!("Failed to read CA file '{ca_path}': {e}")),
+                        tls_cert.as_ref().map(|p| {
+                            std::fs::read(p)
+                                .map_err(|e| format!("Failed to read client cert '{p}': {e}"))
+                        }),
+                        tls_key.as_ref().map(|p| {
+                            std::fs::read(p)
+                                .map_err(|e| format!("Failed to read client key '{p}': {e}"))
+                        }),
+                    ) {
+                        (Ok(ca_pem), Some(Ok(c_pem)), Some(Ok(k_pem))) => {
+                            crate::fleet::send_signed_envelope_mtls(
+                                dest,
+                                tls_server_name,
+                                &env,
+                                &ca_pem,
+                                Some(&c_pem),
+                                Some(&k_pem),
+                                cli.timeout,
+                            )
+                        }
+                        (Ok(ca_pem), None, None) => crate::fleet::send_signed_envelope_mtls(
+                            dest,
+                            tls_server_name,
+                            &env,
+                            &ca_pem,
+                            None,
+                            None,
+                            cli.timeout,
+                        ),
+                        (Err(e), _, _) | (_, Some(Err(e)), _) | (_, _, Some(Err(e))) => Err(e),
+                        _ => Err(String::from(
+                            "Both --tls-cert and --tls-key must be provided together",
+                        )),
+                    }
+                } else {
+                    crate::fleet::send_signed_envelope(dest, &env, cli.timeout)
+                };
+                return match send_res {
                     Ok(res) => {
                         let code = if res.accepted {
                             EXIT_SUCCESS

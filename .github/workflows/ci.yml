@@ -33,6 +33,34 @@ jobs:
       - name: Run driver simulation and concurrency tests
         run: cargo test -p openuwf-driver
 
+  coverage:
+    name: Code Coverage (cargo-llvm-cov)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Generate user-mode coverage summary
+        run: cargo llvm-cov --workspace --exclude openuwf-driver --summary-only
+
+      - name: Generate driver simulation coverage summary
+        run: cargo llvm-cov -p openuwf-driver --summary-only
+
+  fuzz-smoke:
+    name: Fuzz Targets Smoke Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check fuzz targets compile
+        run: cargo check --manifest-path fuzz/Cargo.toml --all-targets
+
   windows-build:
     name: Windows User-Mode Build & Tests
     runs-on: windows-latest

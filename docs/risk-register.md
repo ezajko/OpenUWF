@@ -9,11 +9,11 @@
 
 | Metric | Value | Scope |
 | :--- | :---: | :--- |
-| **Total Automated Tests** | **231** | **186** user-mode (`--workspace --exclude openuwf-driver`) + **45** `openuwf-driver` |
+| **Total Automated Tests** | **233** | **188** user-mode (`--workspace --exclude openuwf-driver`) + **45** `openuwf-driver` |
 | **Production Source (`crates/*/src/`)** | **12,574 LOC** | Across all 6 workspace crates |
 | **Integration Tests (`crates/*/tests/`)** | **8,042 LOC** | Excluding inline `#[cfg(test)]` modules in `src/` |
 | **`#[cfg(windows)]` Blocks** | **7** | Verified on Windows (`windows-latest` CI / VM), not executed on Linux |
-| **Line/Branch Coverage Tooling** | Not configured | Pending `cargo-llvm-cov` integration in CI |
+| **Line/Branch Coverage Tooling** | Configured in CI | `cargo-llvm-cov` + `fuzz/` targets in `.github/workflows/ci.yml` |
 
 ### Test Categories
 - **Protocol & Config Contracts (`openuwf-protocol`):** `#[no_std]` compilation, `ctl_code` bitmasking, IEEE 802.3 CRC32 vectors, `OuwfBootSuperblock` tampering/transition, 16-byte IPC framing & trailing-byte rejection, `WithSession` roundtrips, `OpenUwfConfig` and `LockdownProfile` validation boundaries.
@@ -31,5 +31,5 @@
 | **R-02** | **P1** | `openuwf-driver` (`dispatch.rs`) | Multi-sector/unaligned dirty-read merging, `read_unaligned` IOCTL parsing, `IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT` bypass, and `IOCTL_OUWF_COMMIT_EXTENTS` block-range flushing are implemented and tested; WDM/FltMgr IRP plumbing remains until WDK integration. | Connect `handle_commit_extents_with` to physical volume I/O during WDK/FltMgr integration (`R-04`). |
 | **R-03** | **P1** | `openuwf-win32`, `openuwf-service` | `openuwf-win32` currently has 0 tests and only wraps `SetThreadExecutionState`. Named Pipe DACLs, `DeviceIoControl`, WFP callouts, SetupAPI PnP control, and `ProcessSentinel` termination are stubs/placeholders on Windows. | Implement Windows FFI shims in `openuwf-win32` behind safe wrappers, add Windows unit tests, and verify via the `windows-build` CI job. |
 | **R-04** | **P1** | `openuwf-driver` (WDK / VM) | Driver has not yet been compiled with `cargo-wdk` against WDK 10/11 or loaded under `Driver Verifier` in Windows. | Build `.sys` with `nightly-x86_64-pc-windows-msvc` + `cargo-wdk` and validate on an isolated `D:` QCOW2 volume in QEMU/KVM with `Driver Verifier` + KDNET before attaching to `C:` (see [Testing Guide](testing-guide.md)). |
-| **R-05** | **P2** | `openuwf-service`, `openuwf-ctl` | `NamedPipeTransport::validate_response_header` now validates `message_type` and `sequence_id`. `MtlsManagementServer::serve_on_listener` currently uses plain TCP + `KeyedSha256Verifier` (`client: None`), while `FleetTransportMode` (`Disabled \| PskAead \| Mtls`) wire ciphers (`ChaCha20-Poly1305` and `rustls`) are not yet wired. | Fetch `chacha20poly1305` / `rustls` online and wire `PskAead` (`ChaCha20-Poly1305`) and `Mtls` (`rustls`) into `MtlsManagementServer` and `ouwfctl fleet send`. |
-| **R-06** | **P2** | Workspace Testing | Deterministic PRNG fuzz/oracle stress tests now cover IPC framing, `OuwfBootSuperblock`, `OverlayCache`/`dispatch_volume_filter`, and `RadixTree`; automated line/branch coverage (`cargo-llvm-cov`) is not yet active in CI. | Add `cargo-llvm-cov` coverage reporting in CI and `cargo-fuzz` targets for continuous fuzzing. |
+| **R-05** | **P2** | `openuwf-service`, `openuwf-ctl` | **Mitigated.** `NamedPipeTransport::validate_response_header` validates `message_type` and `sequence_id`; `MtlsManagementServer` and `ouwfctl fleet send` now implement `PskAead` (`ChaCha20-Poly1305`) and `Mtls` (`rustls` 1.3 with peer CN allowlisting), verified by loopback E2E tests. | Keep `FleetTransportMode::Disabled` restricted to isolated loopback/lab tests; use `PskAead` or `Mtls` in production. |
+| **R-06** | **P2** | Workspace Testing | **Mitigated.** Deterministic PRNG fuzz/oracle stress tests cover IPC framing, `OuwfBootSuperblock`, `OverlayCache`/`dispatch_volume_filter`, and `RadixTree`; `cargo-llvm-cov` coverage and `fuzz/` (`libfuzzer-sys`) smoke checks are configured in `.github/workflows/ci.yml`. | Run `cargo fuzz run <target>` periodically on nightly for deep continuous fuzzing. |

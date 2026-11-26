@@ -454,3 +454,216 @@ fn test_e2e_openuwf_service_spawn_telemetry_loops_and_udp_discover() {
         h.join().unwrap();
     }
 }
+
+#[test]
+fn test_e2e_fleet_psk_aead_chacha20poly1305_roundtrip_and_wrong_key_rejected() {
+    use openuwf_ctl::fleet::{parse_psk_key, send_signed_envelope_psk};
+    use openuwf_protocol::config::FleetTransportMode;
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "openuwf_psk_test_{}_{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::create_dir_all(&temp_dir);
+    let psk_path = temp_dir.join("fleet.key");
+    let psk_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    std::fs::write(&psk_path, psk_hex).unwrap();
+    let psk = parse_psk_key(psk_hex.as_bytes()).unwrap();
+
+    let secret = b"psk-signing-secret";
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let coord = Arc::new(Mutex::new(make_coord()));
+    let beacon = Arc::new(UdpTelemetryBeacon::new(
+        Default::default(),
+        backend.clone(),
+        coord.clone(),
+        String::from("PSK-NODE-01"),
+        String::from("127.0.0.1"),
+        String::from("AA:BB:CC:DD:EE:01"),
+    ));
+    let mut mtls = MtlsConfig::default();
+    mtls.enabled = true;
+    mtls.transport_mode = FleetTransportMode::PskAead;
+    mtls.require_client_cert = false;
+    mtls.psk_key_path = psk_path.to_string_lossy().into_owned();
+
+    let server = Arc::new(MtlsManagementServer::new(
+        mtls,
+        60,
+        Box::new(KeyedSha256Verifier::new(secret.to_vec())),
+        backend,
+        coord,
+        beacon,
+    ));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let handle = {
+        let srv = server.clone();
+        let st = stop.clone();
+        std::thread::spawn(move || srv.serve_on_listener(listener, &st))
+    };
+
+    let now = current_unix_utc();
+    let env = build_and_sign_envelope(
+        RemoteFleetCommand::QueryTelemetry,
+        "ops-key",
+        secret,
+        now,
+        1,
+    );
+    let res = send_signed_envelope_psk(&addr.to_string(), &env, &psk, 5).unwrap();
+    assert!(res.accepted);
+    assert_eq!(res.telemetry.unwrap().hostname, "PSK-NODE-01");
+
+    // Wrong PSK must fail ChaCha20-Poly1305 authentication
+    let wrong_psk = [0xFFu8; 32];
+    let err = send_signed_envelope_psk(&addr.to_string(), &env, &wrong_psk, 2);
+    assert!(err.is_err());
+
+    stop.store(true, Ordering::SeqCst);
+    handle.join().unwrap();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_e2e_fleet_mtls_rustls_client_cert_verification_and_cn_allowlist() {
+    use openuwf_ctl::fleet::send_signed_envelope_mtls;
+    use openuwf_protocol::config::FleetTransportMode;
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "openuwf_mtls_test_{}_{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::create_dir_all(&temp_dir);
+
+    // 1. Generate ephemeral CA
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "OpenUWF Test CA");
+    let ca_key = KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+    // 2. Generate server cert signed by CA for "localhost"
+    let mut srv_params = CertificateParams::new(vec![String::from("localhost")]).unwrap();
+    srv_params
+        .distinguished_name
+        .push(DnType::CommonName, "localhost");
+    let srv_key = KeyPair::generate().unwrap();
+    let srv_cert = srv_params.signed_by(&srv_key, &ca_cert, &ca_key).unwrap();
+
+    // 3. Generate allowed client cert ("admin-console") and disallowed client cert ("rogue-node")
+    let mut ok_cli_params = CertificateParams::default();
+    ok_cli_params
+        .distinguished_name
+        .push(DnType::CommonName, "admin-console");
+    let ok_cli_key = KeyPair::generate().unwrap();
+    let ok_cli_cert = ok_cli_params
+        .signed_by(&ok_cli_key, &ca_cert, &ca_key)
+        .unwrap();
+
+    let mut bad_cli_params = CertificateParams::default();
+    bad_cli_params
+        .distinguished_name
+        .push(DnType::CommonName, "rogue-node");
+    let bad_cli_key = KeyPair::generate().unwrap();
+    let bad_cli_cert = bad_cli_params
+        .signed_by(&bad_cli_key, &ca_cert, &ca_key)
+        .unwrap();
+
+    let ca_path = temp_dir.join("ca.pem");
+    let srv_cert_path = temp_dir.join("server.pem");
+    let srv_key_path = temp_dir.join("server.key");
+    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+    std::fs::write(&srv_cert_path, srv_cert.pem()).unwrap();
+    std::fs::write(&srv_key_path, srv_key.serialize_pem()).unwrap();
+
+    let secret = b"mtls-signing-secret";
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let coord = Arc::new(Mutex::new(make_coord()));
+    let beacon = Arc::new(UdpTelemetryBeacon::new(
+        Default::default(),
+        backend.clone(),
+        coord.clone(),
+        String::from("MTLS-NODE-01"),
+        String::from("127.0.0.1"),
+        String::from("AA:BB:CC:DD:EE:02"),
+    ));
+    let mut mtls = MtlsConfig::default();
+    mtls.enabled = true;
+    mtls.transport_mode = FleetTransportMode::Mtls;
+    mtls.require_client_cert = true;
+    mtls.ca_certificate_path = ca_path.to_string_lossy().into_owned();
+    mtls.server_certificate_path = srv_cert_path.to_string_lossy().into_owned();
+    mtls.server_private_key_path = srv_key_path.to_string_lossy().into_owned();
+    mtls.allowed_client_common_names = vec![String::from("admin-console")];
+
+    let server = Arc::new(MtlsManagementServer::new(
+        mtls,
+        60,
+        Box::new(KeyedSha256Verifier::new(secret.to_vec())),
+        backend,
+        coord,
+        beacon,
+    ));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let handle = {
+        let srv = server.clone();
+        let st = stop.clone();
+        std::thread::spawn(move || srv.serve_on_listener(listener, &st))
+    };
+
+    let now = current_unix_utc();
+    let env = build_and_sign_envelope(
+        RemoteFleetCommand::QueryTelemetry,
+        "ops-key",
+        secret,
+        now,
+        1,
+    );
+    let ok_res = send_signed_envelope_mtls(
+        &addr.to_string(),
+        "localhost",
+        &env,
+        ca_cert.pem().as_bytes(),
+        Some(ok_cli_cert.pem().as_bytes()),
+        Some(ok_cli_key.serialize_pem().as_bytes()),
+        5,
+    )
+    .unwrap();
+    assert!(ok_res.accepted);
+    assert_eq!(ok_res.telemetry.unwrap().hostname, "MTLS-NODE-01");
+
+    // Disallowed CN passes TLS CA verification but is rejected by authorize_client()
+    let env2 = build_and_sign_envelope(
+        RemoteFleetCommand::QueryTelemetry,
+        "ops-key",
+        secret,
+        now,
+        2,
+    );
+    let denied_res = send_signed_envelope_mtls(
+        &addr.to_string(),
+        "localhost",
+        &env2,
+        ca_cert.pem().as_bytes(),
+        Some(bad_cli_cert.pem().as_bytes()),
+        Some(bad_cli_key.serialize_pem().as_bytes()),
+        5,
+    )
+    .unwrap();
+    assert!(!denied_res.accepted);
+
+    stop.store(true, Ordering::SeqCst);
+    handle.join().unwrap();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

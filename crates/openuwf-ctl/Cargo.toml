@@ -17,6 +17,10 @@ postcard = { workspace = true }
 serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
+rustls-pki-types = { workspace = true }
 toml = { workspace = true }
 openuwf-protocol = { path = "../openuwf-protocol" }
 

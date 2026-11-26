@@ -2,18 +2,28 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+use openuwf_protocol::config::FleetTransportMode;
 use openuwf_protocol::lockdown::LockdownState;
 use openuwf_protocol::{
     FleetHeartbeatPacket, MtlsConfig, OuwfError, RemoteCommandResult, RemoteFleetCommand,
     SignedCommandEnvelope, TelemetryConfig, FLEET_TELEMETRY_SCHEMA_VERSION,
 };
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::RootCertStore;
 use sha2::{Digest, Sha256};
+
+const PSK_REQ_AAD: &[u8] = b"OUWF-PSK-AEAD-V1-REQ";
+const PSK_RES_AAD: &[u8] = b"OUWF-PSK-AEAD-V1-RES";
+const MAX_PSK_FRAME_LEN: usize = 1024 * 1024;
+static SERVER_PSK_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use crate::backend::WriteFilterBackend;
 use crate::lockdown::LockdownCoordinator;
@@ -417,14 +427,176 @@ impl MtlsManagementServer {
         }
     }
 
+    /// Processes a single ChaCha20-Poly1305 AEAD encrypted `SignedCommandEnvelope` frame.
+    pub fn handle_psk_aead_stream(&self, mut stream: TcpStream, psk: &[u8; 32]) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+        let mut len_buf = [0u8; 4];
+        if stream.read_exact(&mut len_buf).is_err() {
+            return;
+        }
+        let total_len = u32::from_le_bytes(len_buf) as usize;
+        if !(12 + 16..=MAX_PSK_FRAME_LEN).contains(&total_len) {
+            return;
+        }
+        let mut frame = vec![0u8; total_len];
+        if stream.read_exact(&mut frame).is_err() {
+            return;
+        }
+        let (nonce_bytes, ct) = frame.split_at(12);
+        let cipher = ChaCha20Poly1305::new(psk.into());
+        let Ok(plaintext) = cipher.decrypt(
+            Nonce::from_slice(nonce_bytes),
+            Payload {
+                msg: ct,
+                aad: PSK_REQ_AAD,
+            },
+        ) else {
+            return;
+        };
+
+        let now_utc = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let result = match serde_json::from_slice::<SignedCommandEnvelope>(&plaintext) {
+            Ok(env) => match self.handle_envelope(None, &env, now_utc) {
+                Ok(res) => res,
+                Err(err) => RemoteCommandResult {
+                    accepted: false,
+                    message: err.to_string(),
+                    telemetry: None,
+                },
+            },
+            Err(err) => RemoteCommandResult {
+                accepted: false,
+                message: format!("Invalid SignedCommandEnvelope JSON: {err}"),
+                telemetry: None,
+            },
+        };
+
+        if let Ok(out_plain) = serde_json::to_vec(&result) {
+            let seq = SERVER_PSK_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos() as u32;
+            let mut res_nonce = [0u8; 12];
+            res_nonce[..4].copy_from_slice(&nanos.to_le_bytes());
+            res_nonce[4..12].copy_from_slice(&seq.to_le_bytes());
+            if let Ok(res_ct) = cipher.encrypt(
+                Nonce::from_slice(&res_nonce),
+                Payload {
+                    msg: &out_plain,
+                    aad: PSK_RES_AAD,
+                },
+            ) {
+                let res_len = 12usize + res_ct.len();
+                if res_len <= MAX_PSK_FRAME_LEN {
+                    let _ = stream.write_all(&(res_len as u32).to_le_bytes());
+                    let _ = stream.write_all(&res_nonce);
+                    let _ = stream.write_all(&res_ct);
+                    let _ = stream.flush();
+                }
+            }
+        }
+    }
+
+    /// Processes a single mutual-TLS (`rustls`) `SignedCommandEnvelope` over a TCP stream.
+    pub fn handle_mtls_stream(
+        &self,
+        mut stream: TcpStream,
+        tls_config: &Arc<rustls::ServerConfig>,
+    ) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+        let Ok(mut conn) = rustls::ServerConnection::new(tls_config.clone()) else {
+            return;
+        };
+        while conn.is_handshaking() {
+            if conn.complete_io(&mut stream).is_err() {
+                return;
+            }
+        }
+
+        let peer_identity = conn
+            .peer_certificates()
+            .and_then(|certs| certs.first())
+            .map(|c| extract_cert_identity(c.as_ref()));
+
+        let mut tls = rustls::Stream::new(&mut conn, &mut stream);
+        let mut reader = BufReader::new(&mut tls);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+            return;
+        }
+        drop(reader);
+
+        let now_utc = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let result = match serde_json::from_str::<SignedCommandEnvelope>(line.trim()) {
+            Ok(env) => match self.handle_envelope(peer_identity.as_ref(), &env, now_utc) {
+                Ok(res) => res,
+                Err(err) => RemoteCommandResult {
+                    accepted: false,
+                    message: err.to_string(),
+                    telemetry: None,
+                },
+            },
+            Err(err) => RemoteCommandResult {
+                accepted: false,
+                message: format!("Invalid SignedCommandEnvelope JSON: {err}"),
+                telemetry: None,
+            },
+        };
+
+        if let Ok(mut out) = serde_json::to_vec(&result) {
+            out.push(b'\n');
+            let _ = tls.write_all(&out);
+            let _ = tls.flush();
+        }
+    }
+
     /// Accepts incoming TCP fleet management connections until `stop_signal` is set.
     pub fn serve_on_listener(&self, listener: TcpListener, stop_signal: &AtomicBool) {
+        let psk_key = if self.mtls_config.transport_mode == FleetTransportMode::PskAead {
+            let expanded = openuwf_protocol::expand_system_path(&self.mtls_config.psk_key_path);
+            std::fs::read(expanded)
+                .ok()
+                .and_then(|raw| parse_psk_key(&raw).ok())
+        } else {
+            None
+        };
+        let tls_cfg = if self.mtls_config.transport_mode == FleetTransportMode::Mtls {
+            build_rustls_server_config(&self.mtls_config).ok()
+        } else {
+            None
+        };
+
         let _ = listener.set_nonblocking(true);
         while !stop_signal.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, _peer)) => {
                     let _ = stream.set_nonblocking(false);
-                    self.handle_tcp_stream(stream);
+                    match self.mtls_config.transport_mode {
+                        FleetTransportMode::Disabled => self.handle_tcp_stream(stream),
+                        FleetTransportMode::PskAead => {
+                            if let Some(ref key) = psk_key {
+                                self.handle_psk_aead_stream(stream, key);
+                            }
+                        }
+                        FleetTransportMode::Mtls => {
+                            if let Some(ref cfg) = tls_cfg {
+                                self.handle_mtls_stream(stream, cfg);
+                            }
+                        }
+                    }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(50));
@@ -432,5 +604,131 @@ impl MtlsManagementServer {
                 Err(_) => break,
             }
         }
+    }
+}
+
+/// Parses a 32-byte raw or 64-character hex-encoded pre-shared key.
+pub fn parse_psk_key(raw: &[u8]) -> Result<[u8; 32], String> {
+    if raw.len() == 32 {
+        let mut key = [0u8; 32];
+        key.copy_from_slice(raw);
+        return Ok(key);
+    }
+    let text = std::str::from_utf8(raw)
+        .map_err(|_| String::from("PSK key must be 32 raw bytes or 64 hex characters"))?
+        .trim();
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(String::from(
+            "PSK key must be 32 raw bytes or 64 hex characters",
+        ));
+    }
+    let mut key = [0u8; 32];
+    for (i, slot) in key.iter_mut().enumerate() {
+        let hi = text.as_bytes()[i * 2];
+        let lo = text.as_bytes()[i * 2 + 1];
+        let hex_val = |b: u8| -> u8 {
+            match b {
+                b'0'..=b'9' => b - b'0',
+                b'a'..=b'f' => b - b'a' + 10,
+                b'A'..=b'F' => b - b'A' + 10,
+                _ => 0,
+            }
+        };
+        *slot = (hex_val(hi) << 4) | hex_val(lo);
+    }
+    Ok(key)
+}
+
+/// Builds a `rustls::ServerConfig` from `MtlsConfig` PEM files.
+pub fn build_rustls_server_config(cfg: &MtlsConfig) -> Result<Arc<rustls::ServerConfig>, String> {
+    let cert_path = openuwf_protocol::expand_system_path(&cfg.server_certificate_path);
+    let key_path = openuwf_protocol::expand_system_path(&cfg.server_private_key_path);
+
+    let cert_pem = std::fs::read(&cert_path)
+        .map_err(|e| format!("Failed to read server certificate '{cert_path}': {e}"))?;
+    let key_pem = std::fs::read(&key_path)
+        .map_err(|e| format!("Failed to read server private key '{key_path}': {e}"))?;
+
+    let mut cert_cursor = std::io::Cursor::new(&cert_pem);
+    let cert_chain: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_cursor)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Failed to parse server certificate PEM: {e}"))?;
+    let mut key_cursor = std::io::Cursor::new(&key_pem);
+    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_cursor)
+        .map_err(|e| format!("Failed to parse server private key PEM: {e}"))?
+        .ok_or_else(|| String::from("Server key PEM contains no private key"))?;
+
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let builder = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("Failed to configure TLS versions: {e}"))?;
+
+    let server_cfg = if cfg.require_client_cert {
+        let ca_path = openuwf_protocol::expand_system_path(&cfg.ca_certificate_path);
+        let ca_pem = std::fs::read(&ca_path)
+            .map_err(|e| format!("Failed to read CA certificate '{ca_path}': {e}"))?;
+        let mut root_store = RootCertStore::empty();
+        let mut ca_cursor = std::io::Cursor::new(&ca_pem);
+        for cert in rustls_pemfile::certs(&mut ca_cursor) {
+            let der = cert.map_err(|e| format!("Failed to parse CA PEM: {e}"))?;
+            root_store
+                .add(der)
+                .map_err(|e| format!("Failed to add CA cert to RootCertStore: {e}"))?;
+        }
+        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(root_store))
+            .build()
+            .map_err(|e| format!("Failed to build client certificate verifier: {e}"))?;
+        builder
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(cert_chain, key)
+            .map_err(|e| format!("Failed to build mTLS ServerConfig: {e}"))?
+    } else {
+        builder
+            .with_no_client_auth()
+            .with_single_cert(cert_chain, key)
+            .map_err(|e| format!("Failed to build TLS ServerConfig: {e}"))?
+    };
+
+    Ok(Arc::new(server_cfg))
+}
+
+/// Extracts Subject Common Name (OID `2.5.4.3`) and SHA-256 fingerprint from DER X.509 cert.
+fn extract_cert_identity(cert_der: &[u8]) -> ClientCertIdentity {
+    let mut hasher = Sha256::new();
+    hasher.update(cert_der);
+    let digest = hasher.finalize();
+    let mut fp = String::with_capacity(64);
+    for b in digest {
+        fp.push_str(&format!("{b:02x}"));
+    }
+
+    // Scan for OID 2.5.4.3 (06 03 55 04 03) followed by a short ASN.1 string tag (0C/13/16/1E).
+    let oid_cn = [0x06u8, 0x03, 0x55, 0x04, 0x03];
+    let mut common_name = String::new();
+    let mut idx = 0usize;
+    while idx + oid_cn.len() + 2 <= cert_der.len() {
+        if cert_der[idx..idx + oid_cn.len()] == oid_cn {
+            let val_start = idx + oid_cn.len();
+            if val_start + 2 <= cert_der.len() {
+                let tag = cert_der[val_start];
+                let len = cert_der[val_start + 1] as usize;
+                if matches!(tag, 0x0C | 0x13 | 0x16)
+                    && len < 128
+                    && val_start + 2 + len <= cert_der.len()
+                {
+                    if let Ok(cn) =
+                        std::str::from_utf8(&cert_der[val_start + 2..val_start + 2 + len])
+                    {
+                        common_name = cn.to_string();
+                    }
+                }
+            }
+        }
+        idx += 1;
+    }
+
+    ClientCertIdentity {
+        common_name,
+        fingerprint_sha256: fp,
     }
 }
