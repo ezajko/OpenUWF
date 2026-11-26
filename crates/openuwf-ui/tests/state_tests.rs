@@ -214,3 +214,35 @@ fn test_ui_controller_set_protection_commit_file_and_all_tabs() {
     state.switch_tab(ActiveTab::ClassroomExam);
     assert_eq!(state.active_tab, ActiveTab::ClassroomExam);
 }
+
+#[test]
+fn test_ui_controller_wraps_privileged_requests_after_login() {
+    let controller = UiController::new(UiConfig::default());
+    let tok = [0x55u8; 32];
+    let mut auth_t = MockTransport::new(vec![Ok(IpcResponse::Authenticated {
+        session_token: tok,
+        ttl_seconds: 900,
+    })]);
+    controller.login("admin", &mut auth_t).unwrap();
+
+    let status_dto = FilterStatusDto {
+        backend_type: String::from("Mock"),
+        is_currently_protected: true,
+        is_next_boot_protected: true,
+        thaw_reboots_remaining: 0,
+        uptime_seconds: 10,
+        volumes: Vec::new(),
+    };
+    let mut prot_t = MockTransport::new(vec![
+        Ok(IpcResponse::Success),
+        Ok(IpcResponse::Status(status_dto)),
+    ]);
+    controller.set_protection(true, false, &mut prot_t).unwrap();
+    assert!(matches!(
+        prot_t.recorded_requests[0],
+        IpcRequest::WithSession {
+            session_token,
+            ..
+        } if session_token == tok
+    ));
+}

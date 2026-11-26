@@ -727,3 +727,87 @@ fn test_fleet_server_tcp_loop_and_beacon_run_loop_stop_cleanly() {
     // Beacon run_loop exits immediately when stop_signal is already true
     beacon.run_loop(&stop);
 }
+
+#[test]
+fn test_dispatcher_enforces_session_tokens_for_privileged_requests() {
+    use openuwf_protocol::config::{AuthConfig, MaintenanceConfig};
+    use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
+    use openuwf_protocol::OuwfError;
+    use openuwf_service::backend::MockWriteFilterBackend;
+    use openuwf_service::dispatcher::IpcDispatcher;
+    use openuwf_service::maintenance::MaintenanceRunner;
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+
+    let pass_hash: [u8; 32] = Sha256::digest(b"admin-pass").into();
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
+    let dispatcher = IpcDispatcher::new(backend, maintenance, AuthConfig::default())
+        .with_passphrase_hash(Some(pass_hash));
+
+    // Read-only GetStatus is allowed without session token
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::GetStatus),
+        Ok(IpcResponse::Status(_))
+    ));
+
+    // Unauthenticated privileged requests must fail with AuthenticationFailed
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::SetProtection {
+            enable: true,
+            immediate: false
+        }),
+        Err(OuwfError::AuthenticationFailed)
+    ));
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::ThawForReboots { count: 1 }),
+        Err(OuwfError::AuthenticationFailed)
+    ));
+
+    // Forged session token must fail
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::WithSession {
+            session_token: [0xFF; 32],
+            request: Box::new(IpcRequest::SetProtection {
+                enable: true,
+                immediate: false
+            }),
+        }),
+        Err(OuwfError::AuthenticationFailed)
+    ));
+
+    // Authenticate and obtain valid session token
+    let token = match dispatcher
+        .dispatch(&IpcRequest::Authenticate {
+            token_hash: pass_hash,
+        })
+        .unwrap()
+    {
+        IpcResponse::Authenticated { session_token, .. } => session_token,
+        other => panic!("expected Authenticated, got {other:?}"),
+    };
+
+    // Nested WithSession must be rejected
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::WithSession {
+            session_token: token,
+            request: Box::new(IpcRequest::WithSession {
+                session_token: token,
+                request: Box::new(IpcRequest::GetStatus),
+            }),
+        }),
+        Err(OuwfError::AuthenticationFailed)
+    ));
+
+    // Valid WithSession executes privileged command
+    assert!(matches!(
+        dispatcher.dispatch(&IpcRequest::WithSession {
+            session_token: token,
+            request: Box::new(IpcRequest::SetProtection {
+                enable: true,
+                immediate: true,
+            }),
+        }),
+        Ok(IpcResponse::Success)
+    ));
+}

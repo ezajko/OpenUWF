@@ -3,7 +3,7 @@
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 #[cfg(not(feature = "std"))]
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
@@ -105,6 +105,26 @@ pub enum IpcRequest {
     CheckPreFlight {
         profile: LockdownProfile,
     },
+    WithSession {
+        session_token: [u8; 32],
+        request: Box<IpcRequest>,
+    },
+}
+
+impl IpcRequest {
+    /// Returns `true` if the request mutates workstation, driver, or lockdown state.
+    pub fn is_privileged(&self) -> bool {
+        match self {
+            IpcRequest::Authenticate { .. }
+            | IpcRequest::GetStatus
+            | IpcRequest::GetOverlayTelemetry
+            | IpcRequest::QueryLockdownStatus
+            | IpcRequest::CheckPreFlight { .. }
+            | IpcRequest::BreakGlassLockdown { .. } => false,
+            IpcRequest::WithSession { request, .. } => request.is_privileged(),
+            _ => true,
+        }
+    }
 }
 
 /// Response payloads returned from Session 0 Service to user-mode clients.

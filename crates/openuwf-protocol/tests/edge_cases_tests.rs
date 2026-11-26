@@ -533,3 +533,31 @@ fn test_config_and_lockdown_remaining_boundaries() {
     let rdecoded: RemoteCommandResult = postcard::from_bytes(&rbytes).unwrap();
     assert_eq!(rdecoded, res);
 }
+
+#[test]
+fn test_ipc_with_session_roundtrip_and_is_privileged() {
+    use openuwf_protocol::ipc::*;
+
+    assert!(!IpcRequest::GetStatus.is_privileged());
+    assert!(!IpcRequest::GetOverlayTelemetry.is_privileged());
+    assert!(!IpcRequest::BreakGlassLockdown {
+        secret: String::from("1234")
+    }
+    .is_privileged());
+    assert!(IpcRequest::SetProtection {
+        enable: true,
+        immediate: false
+    }
+    .is_privileged());
+
+    let wrapped = IpcRequest::WithSession {
+        session_token: [0xAB; 32],
+        request: Box::new(IpcRequest::ThawForReboots { count: 2 }),
+    };
+    assert!(wrapped.is_privileged());
+
+    let frame = encode_frame(IpcMessageType::Request, 77, &wrapped).unwrap();
+    let hdr = decode_header(frame[..16].try_into().unwrap()).unwrap();
+    let decoded: IpcRequest = decode_payload(&hdr, &frame[16..]).unwrap();
+    assert_eq!(decoded, wrapped);
+}

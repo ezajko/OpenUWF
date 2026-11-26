@@ -76,7 +76,30 @@ impl IpcDispatcher {
     }
 
     pub fn dispatch(&self, request: &IpcRequest) -> Result<IpcResponse, OuwfError> {
+        if let IpcRequest::WithSession {
+            session_token,
+            request: inner,
+        } = request
+        {
+            if matches!(inner.as_ref(), IpcRequest::WithSession { .. }) {
+                return Err(OuwfError::AuthenticationFailed);
+            }
+            if !self.validate_token(session_token) {
+                return Err(OuwfError::AuthenticationFailed);
+            }
+            return self.dispatch_inner(inner);
+        }
+
+        if self.configured_passphrase_hash.is_some() && request.is_privileged() {
+            return Err(OuwfError::AuthenticationFailed);
+        }
+
+        self.dispatch_inner(request)
+    }
+
+    fn dispatch_inner(&self, request: &IpcRequest) -> Result<IpcResponse, OuwfError> {
         match request {
+            IpcRequest::WithSession { .. } => Err(OuwfError::AuthenticationFailed),
             IpcRequest::Authenticate { token_hash } => self.handle_auth(*token_hash),
             IpcRequest::GetStatus => {
                 let status = self.backend.get_status()?;

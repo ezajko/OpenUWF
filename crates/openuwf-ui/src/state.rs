@@ -170,13 +170,25 @@ impl UiController {
         }
     }
 
+    fn wrap_privileged(&self, req: IpcRequest) -> IpcRequest {
+        let token = self.state.lock().unwrap().session_token;
+        match token {
+            Some(session_token) if req.is_privileged() => IpcRequest::WithSession {
+                session_token,
+                request: Box::new(req),
+            },
+            _ => req,
+        }
+    }
+
     pub fn set_protection(
         &self,
         enable: bool,
         immediate: bool,
         transport: &mut dyn IpcTransport,
     ) -> Result<(), OuwfError> {
-        match transport.transact(&IpcRequest::SetProtection { enable, immediate })? {
+        let req = self.wrap_privileged(IpcRequest::SetProtection { enable, immediate });
+        match transport.transact(&req)? {
             IpcResponse::Success => {
                 self.refresh_status(transport)?;
                 Ok(())
@@ -195,7 +207,8 @@ impl UiController {
         count: u32,
         transport: &mut dyn IpcTransport,
     ) -> Result<(), OuwfError> {
-        match transport.transact(&IpcRequest::ThawForReboots { count })? {
+        let req = self.wrap_privileged(IpcRequest::ThawForReboots { count });
+        match transport.transact(&req)? {
             IpcResponse::Success => {
                 self.refresh_status(transport)?;
                 Ok(())
@@ -214,9 +227,10 @@ impl UiController {
         path: &str,
         transport: &mut dyn IpcTransport,
     ) -> Result<(), OuwfError> {
-        match transport.transact(&IpcRequest::CommitFile {
+        let req = self.wrap_privileged(IpcRequest::CommitFile {
             file_path: path.to_string(),
-        })? {
+        });
+        match transport.transact(&req)? {
             IpcResponse::Success => Ok(()),
             IpcResponse::Error { message, .. } => {
                 let mut state = self.state.lock().unwrap();

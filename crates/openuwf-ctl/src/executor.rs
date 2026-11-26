@@ -127,13 +127,18 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
     };
 
     // Perform authentication handshake if passphrase was provided
+    let mut session_token: Option<[u8; 32]> = None;
     if let Some(ref pass) = resolved_password {
         let mut hasher = Sha256::new();
         hasher.update(pass.as_bytes());
         let hash: [u8; 32] = hasher.finalize().into();
 
         match transport.transact(&IpcRequest::Authenticate { token_hash: hash }) {
-            Ok(IpcResponse::Authenticated { .. }) => {}
+            Ok(IpcResponse::Authenticated {
+                session_token: tok, ..
+            }) => {
+                session_token = Some(tok);
+            }
             Ok(IpcResponse::Error { code, message }) => {
                 let exit_code = if code == 401 {
                     EXIT_AUTH_FAILED
@@ -432,6 +437,14 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
                 };
             }
         },
+    };
+
+    let request = match (session_token, request.is_privileged()) {
+        (Some(tok), true) => IpcRequest::WithSession {
+            session_token: tok,
+            request: Box::new(request),
+        },
+        _ => request,
     };
 
     // Transact with Session 0 Service

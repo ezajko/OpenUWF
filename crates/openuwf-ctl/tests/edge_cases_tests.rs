@@ -363,3 +363,33 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
         ));
     }
 }
+
+#[test]
+fn test_ctl_wraps_privileged_request_with_session_token() {
+    use clap::Parser;
+    use openuwf_ctl::cli::Cli;
+    use openuwf_ctl::executor::{execute_command, EXIT_SUCCESS};
+    use openuwf_ctl::transport::MockIpcTransport;
+    use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
+
+    let tok = [0x42u8; 32];
+    let cli = Cli::try_parse_from(["ouwfctl", "--password", "secret", "enable"]).unwrap();
+    let mut transport = MockIpcTransport::new(vec![
+        Ok(IpcResponse::Authenticated {
+            session_token: tok,
+            ttl_seconds: 900,
+        }),
+        Ok(IpcResponse::Success),
+    ]);
+
+    let res = execute_command(&cli, &mut transport);
+    assert_eq!(res.exit_code, EXIT_SUCCESS);
+    assert_eq!(transport.recorded_requests.len(), 2);
+    assert!(matches!(
+        transport.recorded_requests[1],
+        IpcRequest::WithSession {
+            session_token,
+            ..
+        } if session_token == tok
+    ));
+}
