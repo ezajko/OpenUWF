@@ -251,3 +251,36 @@ fn test_wfp_blocked_subnets_ports_and_host_containment_plan() {
         vec![String::from("lms.example.edu")]
     );
 }
+
+#[test]
+fn test_wfp_host_policy_normalization_dedup_and_allow_all() {
+    let policy = NetworkPolicy {
+        mode: TrafficFilterMode::BlockBlacklisted,
+        blocked_hosts: vec![
+            String::from("facebook.com"),
+            String::from("HTTPS://FACEBOOK.COM:443"),
+            String::from(".tiktok.com"),
+            String::from("   "),
+        ],
+        block_doh_dot: true,
+        ..Default::default()
+    };
+    let plan = WfpNetworkContainmentEngine::compile_host_policies(&policy);
+    assert_eq!(
+        plan.nrpt_blocked_suffixes,
+        vec![String::from(".facebook.com"), String::from(".tiktok.com")]
+    );
+    assert_eq!(plan.browser_url_blocklist.len(), 3);
+
+    // AllowAll returns empty HostContainmentPlan even with populated host lists
+    let allow_all = NetworkPolicy {
+        mode: TrafficFilterMode::AllowAll,
+        blocked_hosts: vec![String::from("facebook.com")],
+        block_doh_dot: true,
+        ..Default::default()
+    };
+    let empty_plan = WfpNetworkContainmentEngine::compile_host_policies(&allow_all);
+    assert!(empty_plan.nrpt_blocked_suffixes.is_empty());
+    assert!(empty_plan.browser_url_blocklist.is_empty());
+    assert!(!empty_plan.disable_browser_doh);
+}

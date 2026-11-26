@@ -178,3 +178,112 @@ fn test_shipped_deploy_configs_and_profiles_validate_cleanly() {
     assert!(lab.network.block_doh_dot);
     assert!(!lab.network.blocked_hosts.is_empty());
 }
+
+#[test]
+fn test_psk_key_parsing_and_hostile_framing_rejections() {
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+    use openuwf_ctl::cli::Cli;
+    use openuwf_ctl::executor::{execute_command, EXIT_GENERAL_ERROR};
+    use openuwf_ctl::fleet::{parse_psk_key, send_signed_envelope_psk};
+    use std::io::Write;
+
+    // 1. parse_psk_key edge cases
+    assert!(parse_psk_key(&[0x42u8; 32]).is_ok());
+    let upper_hex_nl = format!("{}\n", "AB".repeat(32));
+    assert_eq!(
+        parse_psk_key(upper_hex_nl.as_bytes()).unwrap(),
+        [0xABu8; 32]
+    );
+    assert!(parse_psk_key(&[0x42u8; 31]).is_err());
+    assert!(parse_psk_key(&[0x42u8; 33]).is_err());
+    assert!(parse_psk_key("ZZ".repeat(32).as_bytes()).is_err());
+
+    let psk = [0x5Au8; 32];
+    let env = build_and_sign_envelope(
+        RemoteFleetCommand::QueryTelemetry,
+        "ops-1",
+        b"secret",
+        1000,
+        1,
+    );
+
+    // 2. Hostile responses: oversized frame, truncated frame, tampered tag, reflected REQ AAD
+    for case in 0..4u8 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+            match case {
+                0 => {
+                    // Oversized > 1 MiB frame length
+                    let _ = stream.write_all(&(2_000_000u32).to_le_bytes());
+                }
+                1 => {
+                    // Truncated frame (claims 100 bytes, closes immediately)
+                    let _ = stream.write_all(&(100u32).to_le_bytes());
+                    let _ = stream.write_all(&[1u8; 10]);
+                }
+                2 => {
+                    // Tampered ciphertext/tag
+                    let _ = stream.write_all(&(40u32).to_le_bytes());
+                    let _ = stream.write_all(&[0xFFu8; 40]);
+                }
+                _ => {
+                    // Reflected REQ AAD instead of RES AAD
+                    let cipher = ChaCha20Poly1305::new((&psk).into());
+                    let nonce = [7u8; 12];
+                    let ct = cipher
+                        .encrypt(
+                            Nonce::from_slice(&nonce),
+                            Payload {
+                                msg: br#"{"accepted":true,"message":"ok","telemetry":null}"#,
+                                aad: b"OUWF-PSK-AEAD-V1-REQ",
+                            },
+                        )
+                        .unwrap();
+                    let _ = stream.write_all(&((12 + ct.len()) as u32).to_le_bytes());
+                    let _ = stream.write_all(&nonce);
+                    let _ = stream.write_all(&ct);
+                }
+            }
+        });
+        assert!(
+            send_signed_envelope_psk(&addr.to_string(), &env, &psk, 2).is_err(),
+            "hostile PSK case {case} must fail"
+        );
+        srv.join().unwrap();
+    }
+
+    // 3. CLI mismatched --tls-cert without --tls-key rejected cleanly
+    let tmp_ca = std::env::temp_dir().join(format!("openuwf_dummy_ca_{}.pem", std::process::id()));
+    let tmp_cert =
+        std::env::temp_dir().join(format!("openuwf_dummy_cert_{}.pem", std::process::id()));
+    std::fs::write(&tmp_ca, b"dummy").unwrap();
+    std::fs::write(&tmp_cert, b"dummy").unwrap();
+    let cli_bad_tls = Cli::try_parse_from([
+        "ouwfctl",
+        "fleet",
+        "send",
+        "--target",
+        "127.0.0.1:8443",
+        "--secret",
+        "fleet-secret",
+        "--action",
+        "query",
+        "--tls-ca",
+        tmp_ca.to_str().unwrap(),
+        "--tls-cert",
+        tmp_cert.to_str().unwrap(),
+    ])
+    .unwrap();
+    let mut mock = MockIpcTransport::new(vec![]);
+    assert_eq!(
+        execute_command(&cli_bad_tls, &mut mock).exit_code,
+        EXIT_GENERAL_ERROR
+    );
+    let _ = std::fs::remove_file(&tmp_ca);
+    let _ = std::fs::remove_file(&tmp_cert);
+}

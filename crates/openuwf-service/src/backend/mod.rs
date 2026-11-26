@@ -28,6 +28,9 @@ pub trait WriteFilterBackend: Send + Sync {
     ) -> Result<(), OuwfError> {
         Ok(())
     }
+    fn get_passthrough_extents(&self) -> Vec<(char, u64, u64)> {
+        Vec::new()
+    }
 }
 
 /// Simulated in-memory write filter backend for unit testing and cross-platform verification.
@@ -189,6 +192,10 @@ impl WriteFilterBackend for MockWriteFilterBackend {
             sector_count,
         ));
         Ok(())
+    }
+
+    fn get_passthrough_extents(&self) -> Vec<(char, u64, u64)> {
+        self.passthrough_extents.read().unwrap().clone()
     }
 }
 

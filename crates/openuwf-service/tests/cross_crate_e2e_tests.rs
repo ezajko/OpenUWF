@@ -698,11 +698,34 @@ fn test_e2e_deep_freeze_prepare_thaw_space_registers_c_drive_passthrough_extents
     }
 
     // Detach transitions cleanly back to Detached
+    assert_eq!(
+        svc.backend.get_passthrough_extents(),
+        vec![('C', 100_000, 512 * 2048)]
+    );
     svc.thaw_space.detach(&cfg.thaw_space).unwrap();
     assert!(matches!(
         svc.thaw_space.status(&cfg.thaw_space).unwrap(),
         ThawSpaceState::Detached { .. }
     ));
+
+    // Unprotected host drive D: does NOT register passthrough extents on C:
+    let mut cfg_d = cfg.clone();
+    cfg_d.thaw_space.vhdx_path = String::from(r"D:\OpenUWF\thawspace.vhdx");
+    let svc_d = OpenUwfService::new(cfg_d, true);
+    assert!(matches!(
+        svc_d.prepare_thaw_space().unwrap(),
+        ThawSpaceState::Attached { .. }
+    ));
+    assert!(svc_d.backend.get_passthrough_extents().is_empty());
+
+    // Uwf mode returns ThawSpaceState::Disabled
+    let mut cfg_uwf = cfg;
+    cfg_uwf.protection_mode = ProtectionMode::Uwf;
+    let svc_uwf = OpenUwfService::new(cfg_uwf, true);
+    assert_eq!(
+        svc_uwf.prepare_thaw_space().unwrap(),
+        ThawSpaceState::Disabled
+    );
 }
 
 #[test]
@@ -733,12 +756,136 @@ fn test_e2e_service_apply_startup_lockdown_with_default_lab_profile() {
     // 2. Enabled auto_apply_on_boot applies default-lab.toml cleanly
     cfg.lockdown.auto_apply_on_boot = true;
     cfg.lockdown.default_profile = String::from("default-lab");
-    let svc_on = OpenUwfService::new(cfg, true);
+    let svc_on = OpenUwfService::new(cfg.clone(), true);
     assert!(svc_on.apply_startup_lockdown().unwrap());
     assert!(matches!(
         svc_on.lockdown.lock().unwrap().current_state(),
         LockdownState::Locked { .. }
     ));
 
+    // 3. Missing profile returns an error cleanly
+    cfg.lockdown.default_profile = String::from("nonexistent-profile");
+    let svc_missing = OpenUwfService::new(cfg, true);
+    assert!(svc_missing.apply_startup_lockdown().is_err());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_e2e_mtls_rejects_missing_client_cert_and_untrusted_ca() {
+    use openuwf_ctl::fleet::send_signed_envelope_mtls;
+    use openuwf_protocol::config::FleetTransportMode;
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "openuwf_mtls_neg_{}_{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::create_dir_all(&temp_dir);
+
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "Trusted CA");
+    let ca_key = KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+    let mut srv_params = CertificateParams::new(vec![String::from("localhost")]).unwrap();
+    srv_params
+        .distinguished_name
+        .push(DnType::CommonName, "localhost");
+    let srv_key = KeyPair::generate().unwrap();
+    let srv_cert = srv_params.signed_by(&srv_key, &ca_cert, &ca_key).unwrap();
+
+    // Untrusted rogue CA + client cert signed by rogue CA
+    let mut rogue_ca_params = CertificateParams::default();
+    rogue_ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let rogue_ca_key = KeyPair::generate().unwrap();
+    let rogue_ca_cert = rogue_ca_params.self_signed(&rogue_ca_key).unwrap();
+    let mut rogue_cli_params = CertificateParams::default();
+    rogue_cli_params
+        .distinguished_name
+        .push(DnType::CommonName, "admin-console");
+    let rogue_cli_key = KeyPair::generate().unwrap();
+    let rogue_cli_cert = rogue_cli_params
+        .signed_by(&rogue_cli_key, &rogue_ca_cert, &rogue_ca_key)
+        .unwrap();
+
+    let ca_path = temp_dir.join("ca.pem");
+    let srv_cert_path = temp_dir.join("server.pem");
+    let srv_key_path = temp_dir.join("server.key");
+    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+    std::fs::write(&srv_cert_path, srv_cert.pem()).unwrap();
+    std::fs::write(&srv_key_path, srv_key.serialize_pem()).unwrap();
+
+    let secret = b"mtls-neg-secret";
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let coord = Arc::new(Mutex::new(make_coord()));
+    let beacon = Arc::new(UdpTelemetryBeacon::new(
+        Default::default(),
+        backend.clone(),
+        coord.clone(),
+        String::from("MTLS-NEG"),
+        String::from("127.0.0.1"),
+        String::from("AA:BB:CC:DD:EE:03"),
+    ));
+    let mut mtls = MtlsConfig::default();
+    mtls.enabled = true;
+    mtls.transport_mode = FleetTransportMode::Mtls;
+    mtls.require_client_cert = true;
+    mtls.ca_certificate_path = ca_path.to_string_lossy().into_owned();
+    mtls.server_certificate_path = srv_cert_path.to_string_lossy().into_owned();
+    mtls.server_private_key_path = srv_key_path.to_string_lossy().into_owned();
+    mtls.allowed_client_common_names = vec![String::from("admin-console")];
+
+    let server = Arc::new(MtlsManagementServer::new(
+        mtls,
+        60,
+        Box::new(KeyedSha256Verifier::new(secret.to_vec())),
+        backend,
+        coord,
+        beacon,
+    ));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let handle = {
+        let srv = server.clone();
+        let st = stop.clone();
+        std::thread::spawn(move || srv.serve_on_listener(listener, &st))
+    };
+
+    let now = current_unix_utc();
+    let env = build_and_sign_envelope(RemoteFleetCommand::QueryTelemetry, "ops", secret, now, 1);
+
+    // 1. No client certificate -> TLS handshake fails
+    assert!(send_signed_envelope_mtls(
+        &addr.to_string(),
+        "localhost",
+        &env,
+        ca_cert.pem().as_bytes(),
+        None,
+        None,
+        2,
+    )
+    .is_err());
+
+    // 2. Client certificate signed by untrusted CA -> TLS handshake fails
+    assert!(send_signed_envelope_mtls(
+        &addr.to_string(),
+        "localhost",
+        &env,
+        ca_cert.pem().as_bytes(),
+        Some(rogue_cli_cert.pem().as_bytes()),
+        Some(rogue_cli_key.serialize_pem().as_bytes()),
+        2,
+    )
+    .is_err());
+
+    stop.store(true, Ordering::SeqCst);
+    handle.join().unwrap();
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
