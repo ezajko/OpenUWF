@@ -96,3 +96,4 @@ Sign `openuwf.sys` with a local self-signed certificate (`New-SelfSignedCertific
 
 - [Microsoft WDK: Driver Verifier](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/driver-verifier)
 - [Microsoft WDK: Setting Up KDNET Network Kernel Debugging](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/setting-up-a-network-debugging-connection)
+- [OpenUWF Test Baseline & Risk Register](risk-register.md)

@@ -39,6 +39,7 @@ OpenUWF separates disk write redirection, policy orchestration, Win32 FFI, and u
 | **Administrators** | [Administrator Guide](docs/admin-guide.md) | `OpenUwfConfig`, `ouwfctl` reference, WMI (`root\openuwf`), `LockdownProfile` TOML |
 | **Developers** | [Developer Guide](docs/developer-guide.md) | Toolchains, safety boundaries, spec-first workflow, verification commands |
 | **Testing** | [Testing Guide](docs/testing-guide.md) | Offline host tests, Windows cross-build, QEMU/KVM Windows 11 + `Driver Verifier` lab |
+| **Risk & Coverage** | [Risk Register](docs/risk-register.md) | Automated test baseline, known gaps (`R-01`–`R-06`), and prioritized mitigations |
 | **Branding** | [Branding Specification](docs/branding.md) | SVG assets, tray icon states, CLI banner |
 | **Specifications** | [Specification Index](docs/specs/) | Subsystem specs `01`–`09`, [MOF Schema](mof/openuwf.mof), [ADRs](.agents/overview.md), [Roadmap](.agents/roadmap.md) |
 
