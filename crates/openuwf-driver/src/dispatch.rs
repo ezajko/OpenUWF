@@ -6,6 +6,7 @@
 use crate::cache::CacheError;
 use crate::device::{ControlDeviceExtension, ProtectionState, VolumeFilterExtension};
 use crate::radix::{SectorLba, BLOCK_SIZE, SECTORS_PER_BLOCK, SECTOR_SIZE};
+use core::sync::atomic::Ordering;
 use openuwf_protocol::ioctl::*;
 
 /// Windows `IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES` (used for `DeviceDsmAction_Trim` / UNMAP).
@@ -75,6 +76,25 @@ pub fn should_suppress_power_irp(
     state == ProtectionState::Frozen
         && minor_function == IRP_MN_SET_POWER
         && system_power_state == POWER_SYSTEM_HIBERNATE
+}
+
+/// Dispatches `IRP_MJ_POWER` arriving at a Volume Filter Device Object (FiDO) using a shared reference.
+///
+/// Rejects only `IRP_MN_SET_POWER` for `PowerSystemHibernate` while `Frozen`; sleep, shutdown,
+/// and query power IRPs pass through to preserve normal OS power transitions.
+pub fn dispatch_volume_power(
+    vol: &VolumeFilterExtension,
+    minor_function: u8,
+    system_power_state: u32,
+) -> DispatchAction {
+    if should_suppress_power_irp(vol.state, minor_function, system_power_state) {
+        DispatchAction::Complete {
+            status: STATUS_NOT_SUPPORTED,
+            information: 0,
+        }
+    } else {
+        DispatchAction::PassThrough
+    }
 }
 
 /// The resolution action determined by the dispatch engine.
@@ -390,7 +410,7 @@ pub fn dispatch_volume_filter<F, W, R>(
     starting_lba: SectorLba,
     sector_count: u64,
     buffer: &mut [u8],
-    mut base_fetcher: F,
+    base_fetcher: F,
     disk_writer: W,
     mut disk_reader: R,
 ) -> DispatchAction
@@ -401,16 +421,9 @@ where
 {
     match major_function {
         IrpMajorFunction::FlushBuffers => DispatchAction::PassThrough,
-        IrpMajorFunction::Power => {
-            if should_suppress_power_irp(vol.state, IRP_MN_SET_POWER, POWER_SYSTEM_HIBERNATE) {
-                DispatchAction::Complete {
-                    status: STATUS_NOT_SUPPORTED,
-                    information: 0,
-                }
-            } else {
-                DispatchAction::PassThrough
-            }
-        }
+        // Parameterless dispatch does not carry MinorFunction / SystemState; WDM callers must
+        // route IRP_MJ_POWER through `dispatch_volume_power` so only Hibernation is blocked.
+        IrpMajorFunction::Power => DispatchAction::PassThrough,
         IrpMajorFunction::Write => {
             vol.total_write_ops += 1;
 
@@ -418,6 +431,27 @@ where
                 || vol.is_passthrough_range(starting_lba.0, sector_count)
             {
                 return DispatchAction::PassThrough;
+            }
+
+            if sector_count == 0 {
+                return DispatchAction::Complete {
+                    status: STATUS_INVALID_PARAMETER,
+                    information: 0,
+                };
+            }
+            let extents = crate::radix::calculate_block_extents(starting_lba, sector_count);
+            if extents.is_empty() {
+                return DispatchAction::Complete {
+                    status: STATUS_INVALID_PARAMETER,
+                    information: 0,
+                };
+            }
+            let total_bytes: usize = extents.iter().map(|e| e.length).sum();
+            if buffer.len() < total_bytes {
+                return DispatchAction::Complete {
+                    status: STATUS_BUFFER_TOO_SMALL,
+                    information: 0,
+                };
             }
 
             // Redirect write to hybrid RAM/Disk overlay (CoW)
@@ -433,9 +467,13 @@ where
                     vol.redirected_write_ops += 1;
                     DispatchAction::Complete {
                         status: STATUS_SUCCESS,
-                        information: buffer.len(),
+                        information: total_bytes,
                     }
                 }
+                Err(CacheError::BufferTooSmall { .. }) => DispatchAction::Complete {
+                    status: STATUS_BUFFER_TOO_SMALL,
+                    information: 0,
+                },
                 Err(CacheError::CapacityExceeded { .. }) => {
                     // Fail-safe guard: reject writes with STATUS_DISK_FULL when overlay is exhausted
                     DispatchAction::Complete {
@@ -449,83 +487,115 @@ where
                 },
             }
         }
-        IrpMajorFunction::Read => {
-            vol.total_read_ops += 1;
+        IrpMajorFunction::Read => dispatch_volume_read(
+            vol,
+            starting_lba,
+            sector_count,
+            buffer,
+            base_fetcher,
+            disk_reader,
+        ),
+        _ => DispatchAction::PassThrough,
+    }
+}
 
-            if vol.state == ProtectionState::Thawed
-                || vol.is_passthrough_range(starting_lba.0, sector_count)
-            {
-                return DispatchAction::PassThrough;
-            }
+/// Dispatches `IRP_MJ_READ` using a shared `&VolumeFilterExtension` reference.
+///
+/// Uses the lockless `DirtyRegionBitmap` fast-path and concurrent shared shard locks,
+/// enabling multi-threaded read scaling without `&mut VolumeFilterExtension`.
+pub fn dispatch_volume_read<F, R>(
+    vol: &VolumeFilterExtension,
+    starting_lba: SectorLba,
+    sector_count: u64,
+    buffer: &mut [u8],
+    mut base_fetcher: F,
+    mut disk_reader: R,
+) -> DispatchAction
+where
+    F: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+    R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+{
+    vol.total_read_ops.fetch_add(1, Ordering::Relaxed);
 
-            let extents = crate::radix::calculate_block_extents(starting_lba, sector_count);
-            let total_bytes: usize = extents.iter().map(|e| e.length).sum();
-            if extents.is_empty() || buffer.len() < total_bytes {
-                return DispatchAction::PassThrough;
-            }
+    if vol.state == ProtectionState::Thawed
+        || vol.is_passthrough_range(starting_lba.0, sector_count)
+        || sector_count == 0
+    {
+        return DispatchAction::PassThrough;
+    }
 
-            // Lockless fast-path: if no coarse region in the read span was ever dirtied,
-            // pass straight through without acquiring any ShardedOverlayMap spinlock.
-            if let (Some(first), Some(last)) = (extents.first(), extents.last()) {
-                if vol
-                    .overlay_cache
-                    .is_block_range_clean(first.block_index, last.block_index)
-                {
-                    return DispatchAction::PassThrough;
-                }
-            }
+    let extents = crate::radix::calculate_block_extents(starting_lba, sector_count);
+    if extents.is_empty() {
+        return DispatchAction::Complete {
+            status: STATUS_INVALID_PARAMETER,
+            information: 0,
+        };
+    }
+    let total_bytes: usize = extents.iter().map(|e| e.length).sum();
+    if buffer.len() < total_bytes {
+        return DispatchAction::Complete {
+            status: STATUS_BUFFER_TOO_SMALL,
+            information: 0,
+        };
+    }
 
-            let mut any_hit = false;
-            let mut missed = alloc::vec::Vec::new();
-            let mut block_buf = [0u8; BLOCK_SIZE];
+    // Lockless fast-path: if no coarse region in the read span was ever dirtied,
+    // pass straight through without acquiring any ShardedOverlayMap spinlock.
+    if let (Some(first), Some(last)) = (extents.first(), extents.last()) {
+        if vol
+            .overlay_cache
+            .is_block_range_clean(first.block_index, last.block_index)
+        {
+            return DispatchAction::PassThrough;
+        }
+    }
 
-            for (idx, ext) in extents.iter().enumerate() {
-                match vol.overlay_cache.read_block(
-                    ext.block_index,
-                    &mut block_buf,
-                    &mut disk_reader,
-                ) {
-                    Ok(crate::cache::CacheLookup::HitRam)
-                    | Ok(crate::cache::CacheLookup::HitDisk { .. }) => {
-                        any_hit = true;
-                        buffer[ext.buffer_offset..ext.buffer_offset + ext.length].copy_from_slice(
-                            &block_buf[ext.block_offset..ext.block_offset + ext.length],
-                        );
-                    }
-                    Ok(crate::cache::CacheLookup::Miss) => {
-                        missed.push(idx);
-                    }
-                    Err(_) => {
-                        return DispatchAction::Complete {
-                            status: STATUS_IO_DEVICE_ERROR,
-                            information: 0,
-                        };
-                    }
-                }
-            }
+    let mut any_hit = false;
+    let mut missed = alloc::vec::Vec::new();
+    let mut block_buf = [0u8; BLOCK_SIZE];
 
-            if !any_hit {
-                return DispatchAction::PassThrough;
-            }
-
-            for idx in missed {
-                let ext = &extents[idx];
-                if base_fetcher(ext.block_index, &mut block_buf).is_err() {
-                    return DispatchAction::Complete {
-                        status: STATUS_IO_DEVICE_ERROR,
-                        information: 0,
-                    };
-                }
+    for (idx, ext) in extents.iter().enumerate() {
+        match vol
+            .overlay_cache
+            .read_block(ext.block_index, &mut block_buf, &mut disk_reader)
+        {
+            Ok(crate::cache::CacheLookup::HitRam)
+            | Ok(crate::cache::CacheLookup::HitDisk { .. }) => {
+                any_hit = true;
                 buffer[ext.buffer_offset..ext.buffer_offset + ext.length]
                     .copy_from_slice(&block_buf[ext.block_offset..ext.block_offset + ext.length]);
             }
-
-            DispatchAction::Complete {
-                status: STATUS_SUCCESS,
-                information: total_bytes,
+            Ok(crate::cache::CacheLookup::Miss) => {
+                missed.push(idx);
+            }
+            Err(_) => {
+                return DispatchAction::Complete {
+                    status: STATUS_IO_DEVICE_ERROR,
+                    information: 0,
+                };
             }
         }
-        _ => DispatchAction::PassThrough,
+    }
+
+    if !any_hit {
+        return DispatchAction::PassThrough;
+    }
+
+    for idx in missed {
+        let ext = &extents[idx];
+        if base_fetcher(ext.block_index, &mut block_buf).is_err() {
+            return DispatchAction::Complete {
+                status: STATUS_IO_DEVICE_ERROR,
+                information: 0,
+            };
+        }
+        buffer[ext.buffer_offset..ext.buffer_offset + ext.length]
+            .copy_from_slice(&block_buf[ext.block_offset..ext.block_offset + ext.length]);
+    }
+
+    DispatchAction::Complete {
+        status: STATUS_SUCCESS,
+        information: total_bytes,
     }
 }
 
@@ -804,24 +874,21 @@ mod tests {
         let mut vol = VolumeFilterExtension::new(2, core::ptr::null_mut());
         vol.freeze();
 
-        let mut dummy_buf = [0u8; 512];
-        let action = dispatch_volume_filter(
-            &mut vol,
-            IrpMajorFunction::Power,
-            SectorLba(0),
-            1,
-            &mut dummy_buf,
-            |_i, _b| Ok(()),
-            |_l, _b| Ok(()),
-            |_l, _b| Ok(()),
-        );
-
         assert_eq!(
-            action,
+            dispatch_volume_power(&vol, IRP_MN_SET_POWER, POWER_SYSTEM_HIBERNATE),
             DispatchAction::Complete {
                 status: STATUS_NOT_SUPPORTED,
                 information: 0,
             }
+        );
+        // S3 sleep and S5 shutdown must pass through while Frozen
+        assert_eq!(
+            dispatch_volume_power(&vol, IRP_MN_SET_POWER, 3),
+            DispatchAction::PassThrough
+        );
+        assert_eq!(
+            dispatch_volume_power(&vol, IRP_MN_SET_POWER, 6),
+            DispatchAction::PassThrough
         );
     }
 }

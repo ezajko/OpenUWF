@@ -1583,3 +1583,227 @@ fn test_volume_device_control_dsm_trim_routing_and_validation() {
         BLOCK_SIZE as u64
     );
 }
+
+#[test]
+fn test_sector_lba_overflow_protection() {
+    use openuwf_driver::radix::{calculate_block_extents, SectorLba, SECTOR_SIZE};
+
+    assert_eq!(
+        SectorLba(17).checked_to_byte_offset(),
+        Some(17 * SECTOR_SIZE as u64)
+    );
+    assert_eq!(SectorLba(u64::MAX).checked_to_byte_offset(), None);
+    assert_eq!(
+        SectorLba((u64::MAX / SECTOR_SIZE as u64) + 1).checked_to_byte_offset(),
+        None
+    );
+    // Saturating conversion never panics or wraps back to block 0 in release builds
+    assert_eq!(SectorLba(u64::MAX).to_byte_offset(), u64::MAX);
+    assert!(calculate_block_extents(SectorLba(u64::MAX), 8).is_empty());
+    assert!(calculate_block_extents(SectorLba((u64::MAX / SECTOR_SIZE as u64) - 2), 8).is_empty());
+}
+
+#[test]
+fn test_volume_write_bounds_empty_and_information_reporting() {
+    use openuwf_driver::cache::CacheError;
+    use openuwf_driver::device::VolumeFilterExtension;
+    use openuwf_driver::dispatch::{
+        dispatch_volume_filter, DispatchAction, IrpMajorFunction, STATUS_BUFFER_TOO_SMALL,
+        STATUS_INVALID_PARAMETER, STATUS_SUCCESS,
+    };
+    use openuwf_driver::radix::{SectorLba, SECTOR_SIZE};
+
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+    vol.freeze();
+
+    // 1. Zero-sector write while Frozen must be rejected, not silently completed as SUCCESS
+    let mut empty_buf = [];
+    assert_eq!(
+        dispatch_volume_filter(
+            &mut vol,
+            IrpMajorFunction::Write,
+            SectorLba(0),
+            0,
+            &mut empty_buf,
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_INVALID_PARAMETER,
+            information: 0,
+        }
+    );
+
+    // 2. Short buffer must return STATUS_BUFFER_TOO_SMALL instead of panicking in slice indexing
+    let mut short_buf = [0xAAu8; SECTOR_SIZE];
+    assert_eq!(
+        dispatch_volume_filter(
+            &mut vol,
+            IrpMajorFunction::Write,
+            SectorLba(0),
+            8,
+            &mut short_buf,
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_BUFFER_TOO_SMALL,
+            information: 0,
+        }
+    );
+    assert_eq!(
+        vol.overlay_cache.write_sectors(
+            SectorLba(0),
+            8,
+            &short_buf,
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            |_, _| Ok(())
+        ),
+        Err(CacheError::BufferTooSmall {
+            required: 8 * SECTOR_SIZE,
+            provided: SECTOR_SIZE,
+        })
+    );
+
+    // 3. Oversized MDL transfer buffer must report information == total_bytes (1024), not buffer.len() (4096)
+    let mut oversized_buf = [0x5Au8; 4096];
+    assert_eq!(
+        dispatch_volume_filter(
+            &mut vol,
+            IrpMajorFunction::Write,
+            SectorLba(16),
+            2,
+            &mut oversized_buf,
+            |_, b| {
+                b.fill(0x11);
+                Ok(())
+            },
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: 2 * SECTOR_SIZE,
+        }
+    );
+}
+
+#[test]
+fn test_volume_power_dispatch_blocks_only_set_hibernate() {
+    use openuwf_driver::device::VolumeFilterExtension;
+    use openuwf_driver::dispatch::{
+        dispatch_volume_filter, dispatch_volume_power, DispatchAction, IrpMajorFunction,
+        IRP_MN_SET_POWER, POWER_SYSTEM_HIBERNATE, STATUS_NOT_SUPPORTED,
+    };
+    use openuwf_driver::radix::SectorLba;
+
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+    vol.freeze();
+
+    // Only IRP_MN_SET_POWER + PowerSystemHibernate while Frozen is blocked
+    assert_eq!(
+        dispatch_volume_power(&vol, IRP_MN_SET_POWER, POWER_SYSTEM_HIBERNATE),
+        DispatchAction::Complete {
+            status: STATUS_NOT_SUPPORTED,
+            information: 0,
+        }
+    );
+    // S3 sleep (3), S5 shutdown (6), and QueryPower (0x03) must pass through
+    assert_eq!(
+        dispatch_volume_power(&vol, IRP_MN_SET_POWER, 3),
+        DispatchAction::PassThrough
+    );
+    assert_eq!(
+        dispatch_volume_power(&vol, IRP_MN_SET_POWER, 6),
+        DispatchAction::PassThrough
+    );
+    assert_eq!(
+        dispatch_volume_power(&vol, 0x03, POWER_SYSTEM_HIBERNATE),
+        DispatchAction::PassThrough
+    );
+
+    // Generic parameterless dispatch does not fabricate a Hibernate Power IRP
+    let mut dummy = [];
+    assert_eq!(
+        dispatch_volume_filter(
+            &mut vol,
+            IrpMajorFunction::Power,
+            SectorLba(0),
+            0,
+            &mut dummy,
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+        ),
+        DispatchAction::PassThrough
+    );
+
+    // Thawed volume allows Hibernate
+    vol.thaw(1);
+    assert_eq!(
+        dispatch_volume_power(&vol, IRP_MN_SET_POWER, POWER_SYSTEM_HIBERNATE),
+        DispatchAction::PassThrough
+    );
+}
+
+#[test]
+fn test_concurrent_shared_volume_reads_without_mut() {
+    use core::sync::atomic::Ordering;
+    use openuwf_driver::device::VolumeFilterExtension;
+    use openuwf_driver::dispatch::{dispatch_volume_read, DispatchAction, STATUS_SUCCESS};
+    use openuwf_driver::radix::{SectorLba, BLOCK_SIZE};
+    use std::sync::Arc;
+
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+    vol.freeze();
+    for blk in 0..8u64 {
+        let pattern = [(0xA0 + blk as u8); BLOCK_SIZE];
+        vol.overlay_cache
+            .write_block(blk, &pattern, |_, _| Ok(()))
+            .unwrap();
+    }
+
+    let shared_vol = Arc::new(vol);
+    let mut handles = Vec::new();
+    for tid in 0..4u64 {
+        let v = shared_vol.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut buf = [0u8; BLOCK_SIZE];
+            for iter in 0..50u64 {
+                let target_blk = (tid + iter) % 16;
+                let action = dispatch_volume_read(
+                    &v,
+                    SectorLba(target_blk * 8),
+                    8,
+                    &mut buf,
+                    |_, b| {
+                        b.fill(0x22);
+                        Ok(())
+                    },
+                    |_, _| Ok(()),
+                );
+                if target_blk < 8 {
+                    assert_eq!(
+                        action,
+                        DispatchAction::Complete {
+                            status: STATUS_SUCCESS,
+                            information: BLOCK_SIZE,
+                        }
+                    );
+                    assert_eq!(buf, [(0xA0 + target_blk as u8); BLOCK_SIZE]);
+                } else {
+                    assert_eq!(action, DispatchAction::PassThrough);
+                }
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    assert_eq!(shared_vol.total_read_ops.load(Ordering::Relaxed), 200);
+    assert!(shared_vol.overlay_cache.cache_hits() > 0);
+}

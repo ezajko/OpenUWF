@@ -10,6 +10,7 @@ use crate::radix::{
 };
 use crate::sharded_map::{ShardedOverlayMap, DEFAULT_SHARD_COUNT};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 use openuwf_protocol::ioctl::{
     OuwfOverlayConfigReq, OuwfOverlayStatsReply, OuwfSwapConfigReq, OuwfSwapExtentDescriptor,
     OUWF_PROTOCOL_MAGIC,
@@ -32,6 +33,10 @@ pub enum CacheError {
     },
     Radix(RadixError),
     InvalidExtent,
+    BufferTooSmall {
+        required: usize,
+        provided: usize,
+    },
     BaseFetchFailed,
     DiskIoFailed,
     Tier2NotConfigured,
@@ -160,9 +165,9 @@ pub struct OverlayCache {
     critical_reboot_pct: u32,
     overflow_drop_count: u64,
     total_writes: u64,
-    total_reads: u64,
-    cache_hits: u64,
-    cache_misses: u64,
+    total_reads: AtomicU64,
+    cache_hits: AtomicU64,
+    cache_misses: AtomicU64,
 }
 
 impl Default for OverlayCache {
@@ -195,9 +200,9 @@ impl OverlayCache {
             critical_reboot_pct,
             overflow_drop_count: 0,
             total_writes: 0,
-            total_reads: 0,
-            cache_hits: 0,
-            cache_misses: 0,
+            total_reads: AtomicU64::new(0),
+            cache_hits: AtomicU64::new(0),
+            cache_misses: AtomicU64::new(0),
         }
     }
 
@@ -380,7 +385,20 @@ impl OverlayCache {
         W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), CacheError>,
         R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
     {
+        if sector_count == 0 {
+            return Err(CacheError::InvalidExtent);
+        }
         let extents = calculate_block_extents(starting_lba, sector_count);
+        if extents.is_empty() {
+            return Err(CacheError::InvalidExtent);
+        }
+        let total_bytes: usize = extents.iter().map(|e| e.length).sum();
+        if buffer.len() < total_bytes {
+            return Err(CacheError::BufferTooSmall {
+                required: total_bytes,
+                provided: buffer.len(),
+            });
+        }
         for ext in extents {
             let slice = &buffer[ext.buffer_offset..ext.buffer_offset + ext.length];
             if ext.length == BLOCK_SIZE && ext.block_offset == 0 {
@@ -401,9 +419,9 @@ impl OverlayCache {
         Ok(())
     }
 
-    /// Reads a 4 KB block. Returns `CacheLookup::HitRam`, `HitDisk`, or `Miss`.
+    /// Reads a 4 KB block using shared lockless/reader-lock semantics.
     pub fn read_block<R>(
-        &mut self,
+        &self,
         block_index: u64,
         out_buffer: &mut [u8; BLOCK_SIZE],
         mut disk_reader: R,
@@ -411,22 +429,22 @@ impl OverlayCache {
     where
         R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
     {
-        self.total_reads += 1;
+        self.total_reads.fetch_add(1, Ordering::Relaxed);
 
         if let Some(lookup) = self.map.lookup_copy(block_index, out_buffer) {
             match lookup {
                 Err(()) => {
-                    self.cache_hits += 1;
+                    self.cache_hits.fetch_add(1, Ordering::Relaxed);
                     Ok(CacheLookup::HitRam)
                 }
                 Ok(physical_lba) => {
                     disk_reader(physical_lba, out_buffer)?;
-                    self.cache_hits += 1;
+                    self.cache_hits.fetch_add(1, Ordering::Relaxed);
                     Ok(CacheLookup::HitDisk { physical_lba })
                 }
             }
         } else {
-            self.cache_misses += 1;
+            self.cache_misses.fetch_add(1, Ordering::Relaxed);
             Ok(CacheLookup::Miss)
         }
     }
@@ -566,6 +584,18 @@ impl OverlayCache {
 
     pub fn max_bytes(&self) -> u64 {
         self.tier1_max_bytes + self.tier2_max_bytes
+    }
+
+    pub fn total_reads(&self) -> u64 {
+        self.total_reads.load(Ordering::Relaxed)
+    }
+
+    pub fn cache_hits(&self) -> u64 {
+        self.cache_hits.load(Ordering::Relaxed)
+    }
+
+    pub fn cache_misses(&self) -> u64 {
+        self.cache_misses.load(Ordering::Relaxed)
     }
 }
 

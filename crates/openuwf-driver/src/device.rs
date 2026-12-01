@@ -7,6 +7,7 @@ extern crate alloc;
 use crate::cache::{CacheError, OverlayCache};
 use crate::radix::SECTORS_PER_BLOCK;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 use openuwf_protocol::ioctl::{
     OuwfAntiTamperReq, OuwfBasicReply, OuwfBootSuperblock, OuwfExtentReq, OuwfOverlayConfigReq,
     OuwfOverlayStatsReply, OuwfSetStateReq, OuwfStatusReply, OuwfSwapConfigReq,
@@ -36,7 +37,7 @@ pub struct VolumeFilterExtension {
     pub thaw_reboots_remaining: u32,
     pub overlay_cache: OverlayCache,
     pub boot_superblock: Option<OuwfBootSuperblock>,
-    pub total_read_ops: u64,
+    pub total_read_ops: AtomicU64,
     pub total_write_ops: u64,
     pub redirected_write_ops: u64,
     pub passthrough_extents: Vec<PassthroughExtent>,
@@ -65,7 +66,7 @@ impl VolumeFilterExtension {
             thaw_reboots_remaining: 0,
             overlay_cache: OverlayCache::default(),
             boot_superblock: None,
-            total_read_ops: 0,
+            total_read_ops: AtomicU64::new(0),
             total_write_ops: 0,
             redirected_write_ops: 0,
             passthrough_extents: Vec::new(),
@@ -204,7 +205,7 @@ impl ControlDeviceExtension {
         let mut volume_mask = 0u32;
 
         for vol in &self.volumes {
-            total_reads += vol.total_read_ops;
+            total_reads += vol.total_read_ops.load(Ordering::Relaxed);
             total_writes += vol.total_write_ops;
             redirected_writes += vol.redirected_write_ops;
             if vol.state == ProtectionState::Frozen && vol.volume_index < 32 {

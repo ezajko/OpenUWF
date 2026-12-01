@@ -177,3 +177,7 @@ Every `unsafe` block in `crates/openuwf-driver` must follow this mandatory invar
 3. **Kernel Allocator & `// SAFETY:` Compliance:**
    - Production Windows builds use `ExAllocatePool2(POOL_FLAG_NON_PAGED, ..., 'FWUO')` (or `LOOKASIDE_LIST_EX`) and assert zero non-paged leaks on `DriverUnload`.
    - Every `unsafe` block in `crates/openuwf-driver` must carry the 4-point `// SAFETY:` template.
+4. **IRP Bounds Validation, Overflow Safety & Shared Concurrent Read Dispatch (2026-12-01 A-03):**
+   - `SectorLba::checked_to_byte_offset()` uses `u64::checked_mul(SECTOR_SIZE)` so extreme LBAs return `None` rather than wrapping in release or panicking in debug; `calculate_block_extents()` rejects overflowed start offsets and zero-sector ranges by returning an empty extent list.
+   - `IRP_MJ_WRITE` on a `Frozen` non-passthrough range MUST reject zero-sector or overflowed extents with `STATUS_INVALID_PARAMETER`, reject short MDL/transfer buffers (`buffer.len() < total_bytes`) with `STATUS_BUFFER_TOO_SMALL` (`CacheError::BufferTooSmall`), and report `IoStatus.Information = total_bytes` (never `buffer.len()`).
+   - `IRP_MJ_READ` (`dispatch_volume_read` / `OverlayCache::read_block`) operates on shared `&VolumeFilterExtension` / `&OverlayCache` references using `AtomicU64` read counters (`total_read_ops`, `total_reads`, `cache_hits`, `cache_misses`), allowing lockless `DirtyRegionBitmap` fast-path checks and concurrent shared-lock lookups across worker threads without requiring exclusive `&mut` access.

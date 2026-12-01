@@ -24,9 +24,9 @@ pub use cache::{CacheError, CacheLookup, OverlayCache, OverlayThresholdState, Sw
 pub use device::{ControlDeviceExtension, ProtectionState, VolumeFilterExtension};
 pub use dispatch::{
     dispatch_control_device, dispatch_volume_device_control, dispatch_volume_filter,
-    dispatch_volume_filter_with_ioctl, dispatch_volume_trim, DeviceDataSetRange,
-    DeviceManageDataSetAttributes, DispatchAction, IrpMajorFunction, DEVICE_DSM_ACTION_TRIM,
-    IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES,
+    dispatch_volume_filter_with_ioctl, dispatch_volume_power, dispatch_volume_read,
+    dispatch_volume_trim, DeviceDataSetRange, DeviceManageDataSetAttributes, DispatchAction,
+    IrpMajorFunction, DEVICE_DSM_ACTION_TRIM, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES,
 };
 pub use minifilter::{MinifilterDecision, MinifilterExclusionTable};
 pub use radix::{

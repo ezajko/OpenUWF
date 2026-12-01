@@ -55,8 +55,13 @@ impl SectorLba {
     }
 
     #[inline(always)]
+    pub const fn checked_to_byte_offset(self) -> Option<u64> {
+        self.0.checked_mul(SECTOR_SIZE as u64)
+    }
+
+    #[inline(always)]
     pub const fn to_byte_offset(self) -> u64 {
-        self.0 * (SECTOR_SIZE as u64)
+        self.0.saturating_mul(SECTOR_SIZE as u64)
     }
 }
 
@@ -84,7 +89,9 @@ pub fn calculate_block_extents(
     let Ok(total_bytes) = usize::try_from(total_bytes_u64) else {
         return alloc::vec::Vec::new();
     };
-    let start_byte = starting_lba.to_byte_offset();
+    let Some(start_byte) = starting_lba.checked_to_byte_offset() else {
+        return alloc::vec::Vec::new();
+    };
     let Some(end_byte) = start_byte.checked_add(total_bytes_u64) else {
         return alloc::vec::Vec::new();
     };

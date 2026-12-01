@@ -245,4 +245,4 @@ pub struct OuwfSwapConfigReq {
    - Tier 1 saturation actively evicts cold/LRU Tier 1 RAM blocks to Tier 2 swap (using `CacheSlot::spill_to_disk`) rather than only routing newly allocated blocks.
    - Note: `SL_OVERRIDE_VERIFY_VOLUME` does not bypass NTFS (the volume filter is already below `ntfs.sys`); swap file must be pinned/unfragmented and protected from `defrag`/TRIM by the Minifilter layer (ADR-013).
 4. **Scoped `IRP_MJ_POWER` Hibernation Suppression:**
-   - `IRP_MJ_POWER` rejects **only** `IRP_MN_SET_POWER` when `SystemState == PowerSystemHibernate` while Frozen (`STATUS_NOT_SUPPORTED`). All other Power IRPs (display/idle/shutdown) pass through normally.
+   - `dispatch_volume_power(&VolumeFilterExtension, minor_function, system_power_state)` rejects **only** `IRP_MN_SET_POWER` when `SystemState == PowerSystemHibernate` while `Frozen` (`STATUS_NOT_SUPPORTED`). All other Power IRPs (`PowerSystemSleeping3`, `PowerSystemShutdown`, `IRP_MN_QUERY_POWER`, etc.) and any `Power` IRP forwarded through parameterless generic dispatchers return `PassThrough` normally without hardcoding `IRP_MN_SET_POWER` / `POWER_SYSTEM_HIBERNATE`.

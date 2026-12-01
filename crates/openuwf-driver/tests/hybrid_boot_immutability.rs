@@ -220,17 +220,12 @@ fn test_hybrid_overlay_spillover_and_hibernation_suppression() {
     );
     assert_eq!(r_act_clean, DispatchAction::PassThrough);
 
-    // 5. Intercept Power IRP: Hibernation must be rejected to suppress Fast Startup leakage
-    let mut power_dummy = [0u8; 512];
-    let power_act = dispatch_volume_filter(
-        &mut fido,
-        IrpMajorFunction::Power,
-        SectorLba(0),
-        1,
-        &mut power_dummy,
-        |i, b| hw.read_volume_block(i, b),
-        |l, b| hw.write_swap_block(l, b),
-        |l, b| hw.read_swap_block(l, b),
+    // 5. Intercept Power IRP: Hibernation must be rejected to suppress Fast Startup leakage,
+    // while non-hibernate power states pass through cleanly.
+    let power_act = openuwf_driver::dispatch_volume_power(
+        &fido,
+        openuwf_driver::dispatch::IRP_MN_SET_POWER,
+        openuwf_driver::dispatch::POWER_SYSTEM_HIBERNATE,
     );
     assert_eq!(
         power_act,
@@ -238,6 +233,10 @@ fn test_hybrid_overlay_spillover_and_hibernation_suppression() {
             status: STATUS_NOT_SUPPORTED,
             information: 0,
         }
+    );
+    assert_eq!(
+        openuwf_driver::dispatch_volume_power(&fido, openuwf_driver::dispatch::IRP_MN_SET_POWER, 3,),
+        DispatchAction::PassThrough
     );
 
     // 6. Instant Rollback restores 100% pristine disk state
