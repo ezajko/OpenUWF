@@ -136,6 +136,7 @@ pub enum SlotLocation {
 pub struct CacheSlot {
     pub location: SlotLocation,
     pub is_dirty: bool,
+    pub generation: u64,
 }
 
 impl core::fmt::Debug for CacheSlot {
@@ -145,6 +146,7 @@ impl core::fmt::Debug for CacheSlot {
                 .debug_struct("CacheSlot")
                 .field("location", &"Tier1Ram")
                 .field("is_dirty", &self.is_dirty)
+                .field("generation", &self.generation)
                 .field("size", &BLOCK_SIZE)
                 .finish(),
             SlotLocation::Tier2Disk { physical_lba } => f
@@ -152,6 +154,7 @@ impl core::fmt::Debug for CacheSlot {
                 .field("location", &"Tier2Disk")
                 .field("physical_lba", physical_lba)
                 .field("is_dirty", &self.is_dirty)
+                .field("generation", &self.generation)
                 .finish(),
         }
     }
@@ -175,6 +178,7 @@ impl CacheSlot {
         Self {
             location: SlotLocation::Tier1Ram(data),
             is_dirty: true,
+            generation: 0,
         }
     }
 
@@ -182,6 +186,7 @@ impl CacheSlot {
         Self {
             location: SlotLocation::Tier2Disk { physical_lba },
             is_dirty: true,
+            generation: 0,
         }
     }
 
@@ -213,6 +218,7 @@ impl CacheSlot {
             ALLOCATED_NONPAGED_BYTES.fetch_sub(BLOCK_SIZE, Ordering::SeqCst);
         }
         self.location = SlotLocation::Tier2Disk { physical_lba };
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -468,13 +474,13 @@ impl ArtNode256 {
 }
 
 // -----------------------------------------------------------------------------
-// Key Search Helpers (with SIMD acceleration on x86_64)
+// Key Search Helpers (Scalar Ring-0 Safe per Spec 07 §8.3)
 // -----------------------------------------------------------------------------
 
 #[inline(always)]
 fn search_node4(keys: &[u8; 4], count: usize, target: u8) -> Option<usize> {
-    for i in 0..count {
-        if keys[i] == target {
+    for (i, &k) in keys.iter().take(count).enumerate() {
+        if k == target {
             return Some(i);
         }
     }
@@ -483,39 +489,12 @@ fn search_node4(keys: &[u8; 4], count: usize, target: u8) -> Option<usize> {
 
 #[inline(always)]
 fn search_node16(keys: &[u8; 16], count: usize, target: u8) -> Option<usize> {
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        // SAFETY:
-        // 1. Pointer Validity: `keys` is a valid 16-byte aligned buffer.
-        // 2. IRQL Level: IRQL <= DISPATCH_LEVEL in kernel non-paged memory; XMM register state is preserved.
-        // 3. Thread Synchronization: Immutable key slice traversal.
-        // 4. Memory Ownership: Borrowed from ArtNode16.
-        use core::arch::x86_64::*;
-        let key_vector = _mm_loadu_si128(keys.as_ptr() as *const __m128i);
-        let target_vector = _mm_set1_epi8(target as i8);
-        let cmp = _mm_cmpeq_epi8(key_vector, target_vector);
-        let mask = _mm_movemask_epi8(cmp) as u32;
-        let valid_mask = if count >= 16 {
-            0xFFFF
-        } else {
-            (1u32 << count) - 1
-        };
-        let matched = mask & valid_mask;
-        if matched != 0 {
-            Some(matched.trailing_zeros() as usize)
-        } else {
-            None
+    for (i, &k) in keys.iter().take(count.min(16)).enumerate() {
+        if k == target {
+            return Some(i);
         }
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        for i in 0..count {
-            if keys[i] == target {
-                return Some(i);
-            }
-        }
-        None
-    }
+    None
 }
 
 #[inline(always)]
@@ -532,6 +511,9 @@ fn search_node48(child_index: &[u8; 256], target: u8) -> Option<usize> {
 // Safe Memory Reclamation (SMR) & Deallocation Pipeline
 // -----------------------------------------------------------------------------
 
+/// # Safety
+/// - `tagged_val` must be 0 or an unlinked tagged ART node/leaf pointer allocated by this module.
+/// - Caller must hold exclusive ownership (zero active concurrent readers).
 unsafe fn free_art_subtree(tagged_val: usize) {
     if (tagged_val & PTR_MASK) == 0 {
         return;
@@ -604,8 +586,38 @@ unsafe fn free_art_subtree(tagged_val: usize) {
     }
 }
 
+/// Frees an individual node or leaf structure without recursing into children.
+///
+/// # Safety
+/// - `tagged` must be a retired, unlinked `ArtLeaf` (`TAG_LEAF`) or internal `ArtNode*` pointer.
+/// - Caller must guarantee `active_readers == 0` and single-threaded reclamation.
+unsafe fn free_retired_entry(tagged: usize) {
+    if (tagged & TAG_LEAF) != 0 {
+        let leaf_ptr = (tagged & PTR_MASK) as *mut ArtLeaf;
+        let size = core::mem::size_of::<ArtLeaf>();
+        ALLOCATED_NONPAGED_BYTES.fetch_sub(size, Ordering::SeqCst);
+        // SAFETY:
+        // 1. Pointer Validity: `leaf_ptr` was allocated via `ArtLeaf::new` (`Box::into_raw`).
+        // 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
+        // 3. Thread Synchronization: Unlinked from tree and `active_readers == 0`.
+        // 4. Memory Ownership: Retakes exclusive ownership of the retired `ArtLeaf` once.
+        drop(Box::from_raw(leaf_ptr));
+        return;
+    }
+    free_single_node((tagged & PTR_MASK) as *mut u8);
+}
+
 /// Frees an individual node structure without recursing into children (used during node growth).
+///
+/// # Safety
+/// - `node_ptr` must be a valid pointer to an unlinked internal ART node with matching `node_type`.
+/// - Caller must guarantee zero live readers accessing `node_ptr`.
 unsafe fn free_single_node(node_ptr: *mut u8) {
+    // SAFETY:
+    // 1. Pointer Validity: `node_ptr` is a live aligned internal ART node allocated via `Box::into_raw`.
+    // 2. IRQL Level: IRQL <= DISPATCH_LEVEL in kernel non-paged memory.
+    // 3. Thread Synchronization: Node has been unlinked and `active_readers == 0`.
+    // 4. Memory Ownership: Header read precedes matching `Box::from_raw` reclamation below.
     let header = &*(node_ptr as *const ArtNodeHeader);
     match header.node_type {
         ArtNodeType::Node4 => {
@@ -644,15 +656,22 @@ pub enum RadixError {
 struct RetiredNodes(core::cell::UnsafeCell<alloc::vec::Vec<usize>>);
 
 // SAFETY:
-// 1. Pointer Validity: Stores raw node addresses as `usize` until `free_single_node`.
+// 1. Pointer Validity: Stores raw node/leaf tagged addresses as `usize` until `free_retired_entry`.
 // 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
 // 3. Thread Synchronization: Accesses are serialized by `RadixTree::writer_lock` or `&mut self`.
 // 4. Memory Ownership: Owned exclusively by `RadixTree` and drained once per pointer.
 unsafe impl Send for RetiredNodes {}
-// SAFETY: Same invariants as `Send`; `writer_lock` guarantees exclusive access across threads.
+// SAFETY:
+// 1. Pointer Validity: Internal `UnsafeCell<Vec<usize>>` holds retired node addresses owned by the tree.
+// 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
+// 3. Thread Synchronization: `writer_lock` or `&mut self` guarantees exclusive access across threads.
+// 4. Memory Ownership: Elements are freed once via `free_retired_entry` when `active_readers == 0`.
 unsafe impl Sync for RetiredNodes {}
 
-/// Lock-Free Adaptive Radix Tree translation table.
+/// Lock-Free Adaptive Radix Tree translation table (Quarantined Legacy Experimental Engine).
+///
+/// Deprecated for Ring 0 production per Spec 07 §8 (Revised ADR-009); use `ShardedOverlayMap`.
+#[deprecated(note = "Legacy pre-ADR-009 ART; superseded in Ring 0 production by ShardedOverlayMap")]
 pub struct RadixTree {
     root: AtomicTaggedPtr,
     dirty_count: AtomicUsize,
@@ -672,18 +691,21 @@ impl Drop for ReadGuard<'_> {
     }
 }
 
+#[allow(deprecated)]
 impl Default for RadixTree {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[allow(deprecated)]
 impl Drop for RadixTree {
     fn drop(&mut self) {
         self.clear();
     }
 }
 
+#[allow(deprecated)]
 impl RadixTree {
     /// Creates a new Arctic Lock-Free ART supporting the entire 64-bit sparse address space.
     pub fn new() -> Self {
@@ -703,19 +725,19 @@ impl RadixTree {
         }
     }
 
-    /// Reclaims retired internal nodes only when no concurrent `get()` readers are active.
+    /// Reclaims retired internal nodes and overwritten leaves when no concurrent readers are active.
     fn try_reclaim_retired(&self) {
         if self.active_readers.load(Ordering::Acquire) == 0 {
             // SAFETY:
-            // 1. Pointer Validity: Pointers in `retired_nodes` were allocated as ART internal nodes.
+            // 1. Pointer Validity: Tagged pointers in `retired_nodes` were allocated as ART nodes or leaves.
             // 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
             // 3. Thread Synchronization: `writer_lock` is held and `active_readers == 0`.
-            // 4. Memory Ownership: Nodes were unlinked prior to retirement and are freed once.
+            // 4. Memory Ownership: Entries were unlinked prior to retirement and are freed once.
             unsafe {
                 let retired = &mut *self.retired_nodes.0.get();
                 let count = retired.len();
                 for addr in retired.drain(..) {
-                    free_single_node(addr as *mut u8);
+                    free_retired_entry(addr);
                 }
                 if count > 0 {
                     self.reclaimed_retired_count
@@ -728,7 +750,11 @@ impl RadixTree {
     /// Returns the count of retired internal nodes awaiting reclamation.
     pub fn pending_retired_count(&self) -> usize {
         self.acquire_writer_lock();
-        // SAFETY: `writer_lock` serializes access to `retired_nodes`.
+        // SAFETY:
+        // 1. Pointer Validity: `retired_nodes` points to a valid initialized `Vec<usize>`.
+        // 2. IRQL Level: IRQL <= DISPATCH_LEVEL.
+        // 3. Thread Synchronization: `writer_lock` serializes access to `retired_nodes`.
+        // 4. Memory Ownership: Borrow does not outlive the `writer_lock` guard.
         let len = unsafe { (*self.retired_nodes.0.get()).len() };
         self.release_writer_lock();
         len
@@ -830,21 +856,41 @@ impl RadixTree {
             let key_byte = key_bytes[depth];
             let next_child = match header.node_type {
                 ArtNodeType::Node4 => {
+                    // SAFETY:
+                    // 1. Pointer Validity: `header.node_type` verified `Node4`; `node_ptr` is aligned and live.
+                    // 2. Alignment: `ArtNode4` layout starts with `ArtNodeHeader`.
+                    // 3. Thread Synchronization: `ReadGuard` holds `active_readers > 0` preventing reclamation.
+                    // 4. Memory Ownership: Shared immutable borrow ends at return of `next_child`.
                     let n = unsafe { &*(node_ptr as *const ArtNode4) };
                     search_node4(&n.keys, n.header.count as usize, key_byte)
                         .map(|idx| n.children[idx].load(Ordering::Acquire))
                 }
                 ArtNodeType::Node16 => {
+                    // SAFETY:
+                    // 1. Pointer Validity: `header.node_type` verified `Node16`; `node_ptr` is aligned and live.
+                    // 2. Alignment: `ArtNode16` layout starts with `ArtNodeHeader`.
+                    // 3. Thread Synchronization: `ReadGuard` holds `active_readers > 0` preventing reclamation.
+                    // 4. Memory Ownership: Shared immutable borrow ends at return of `next_child`.
                     let n = unsafe { &*(node_ptr as *const ArtNode16) };
                     search_node16(&n.keys, n.header.count as usize, key_byte)
                         .map(|idx| n.children[idx].load(Ordering::Acquire))
                 }
                 ArtNodeType::Node48 => {
+                    // SAFETY:
+                    // 1. Pointer Validity: `header.node_type` verified `Node48`; `node_ptr` is aligned and live.
+                    // 2. Alignment: `ArtNode48` layout starts with `ArtNodeHeader`.
+                    // 3. Thread Synchronization: `ReadGuard` holds `active_readers > 0` preventing reclamation.
+                    // 4. Memory Ownership: Shared immutable borrow ends at return of `next_child`.
                     let n = unsafe { &*(node_ptr as *const ArtNode48) };
                     search_node48(&n.child_index, key_byte)
                         .map(|idx| n.children[idx].load(Ordering::Acquire))
                 }
                 ArtNodeType::Node256 => {
+                    // SAFETY:
+                    // 1. Pointer Validity: `header.node_type` verified `Node256`; `node_ptr` is aligned and live.
+                    // 2. Alignment: `ArtNode256` layout starts with `ArtNodeHeader`.
+                    // 3. Thread Synchronization: `ReadGuard` holds `active_readers > 0` preventing reclamation.
+                    // 4. Memory Ownership: Shared immutable borrow ends at return of `next_child`.
                     let n = unsafe { &*(node_ptr as *const ArtNode256) };
                     let val = n.children[key_byte as usize].load(Ordering::Acquire);
                     if (val & PTR_MASK) != 0 {
@@ -901,6 +947,11 @@ impl RadixTree {
             }
 
             let node_ptr = (curr_tagged & PTR_MASK) as *mut u8;
+            // SAFETY:
+            // 1. Pointer Validity: `node_ptr` is a valid non-null ART internal node in `RadixTree`.
+            // 2. Alignment: All ART nodes share `#[repr(C)]` `ArtNodeHeader` at offset 0.
+            // 3. Thread Synchronization: Exclusive `&mut self` guarantees no concurrent writers or readers.
+            // 4. Memory Ownership: Shared header borrow ends before casting to concrete node type below.
             let header = unsafe { &*(node_ptr as *const ArtNodeHeader) };
 
             let prefix_len = header.prefix_len as usize;
@@ -922,21 +973,41 @@ impl RadixTree {
             let key_byte = key_bytes[depth];
             let next_child = match header.node_type {
                 ArtNodeType::Node4 => {
+                    // SAFETY:
+                    // 1. Pointer Validity: `header.node_type` verified `Node4`.
+                    // 2. Alignment: `ArtNode4` is properly aligned.
+                    // 3. Thread Synchronization: Exclusive `&mut self` access.
+                    // 4. Memory Ownership: Borrow ends immediately after child slot read.
                     let n = unsafe { &mut *(node_ptr as *mut ArtNode4) };
                     search_node4(&n.keys, n.header.count as usize, key_byte)
                         .map(|idx| n.children[idx].load(Ordering::Acquire))
                 }
                 ArtNodeType::Node16 => {
+                    // SAFETY:
+                    // 1. Pointer Validity: `header.node_type` verified `Node16`.
+                    // 2. Alignment: `ArtNode16` is properly aligned.
+                    // 3. Thread Synchronization: Exclusive `&mut self` access.
+                    // 4. Memory Ownership: Borrow ends immediately after child slot read.
                     let n = unsafe { &mut *(node_ptr as *mut ArtNode16) };
                     search_node16(&n.keys, n.header.count as usize, key_byte)
                         .map(|idx| n.children[idx].load(Ordering::Acquire))
                 }
                 ArtNodeType::Node48 => {
+                    // SAFETY:
+                    // 1. Pointer Validity: `header.node_type` verified `Node48`.
+                    // 2. Alignment: `ArtNode48` is properly aligned.
+                    // 3. Thread Synchronization: Exclusive `&mut self` access.
+                    // 4. Memory Ownership: Borrow ends immediately after child slot read.
                     let n = unsafe { &mut *(node_ptr as *mut ArtNode48) };
                     search_node48(&n.child_index, key_byte)
                         .map(|idx| n.children[idx].load(Ordering::Acquire))
                 }
                 ArtNodeType::Node256 => {
+                    // SAFETY:
+                    // 1. Pointer Validity: `header.node_type` verified `Node256`.
+                    // 2. Alignment: `ArtNode256` is properly aligned.
+                    // 3. Thread Synchronization: Exclusive `&mut self` access.
+                    // 4. Memory Ownership: Borrow ends immediately after child slot read.
                     let n = unsafe { &mut *(node_ptr as *mut ArtNode256) };
                     let val = n.children[key_byte as usize].load(Ordering::Acquire);
                     if (val & PTR_MASK) != 0 {
@@ -1004,9 +1075,20 @@ impl RadixTree {
             // 2. IRQL Level: IRQL <= DISPATCH_LEVEL in non-paged pool memory.
             // 3. Thread Synchronization: Protected by writer lock.
             // 4. Memory Ownership: Owned by tree.
-            let root_leaf = unsafe { &mut *root_leaf_ptr };
+            let root_leaf = unsafe { &*root_leaf_ptr };
             if root_leaf.block_index == block_index {
-                root_leaf.slot = slot;
+                let new_leaf = ArtLeaf::new(block_index, slot);
+                let new_leaf_raw = Box::into_raw(new_leaf);
+                self.root
+                    .store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Release);
+                // SAFETY:
+                // 1. Pointer Validity: `root_val` is a live retired leaf pointer unlinked from `self.root`.
+                // 2. Alignment: `Vec<usize>` alignment holds.
+                // 3. Thread Synchronization: Protected by `writer_lock`.
+                // 4. Memory Ownership: Freed once via `try_reclaim_retired` when `active_readers == 0`.
+                unsafe {
+                    (*self.retired_nodes.0.get()).push(root_val);
+                }
                 return Ok(());
             }
 
@@ -1050,6 +1132,11 @@ impl RadixTree {
 
         loop {
             let node_ptr = (curr_tagged & PTR_MASK) as *mut u8;
+            // SAFETY:
+            // 1. Pointer Validity: `node_ptr` points to a valid live ART node in `RadixTree`.
+            // 2. Alignment: `ArtNodeHeader` is at offset 0 of every ART node struct.
+            // 3. Thread Synchronization: Serialized against other writers by `writer_lock`.
+            // 4. Memory Ownership: Owned by `RadixTree` until retired/freed on clear.
             let header = unsafe { &mut *(node_ptr as *mut ArtNodeHeader) };
             let prefix_len = header.prefix_len as usize;
 
@@ -1095,7 +1182,11 @@ impl RadixTree {
                 split_node.header.count = 2;
 
                 let split_node_raw = Box::into_raw(split_node);
-                // Swing parent pointer to new split node
+                // SAFETY:
+                // 1. Pointer Validity: `parent_slot` points to `self.root` or a live parent node's child array.
+                // 2. Alignment: `AtomicTaggedPtr` alignment is 8 bytes.
+                // 3. Thread Synchronization: Atomic release store under `writer_lock` publishes `split_node_raw`.
+                // 4. Memory Ownership: Transfers ownership of `split_node_raw` into tree.
                 unsafe {
                     (*parent_slot).store(split_node_raw as usize, Ordering::Release);
                 }
@@ -1109,15 +1200,30 @@ impl RadixTree {
             }
 
             let key_byte = key_bytes[depth];
+            // SAFETY:
+            // 1. Pointer Validity: `node_ptr` points to a valid internal node matching `header.node_type`.
+            // 2. Alignment: `ArtNode*` alignment holds.
+            // 3. Thread Synchronization: Serialized by `writer_lock`.
+            // 4. Memory Ownership: Returned pointer points inside live `node_ptr` allocation.
             let child_slot = unsafe { get_child_slot_ptr(node_ptr, key_byte) };
 
             match child_slot {
                 Some(slot_ptr) => {
+                    // SAFETY:
+                    // 1. Pointer Validity: `slot_ptr` came from `get_child_slot_ptr` on live `node_ptr`.
+                    // 2. Alignment: `AtomicTaggedPtr` alignment is 8 bytes.
+                    // 3. Thread Synchronization: Atomic acquire load reads current child tagged pointer.
+                    // 4. Memory Ownership: Shared atomic reference for load only.
                     let child_val = unsafe { (*slot_ptr).load(Ordering::Acquire) };
                     if (child_val & PTR_MASK) == 0 {
                         // Empty slot in existing node -> store leaf directly
                         let new_leaf = ArtLeaf::new(block_index, slot);
                         let new_leaf_raw = Box::into_raw(new_leaf);
+                        // SAFETY:
+                        // 1. Pointer Validity: `slot_ptr` is a valid empty slot on live `node_ptr`.
+                        // 2. Alignment: `AtomicTaggedPtr` is 8-byte aligned.
+                        // 3. Thread Synchronization: Atomic release store publishes initialized leaf.
+                        // 4. Memory Ownership: `RadixTree` owns `new_leaf_raw`.
                         unsafe {
                             (*slot_ptr)
                                 .store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Release);
@@ -1127,10 +1233,26 @@ impl RadixTree {
                     }
 
                     if (child_val & TAG_LEAF) != 0 {
-                        let child_leaf_ptr = (child_val & PTR_MASK) as *mut ArtLeaf;
-                        let child_leaf = unsafe { &mut *child_leaf_ptr };
+                        let child_leaf_ptr = (child_val & PTR_MASK) as *const ArtLeaf;
+                        // SAFETY:
+                        // 1. Pointer Validity: `child_val` has `TAG_LEAF` and non-zero aligned pointer.
+                        // 2. Alignment: `ArtLeaf` is 16-byte aligned.
+                        // 3. Thread Synchronization: Read under `writer_lock`; replaced via atomic swap on match.
+                        // 4. Memory Ownership: Old leaf is retired into `retired_nodes` rather than overwritten in-place.
+                        let child_leaf = unsafe { &*child_leaf_ptr };
                         if child_leaf.block_index == block_index {
-                            child_leaf.slot = slot;
+                            let new_leaf = ArtLeaf::new(block_index, slot);
+                            let new_leaf_raw = Box::into_raw(new_leaf);
+                            // SAFETY:
+                            // 1. Pointer Validity: `slot_ptr` and `retired_nodes` are valid under `writer_lock`.
+                            // 2. Alignment: `AtomicTaggedPtr` and `Vec<usize>` alignment hold.
+                            // 3. Thread Synchronization: Atomic release store publishes replacement leaf.
+                            // 4. Memory Ownership: Old `child_val` is retired and freed only after `active_readers == 0`.
+                            unsafe {
+                                (*slot_ptr)
+                                    .store((new_leaf_raw as usize) | TAG_LEAF, Ordering::Release);
+                                (*self.retired_nodes.0.get()).push(child_val);
+                            }
                             return Ok(());
                         }
 
@@ -1168,6 +1290,11 @@ impl RadixTree {
                         new_child_node.header.count = 2;
 
                         let new_child_raw = Box::into_raw(new_child_node);
+                        // SAFETY:
+                        // 1. Pointer Validity: `slot_ptr` points to a valid `AtomicTaggedPtr` child slot.
+                        // 2. Alignment: `AtomicTaggedPtr` alignment is 8 bytes.
+                        // 3. Thread Synchronization: Atomic release store under `writer_lock` publishes `new_child_raw`.
+                        // 4. Memory Ownership: Old leaf remains referenced inside `new_child_node`.
                         unsafe {
                             (*slot_ptr).store(new_child_raw as usize, Ordering::Release);
                         }
@@ -1186,9 +1313,19 @@ impl RadixTree {
                     let new_leaf_raw = Box::into_raw(new_leaf);
                     let leaf_tagged = (new_leaf_raw as usize) | TAG_LEAF;
 
+                    // SAFETY:
+                    // 1. Pointer Validity: `node_ptr` is a full live internal node (`Node4`/`Node16`/`Node48`).
+                    // 2. Alignment: `ArtNode*` alignment holds.
+                    // 3. Thread Synchronization: Serialized by `writer_lock`; clones children into new larger node.
+                    // 4. Memory Ownership: Old `node_ptr` is immediately retired to `retired_nodes` below.
                     let new_node_tagged =
                         unsafe { grow_and_insert_node(node_ptr, key_byte, leaf_tagged) };
 
+                    // SAFETY:
+                    // 1. Pointer Validity: `parent_slot` and `retired_nodes` are valid live allocations.
+                    // 2. Alignment: `AtomicTaggedPtr` and `Vec<usize>` alignment hold.
+                    // 3. Thread Synchronization: Release store publishes grown node before retiring `node_ptr`.
+                    // 4. Memory Ownership: `node_ptr` is freed via `try_reclaim_retired` once `active_readers == 0`.
                     unsafe {
                         (*parent_slot).store(new_node_tagged, Ordering::Release);
                         (*self.retired_nodes.0.get()).push(node_ptr as usize);
@@ -1217,12 +1354,16 @@ impl RadixTree {
             }
         }
 
-        // SAFETY: Exclusive `&mut self` guarantees zero active readers; drain any retired nodes.
+        // SAFETY:
+        // 1. Pointer Validity: All entries in `retired_nodes` are valid retired ART nodes/leaves.
+        // 2. Alignment: `Vec<usize>` alignment holds.
+        // 3. Thread Synchronization: Exclusive `&mut self` guarantees zero active readers.
+        // 4. Memory Ownership: Drains and deallocates every remaining retired pointer once.
         unsafe {
             let retired = &mut *self.retired_nodes.0.get();
             let count = retired.len();
             for addr in retired.drain(..) {
-                free_single_node(addr as *mut u8);
+                free_retired_entry(addr);
             }
             if count > 0 {
                 self.reclaimed_retired_count
@@ -1236,6 +1377,9 @@ impl RadixTree {
 // Node Growth & Traversal Helpers
 // -----------------------------------------------------------------------------
 
+/// # Safety
+/// - `node_ptr` must be a valid aligned pointer to an `ArtNode*` initialized with matching `ArtNodeHeader`.
+/// - Caller must hold exclusive writer synchronization (`writer_lock`).
 unsafe fn get_child_slot_ptr(node_ptr: *mut u8, key_byte: u8) -> Option<*const AtomicTaggedPtr> {
     let header = &mut *(node_ptr as *mut ArtNodeHeader);
     match header.node_type {
@@ -1285,6 +1429,9 @@ unsafe fn get_child_slot_ptr(node_ptr: *mut u8, key_byte: u8) -> Option<*const A
     }
 }
 
+/// # Safety
+/// - `node_ptr` must be a valid pointer to a full `Node4`, `Node16`, or `Node48` with `ArtNodeHeader`.
+/// - Caller must hold exclusive writer synchronization (`writer_lock`).
 unsafe fn grow_and_insert_node(node_ptr: *mut u8, key_byte: u8, new_child: usize) -> usize {
     let header = &*(node_ptr as *const ArtNodeHeader);
     match header.node_type {
@@ -1344,6 +1491,7 @@ unsafe fn grow_and_insert_node(node_ptr: *mut u8, key_byte: u8, new_child: usize
 // -----------------------------------------------------------------------------
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 

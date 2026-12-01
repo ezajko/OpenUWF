@@ -205,6 +205,11 @@ pub fn dispatch_control_device(
                         }
                     };
                     let stats = cdo.get_overlay_stats();
+                    // SAFETY:
+                    // 1. Pointer Validity: `stats` is a live stack-allocated `OuwfOverlayStatsReply`.
+                    // 2. Alignment: Byte slice (`u8`) requires alignment 1.
+                    // 3. Thread Synchronization: Shared borrow of local `stats`.
+                    // 4. Memory Ownership: Slice does not outlive `stats` before copying into `out`.
                     let slice = unsafe {
                         core::slice::from_raw_parts(
                             &stats as *const OuwfOverlayStatsReply as *const u8,
@@ -321,6 +326,11 @@ pub fn dispatch_control_device(
                         }
                     };
                     if let Some(sb) = cdo.get_superblock() {
+                        // SAFETY:
+                        // 1. Pointer Validity: `sb` is a live stack-allocated `OuwfBootSuperblock`.
+                        // 2. Alignment: Byte slice (`u8`) requires alignment 1.
+                        // 3. Thread Synchronization: Shared borrow of local `sb`.
+                        // 4. Memory Ownership: Slice does not outlive `sb` before copying into `out`.
                         let slice = unsafe {
                             core::slice::from_raw_parts(
                                 &sb as *const OuwfBootSuperblock as *const u8,
@@ -768,7 +778,7 @@ mod tests {
             } => {
                 assert_eq!(status, STATUS_SUCCESS);
                 assert_eq!(information, 64);
-                let reply = unsafe { &*(out_buf.as_ptr() as *const OuwfStatusReply) };
+                let reply = read_unaligned_struct::<OuwfStatusReply>(&out_buf).unwrap();
                 assert_eq!(reply.magic, OUWF_PROTOCOL_MAGIC);
                 assert_eq!(reply.is_active, 1);
             }

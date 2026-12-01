@@ -30,12 +30,12 @@ pub struct UNICODE_STRING {
     pub buffer: *mut u16,
 }
 
-/// Microsoft WDK DEVICE_OBJECT representation.
+/// Microsoft WDK `DEVICE_OBJECT` representation matching `wdm.h` layout.
 #[repr(C)]
 pub struct DEVICE_OBJECT {
-    pub device_type: u32,
+    pub r#type: i16,
     pub size: u16,
-    pub reference_count: i16,
+    pub reference_count: i32,
     pub driver_object: *mut DRIVER_OBJECT,
     pub next_device: *mut DEVICE_OBJECT,
     pub attached_device: *mut DEVICE_OBJECT,
@@ -45,9 +45,20 @@ pub struct DEVICE_OBJECT {
     pub characteristics: u32,
     pub vpb: *mut c_void,
     pub device_extension: *mut c_void,
-    pub device_type_extended: u32,
+    pub device_type: u32,
     pub stack_size: i8,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(core::mem::offset_of!(DEVICE_OBJECT, r#type) == 0x00);
+    assert!(core::mem::offset_of!(DEVICE_OBJECT, size) == 0x02);
+    assert!(core::mem::offset_of!(DEVICE_OBJECT, reference_count) == 0x04);
+    assert!(core::mem::offset_of!(DEVICE_OBJECT, driver_object) == 0x08);
+    assert!(core::mem::offset_of!(DEVICE_OBJECT, device_extension) == 0x40);
+    assert!(core::mem::offset_of!(DEVICE_OBJECT, device_type) == 0x48);
+    assert!(core::mem::offset_of!(DEVICE_OBJECT, stack_size) == 0x4C);
+};
 
 pub type PDEVICE_OBJECT = *mut DEVICE_OBJECT;
 
@@ -194,6 +205,11 @@ mod tests {
             major_function: [None; 28],
         };
 
+        // SAFETY:
+        // 1. Pointer Validity: `driver_obj` is a valid stack-allocated mock `DRIVER_OBJECT`.
+        // 2. Alignment: `driver_obj` has standard `DRIVER_OBJECT` alignment.
+        // 3. Thread Synchronization: Executed sequentially within unit test context.
+        // 4. Memory Ownership: `driver_unload` frees `G_CONTROL_DEVICE` allocated by `driver_entry`.
         unsafe {
             let status = driver_entry(&mut driver_obj, core::ptr::null());
             assert_eq!(status, STATUS_SUCCESS);

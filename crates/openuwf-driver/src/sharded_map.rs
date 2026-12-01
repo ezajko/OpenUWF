@@ -320,8 +320,9 @@ impl ShardedOverlayMap {
         }
     }
 
-    /// Updates an existing cached block in-place under an exclusive `EX_SPIN_LOCK`,
-    /// or returns `Ok(None)` if absent. Returns `Ok(Some(false))` if updated in-place.
+    /// Updates an existing cached block in-place (`Tier1Ram` under exclusive shard lock;
+    /// `Tier2Disk` executes `on_existing_disk` outside the spinlock so I/O never runs at `DISPATCH_LEVEL`).
+    /// Returns `Ok(None)` if absent, or `Ok(Some(false))` if updated.
     pub fn upsert_ram_or_disk<F, E>(
         &self,
         block_index: u64,
@@ -332,39 +333,42 @@ impl ShardedOverlayMap {
         F: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), E>,
     {
         let shard = self.shard_for(block_index);
-        let _guard = shard.lock.lock_exclusive();
-        // SAFETY:
-        // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap` owned by `shard`.
-        // 2. Alignment: `BTreeMap` is properly aligned.
-        // 3. Thread Synchronization: `shard.lock` is held in exclusive mode via RAII guard.
-        // 4. Memory Ownership: Mutable borrow ends before `_guard` drops.
-        unsafe {
-            let map = &mut *shard.entries.get();
-            if let Some(existing) = map.get_mut(&block_index) {
-                match &mut existing.location {
-                    SlotLocation::Tier1Ram(ram) => {
-                        ram.copy_from_slice(data);
-                        existing.is_dirty = true;
-                        Ok(Some(false))
+        let pending_disk_lba = {
+            let _guard = shard.lock.lock_exclusive();
+            // SAFETY:
+            // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap` owned by `shard`.
+            // 2. Alignment: `BTreeMap` is properly aligned.
+            // 3. Thread Synchronization: `shard.lock` is held in exclusive mode via RAII guard.
+            // 4. Memory Ownership: Mutable borrow ends before `_guard` drops.
+            unsafe {
+                let map = &mut *shard.entries.get();
+                if let Some(existing) = map.get_mut(&block_index) {
+                    existing.is_dirty = true;
+                    existing.generation = existing.generation.wrapping_add(1);
+                    match &mut existing.location {
+                        SlotLocation::Tier1Ram(ram) => {
+                            ram.copy_from_slice(data);
+                            None
+                        }
+                        SlotLocation::Tier2Disk { physical_lba } => Some(*physical_lba),
                     }
-                    SlotLocation::Tier2Disk { physical_lba } => {
-                        let lba = *physical_lba;
-                        on_existing_disk(lba, data)?;
-                        existing.is_dirty = true;
-                        Ok(Some(false))
-                    }
+                } else {
+                    return Ok(None);
                 }
-            } else {
-                Ok(None)
             }
+        };
+
+        if let Some(lba) = pending_disk_lba {
+            on_existing_disk(lba, data)?;
         }
+        Ok(Some(false))
     }
 
-    /// Atomically applies a partial slice update to an existing cached block under a single
-    /// exclusive shard `EX_SPIN_LOCK`, preventing Tier 1->Tier 2 eviction TOCTOU races.
+    /// Applies a partial slice update to an existing cached block without holding spinlocks during disk I/O.
     ///
-    /// Returns `Ok(true)` if the block existed and was updated (in RAM or on Tier 2 swap),
-    /// or `Ok(false)` if the block is not currently cached.
+    /// - `Tier1Ram` updates occur directly in-place under an exclusive shard `EX_SPIN_LOCK`.
+    /// - `Tier2Disk` snapshots `(physical_lba, generation)`, performs `disk_reader`/`disk_writer` outside
+    ///   spinlocks, and commits/retries under the shard lock via generation CAS validation.
     pub fn update_existing_partial<R, W, E>(
         &self,
         block_index: u64,
@@ -378,32 +382,65 @@ impl ShardedOverlayMap {
         W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), E>,
     {
         let shard = self.shard_for(block_index);
-        let _guard = shard.lock.lock_exclusive();
-        // SAFETY:
-        // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap` owned by `shard`.
-        // 2. Alignment: `BTreeMap` is properly aligned.
-        // 3. Thread Synchronization: `shard.lock` is held in exclusive mode via RAII guard.
-        // 4. Memory Ownership: Mutable borrow of `existing` ends before `_guard` drops.
-        unsafe {
-            let map = &mut *shard.entries.get();
-            if let Some(existing) = map.get_mut(&block_index) {
-                match &mut existing.location {
-                    SlotLocation::Tier1Ram(ram) => {
-                        ram[offset..offset + data.len()].copy_from_slice(data);
-                        existing.is_dirty = true;
-                    }
-                    SlotLocation::Tier2Disk { physical_lba } => {
-                        let lba = *physical_lba;
-                        let mut buf = [0u8; BLOCK_SIZE];
-                        disk_reader(lba, &mut buf)?;
-                        buf[offset..offset + data.len()].copy_from_slice(data);
-                        disk_writer(lba, &buf)?;
-                        existing.is_dirty = true;
+        loop {
+            let disk_snapshot = {
+                let _guard = shard.lock.lock_exclusive();
+                // SAFETY:
+                // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap` owned by `shard`.
+                // 2. Alignment: `BTreeMap` is properly aligned.
+                // 3. Thread Synchronization: `shard.lock` is held in exclusive mode via RAII guard.
+                // 4. Memory Ownership: Mutable borrow of `existing` ends before `_guard` drops.
+                unsafe {
+                    let map = &mut *shard.entries.get();
+                    match map.get_mut(&block_index) {
+                        Some(existing) => match &mut existing.location {
+                            SlotLocation::Tier1Ram(ram) => {
+                                ram[offset..offset + data.len()].copy_from_slice(data);
+                                existing.is_dirty = true;
+                                existing.generation = existing.generation.wrapping_add(1);
+                                return Ok(true);
+                            }
+                            SlotLocation::Tier2Disk { physical_lba } => {
+                                Some((*physical_lba, existing.generation))
+                            }
+                        },
+                        None => return Ok(false),
                     }
                 }
-                Ok(true)
-            } else {
-                Ok(false)
+            };
+
+            let Some((lba, observed_gen)) = disk_snapshot else {
+                return Ok(false);
+            };
+
+            // Perform blocking Tier 2 read-modify-write outside any EX_SPIN_LOCK.
+            let mut buf = [0u8; BLOCK_SIZE];
+            disk_reader(lba, &mut buf)?;
+            buf[offset..offset + data.len()].copy_from_slice(data);
+            disk_writer(lba, &buf)?;
+
+            // Verify slot was neither modified nor evicted/reclaimed while I/O was in flight.
+            let _guard = shard.lock.lock_exclusive();
+            // SAFETY:
+            // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap` owned by `shard`.
+            // 2. Alignment: `BTreeMap` is properly aligned.
+            // 3. Thread Synchronization: `shard.lock` is held in exclusive mode via RAII guard.
+            // 4. Memory Ownership: Mutable borrow of `existing` ends before `_guard` drops.
+            unsafe {
+                let map = &mut *shard.entries.get();
+                match map.get_mut(&block_index) {
+                    Some(existing) => {
+                        if matches!(existing.location, SlotLocation::Tier2Disk { physical_lba } if physical_lba == lba)
+                            && existing.generation == observed_gen
+                        {
+                            existing.is_dirty = true;
+                            existing.generation = existing.generation.wrapping_add(1);
+                            return Ok(true);
+                        }
+                        // Slot changed concurrently during I/O; retry against the latest location/gen.
+                    }
+                    None => return Ok(false),
+                }
             }
         }
     }
@@ -433,7 +470,8 @@ impl ShardedOverlayMap {
     }
 
     /// Evicts one Tier 1 RAM block (scanning from rotating shard index) and converts it
-    /// to a Tier 2 disk-backed slot via `spill_writer(block_index, data) -> Result<u64, E>`.
+    /// to a Tier 2 disk-backed slot via `spill_writer(block_index, data) -> Result<u64, E>`,
+    /// executing `spill_writer` outside any shard spinlock and verifying generation CAS before swap.
     pub fn evict_one_tier1_to_tier2<W, E>(&self, mut spill_writer: W) -> Result<bool, E>
     where
         W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<u64, E>,
@@ -441,51 +479,55 @@ impl ShardedOverlayMap {
         let start = self.fifo_seq.fetch_add(1, Ordering::Relaxed) % self.shards.len();
         for offset in 0..self.shards.len() {
             let shard = &self.shards[(start + offset) % self.shards.len()];
-            let outcome = {
-                let _guard = shard.lock.lock_exclusive();
+            let candidate = {
+                let _guard = shard.lock.lock_shared();
                 // SAFETY:
                 // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
                 // 2. Alignment: `BTreeMap` is properly aligned.
-                // 3. Thread Synchronization: `shard.lock` is held exclusively via RAII guard.
-                // 4. Memory Ownership: `spill_to_disk` releases the Tier 1 Box inside `CacheSlot`.
+                // 3. Thread Synchronization: Shared `EX_SPIN_LOCK` held only while copying snapshot bytes.
+                // 4. Memory Ownership: Copies 4 KB value out before releasing lock prior to I/O.
                 unsafe {
-                    let map = &mut *shard.entries.get();
-                    let target_key = map
-                        .iter()
-                        .find(|(_, slot)| matches!(slot.location, SlotLocation::Tier1Ram(_)))
-                        .map(|(k, _)| *k);
-
-                    if let Some(key) = target_key {
-                        if let Some(slot) = map.get_mut(&key) {
-                            if let SlotLocation::Tier1Ram(ref ram) = slot.location {
-                                let swap_lba = spill_writer(key, ram.as_ref())?;
-                                slot.spill_to_disk(swap_lba);
-                                Ok(true)
-                            } else {
-                                Ok(false)
-                            }
-                        } else {
-                            Ok(false)
-                        }
-                    } else {
-                        Ok(false)
-                    }
+                    let map = &*shard.entries.get();
+                    map.iter().find_map(|(&key, slot)| match &slot.location {
+                        SlotLocation::Tier1Ram(ram) => Some((key, *ram.as_ref(), slot.generation)),
+                        SlotLocation::Tier2Disk { .. } => None,
+                    })
                 }
             };
 
-            match outcome {
-                Ok(true) => return Ok(true),
-                Ok(false) => continue,
-                Err(e) => return Err(e),
+            let Some((key, snap_bytes, snap_gen)) = candidate else {
+                continue;
+            };
+
+            // Execute blocking Tier 2 spill write outside any EX_SPIN_LOCK.
+            let swap_lba = spill_writer(key, &snap_bytes)?;
+
+            let _guard = shard.lock.lock_exclusive();
+            // SAFETY:
+            // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
+            // 2. Alignment: `BTreeMap` is properly aligned.
+            // 3. Thread Synchronization: Exclusive lock validates unchanged `generation` before transition.
+            // 4. Memory Ownership: `spill_to_disk` releases the Tier 1 Box inside `CacheSlot`.
+            unsafe {
+                let map = &mut *shard.entries.get();
+                if let Some(slot) = map.get_mut(&key) {
+                    if slot.is_ram() && slot.generation == snap_gen {
+                        slot.spill_to_disk(swap_lba);
+                        return Ok(true);
+                    }
+                }
             }
+            // Concurrent write updated or removed the candidate slot while spilling; abort without clobbering.
+            return Ok(false);
         }
         Ok(false)
     }
 
-    /// Commits (flushes and removes) all cached blocks in `[start_block, end_block)`.
+    /// Commits (flushes and removes) all cached blocks in `[start_block, end_block)`
+    /// without holding any shard spinlock across the `on_block` I/O callback.
     ///
-    /// Invokes `on_block(block_index, slot)` before removing each entry so a failed
-    /// I/O leaves uncommitted blocks intact.
+    /// Uses snapshot + generation CAS validation so a failed I/O or concurrent modification
+    /// leaves uncommitted/newer blocks intact.
     /// Returns `(committed_count, freed_tier1_bytes, freed_tier2_bytes, freed_tier2_lbas)`.
     pub fn commit_range<F, E>(
         &self,
@@ -506,26 +548,103 @@ impl ShardedOverlayMap {
         let mut freed_lbas = Vec::new();
 
         for shard in &self.shards {
+            let mut cursor = start_block;
+            while cursor < end_block {
+                let next_entry = {
+                    let _guard = shard.lock.lock_shared();
+                    // SAFETY:
+                    // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
+                    // 2. Alignment: `BTreeMap` is properly aligned.
+                    // 3. Thread Synchronization: Shared lock held only to snapshot next item prior to I/O.
+                    // 4. Memory Ownership: Snapshot `CacheSlot` owns a temporary copy until dropped below.
+                    unsafe {
+                        let map = &*shard.entries.get();
+                        map.range(cursor..end_block).next().map(|(&k, slot)| {
+                            let snap = match &slot.location {
+                                SlotLocation::Tier1Ram(ram) => CacheSlot::new_ram(ram),
+                                SlotLocation::Tier2Disk { physical_lba } => {
+                                    CacheSlot::new_disk(*physical_lba)
+                                }
+                            };
+                            (k, snap, slot.generation)
+                        })
+                    }
+                };
+
+                let Some((key, snapshot_slot, observed_gen)) = next_entry else {
+                    break;
+                };
+
+                if let Err(err) = on_block(key, &snapshot_slot) {
+                    return Err((err, freed_tier1, freed_tier2, freed_lbas));
+                }
+
+                {
+                    let _guard = shard.lock.lock_exclusive();
+                    // SAFETY:
+                    // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
+                    // 2. Alignment: `BTreeMap` is properly aligned.
+                    // 3. Thread Synchronization: Exclusive lock validates `generation` before removal.
+                    // 4. Memory Ownership: Removed slot ownership transfers here for byte accounting.
+                    unsafe {
+                        let map = &mut *shard.entries.get();
+                        if map.get(&key).is_some_and(|s| s.generation == observed_gen) {
+                            if let Some(removed) = map.remove(&key) {
+                                self.total_entries.fetch_sub(1, Ordering::Relaxed);
+                                self.metadata_bytes
+                                    .fetch_sub(ENTRY_METADATA_BYTES, Ordering::Relaxed);
+                                committed += 1;
+                                match removed.location {
+                                    SlotLocation::Tier1Ram(_) => {
+                                        freed_tier1 = freed_tier1.saturating_add(BLOCK_SIZE as u64);
+                                    }
+                                    SlotLocation::Tier2Disk { physical_lba } => {
+                                        freed_tier2 = freed_tier2.saturating_add(BLOCK_SIZE as u64);
+                                        freed_lbas.push(physical_lba);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                match key.checked_add(1) {
+                    Some(next) => cursor = next,
+                    None => break,
+                }
+            }
+        }
+
+        Ok((committed, freed_tier1, freed_tier2, freed_lbas))
+    }
+
+    /// Reclaims (discards without disk I/O) all cached blocks in `[start_block, end_block)`.
+    pub fn reclaim_range(&self, start_block: u64, end_block: u64) -> (usize, u64, u64, Vec<u64>) {
+        if start_block >= end_block {
+            return (0, 0, 0, Vec::new());
+        }
+
+        let mut reclaimed = 0usize;
+        let mut freed_tier1 = 0u64;
+        let mut freed_tier2 = 0u64;
+        let mut freed_lbas = Vec::new();
+
+        for shard in &self.shards {
             let _guard = shard.lock.lock_exclusive();
             // SAFETY:
             // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
             // 2. Alignment: `BTreeMap` is properly aligned.
-            // 3. Thread Synchronization: Exclusive lock held per shard via RAII guard.
-            // 4. Memory Ownership: Entries are removed only after `on_block` succeeds.
+            // 3. Thread Synchronization: Exclusive lock held per shard with zero I/O callbacks.
+            // 4. Memory Ownership: Removes and drops discarded `CacheSlot` entries cleanly.
             unsafe {
                 let map = &mut *shard.entries.get();
                 let keys: Vec<u64> = map.range(start_block..end_block).map(|(k, _)| *k).collect();
                 for key in keys {
-                    if let Some(slot) = map.get(&key) {
-                        if let Err(err) = on_block(key, slot) {
-                            return Err((err, freed_tier1, freed_tier2, freed_lbas));
-                        }
-                    }
                     if let Some(removed) = map.remove(&key) {
                         self.total_entries.fetch_sub(1, Ordering::Relaxed);
                         self.metadata_bytes
                             .fetch_sub(ENTRY_METADATA_BYTES, Ordering::Relaxed);
-                        committed += 1;
+                        reclaimed += 1;
                         match removed.location {
                             SlotLocation::Tier1Ram(_) => {
                                 freed_tier1 = freed_tier1.saturating_add(BLOCK_SIZE as u64);
@@ -540,7 +659,7 @@ impl ShardedOverlayMap {
             }
         }
 
-        Ok((committed, freed_tier1, freed_tier2, freed_lbas))
+        (reclaimed, freed_tier1, freed_tier2, freed_lbas)
     }
 
     /// Discards all entries across all shards (instant reboot-to-restore rollback).

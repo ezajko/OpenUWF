@@ -30,9 +30,8 @@ Each remediation item must follow the standard workflow: **Spec → Test (TDD) �
   - *Issue:* `update_superblock` sets `next_boot_active = thaw_reboots_remaining <= 1` (wrong when `is_active == 0 && thaw_reboots_remaining == 0`); `ShardedOverlayMap::clear()` resets `dirty_bitmap` outside shard locks; `write_partial` drops shard lock between `lookup_copy` and `upsert_ram_or_disk` (dropping updates if block evicted to Tier 2 concurrently).
   - *Fix:* Fix `update_superblock` (`next_boot_active = sb.is_active != 0 || sb.thaw_reboots_remaining == 1`); hold all shard guards or clear bitmap atomically per shard inside lock; pass real Tier 2 updater / hold exclusive shard lock in `write_partial`.
 
-- [ ] **A-05 (Critical/High): Quarantining/fixing `RadixTree` concurrency & `ShardedOverlayMap` IRQL/I/O hazards + 4-point `// SAFETY:` audit**
-  - *Files:* `crates/openuwf-driver/src/{radix,sharded_map,dispatch,entry,cache}.rs`, `docs/specs/05-07`
-  - *Issue:* Legacy `RadixTree` has in-place leaf/prefix overwrite UAFs and `&CacheSlot` lifetime issues; `radix.rs` runs unguarded `_mm_cmpeq_epi8` SIMD (Spec 07 §8.3); `commit_range` / `evict_one_tier1_to_tier2` invoke I/O callbacks while holding `ExclusiveSpinGuard`; `entry::DEVICE_OBJECT` ABI order mismatches `wdm.h`; 20+ `unsafe` blocks lack 4-point `// SAFETY:` comments (plus alignment-UB test casts).
+- [x] **A-05 (Critical/High): Quarantining/fixing `RadixTree` concurrency & `ShardedOverlayMap` IRQL/I/O hazards + 4-point `// SAFETY:` audit** *(Resolved: `RadixTree` deprecated/quarantined with leaf-overwrite SMR retirement and zero kernel SIMD; `ShardedOverlayMap` executes all disk I/O callbacks outside `EX_SPIN_LOCK` using per-slot generation CAS; `entry::DEVICE_OBJECT` aligned with x64 `wdm.h`; 4-point `// SAFETY:` comments & unaligned reads verified across all driver files + tests)*
+  - *Files:* `crates/openuwf-driver/src/{radix,sharded_map,dispatch,entry,cache,lib}.rs`, `crates/openuwf-driver/tests/{edge_cases_tests,hybrid_boot_immutability,arctic_art_tests}.rs`, `docs/specs/{05-driver-ram-overlay-poc,07-lockfree-adaptive-radix-overlay}.md`
 
 ---
 

@@ -301,18 +301,22 @@ impl OverlayCache {
         }
 
         let swap_extents = &mut self.swap_extents;
+        let mut pending_alloc: Option<SwapAlloc> = None;
         let evicted = self.map.evict_one_tier1_to_tier2(|_block_idx, ram_data| {
             let alloc = swap_extents.allocate_block_tracked()?;
             if let Err(e) = disk_writer(alloc.physical_lba, ram_data) {
                 swap_extents.rollback_alloc(alloc);
                 return Err(e);
             }
+            pending_alloc = Some(alloc);
             Ok::<u64, CacheError>(alloc.physical_lba)
         })?;
 
         if evicted {
             self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(BLOCK_SIZE as u64);
             self.tier2_used_bytes = needed_disk;
+        } else if let Some(alloc) = pending_alloc {
+            self.swap_extents.rollback_alloc(alloc);
         }
         Ok(evicted)
     }
@@ -456,27 +460,14 @@ impl OverlayCache {
     /// Reclaims (discards without flushing to base disk) all dirty overlay blocks in
     /// `[start_block, end_block)` in response to a `TRIM`/`UNMAP` request.
     pub fn reclaim_block_range(&mut self, start_block: u64, end_block: u64) -> usize {
-        match self
-            .map
-            .commit_range(start_block, end_block, |_, _| Ok::<(), ()>(()))
-        {
-            Ok((reclaimed, freed_t1, freed_t2, freed_lbas)) => {
-                self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
-                self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
-                for lba in freed_lbas {
-                    self.swap_extents.free_block(lba);
-                }
-                reclaimed
-            }
-            Err((_, freed_t1, freed_t2, freed_lbas)) => {
-                self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
-                self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
-                for lba in freed_lbas {
-                    self.swap_extents.free_block(lba);
-                }
-                0
-            }
+        let (reclaimed, freed_t1, freed_t2, freed_lbas) =
+            self.map.reclaim_range(start_block, end_block);
+        self.tier1_used_bytes = self.tier1_used_bytes.saturating_sub(freed_t1);
+        self.tier2_used_bytes = self.tier2_used_bytes.saturating_sub(freed_t2);
+        for lba in freed_lbas {
+            self.swap_extents.free_block(lba);
         }
+        reclaimed
     }
 
     /// Synchronously commits dirty overlay blocks in `[start_block, end_block)` to base disk.

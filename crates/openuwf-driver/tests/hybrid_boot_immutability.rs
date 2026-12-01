@@ -309,6 +309,11 @@ fn test_control_device_swap_and_superblock_ioctls() {
             OuwfSwapExtentDescriptor::default(),
         ],
     };
+    // SAFETY:
+    // 1. Pointer Validity: `swap_cfg` is a valid stack value of size `size_of::<OuwfSwapConfigReq>()`.
+    // 2. Alignment: Byte slice (`u8`) requires 1-byte alignment.
+    // 3. Thread Synchronization: Single-threaded test local borrow.
+    // 4. Memory Ownership: Slice lifetime is bounded strictly by `swap_cfg`.
     let in_bytes = unsafe {
         core::slice::from_raw_parts(
             &swap_cfg as *const OuwfSwapConfigReq as *const u8,
@@ -335,6 +340,11 @@ fn test_control_device_swap_and_superblock_ioctls() {
     sb.is_active = 0;
     sb.update_checksum();
 
+    // SAFETY:
+    // 1. Pointer Validity: `sb` is a valid stack value of size `size_of::<OuwfBootSuperblock>()`.
+    // 2. Alignment: Byte slice (`u8`) requires 1-byte alignment.
+    // 3. Thread Synchronization: Single-threaded test local borrow.
+    // 4. Memory Ownership: Slice lifetime is bounded strictly by `sb`.
     let sb_bytes = unsafe {
         core::slice::from_raw_parts(
             &sb as *const OuwfBootSuperblock as *const u8,
@@ -369,7 +379,14 @@ fn test_control_device_swap_and_superblock_ioctls() {
         } => {
             assert_eq!(status, STATUS_SUCCESS);
             assert_eq!(information, 512);
-            let read_sb = unsafe { &*(sb_read_buf.as_ptr() as *const OuwfBootSuperblock) };
+            // SAFETY:
+            // 1. Pointer Validity: `sb_read_buf` is 512 bytes >= `size_of::<OuwfBootSuperblock>()`.
+            // 2. Alignment: `read_unaligned` avoids alignment UB on 1-byte aligned `[u8; 512]`.
+            // 3. Thread Synchronization: Exclusive local stack buffer.
+            // 4. Memory Ownership: Copies initialized bytes by value.
+            let read_sb = unsafe {
+                core::ptr::read_unaligned(sb_read_buf.as_ptr() as *const OuwfBootSuperblock)
+            };
             assert_eq!(read_sb.magic, OUWF_SUPERBLOCK_MAGIC);
             assert_eq!(read_sb.thaw_reboots_remaining, 3);
             assert!(read_sb.is_valid());

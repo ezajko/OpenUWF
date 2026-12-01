@@ -384,6 +384,11 @@ fn test_dispatch_multi_sector_unaligned_dirty_read_merge_and_unaligned_ioctl() {
         immediate: 1,
         thaw_reboots_count: 0,
     };
+    // SAFETY:
+    // 1. Pointer Validity: `req` is a valid stack value of size `size_of::<OuwfSetStateReq>()`.
+    // 2. Alignment: Byte slice (`u8`) requires 1-byte alignment.
+    // 3. Thread Synchronization: Local to this unit test.
+    // 4. Memory Ownership: Slice lifetime is bounded strictly by `req`.
     let raw = unsafe {
         core::slice::from_raw_parts(
             &req as *const OuwfSetStateReq as *const u8,
@@ -476,6 +481,7 @@ fn test_dispatch_multi_sector_unaligned_dirty_read_merge_and_unaligned_ioctl() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn test_stress_overlay_dispatch_and_radix_tree_against_oracles() {
     use openuwf_driver::cache::OverlayCache;
     use openuwf_driver::device::VolumeFilterExtension;
@@ -618,6 +624,7 @@ fn test_stress_overlay_dispatch_and_radix_tree_against_oracles() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn test_radix_tree_concurrent_readers_with_deferred_reclamation() {
     use openuwf_driver::radix::{CacheSlot, RadixTree, BLOCK_SIZE};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -707,6 +714,11 @@ fn test_ioctl_add_passthrough_extent_validation_and_bypass() {
         flags: 0,
         _padding: 0,
     };
+    // SAFETY:
+    // 1. Pointer Validity: `invalid_req` is a valid stack value of size `size_of::<OuwfExtentReq>()`.
+    // 2. Alignment: Byte slice (`u8`) requires 1-byte alignment.
+    // 3. Thread Synchronization: Local to this unit test.
+    // 4. Memory Ownership: Slice lifetime is bounded strictly by `invalid_req`.
     let bytes = unsafe {
         core::slice::from_raw_parts(
             &invalid_req as *const OuwfExtentReq as *const u8,
@@ -736,6 +748,11 @@ fn test_ioctl_add_passthrough_extent_validation_and_bypass() {
         flags: 1,
         _padding: 0,
     };
+    // SAFETY:
+    // 1. Pointer Validity: `valid_req` is a valid stack value of size `size_of::<OuwfExtentReq>()`.
+    // 2. Alignment: Byte slice (`u8`) requires 1-byte alignment.
+    // 3. Thread Synchronization: Local to this unit test.
+    // 4. Memory Ownership: Slice lifetime is bounded strictly by `valid_req`.
     let valid_bytes = unsafe {
         core::slice::from_raw_parts(
             &valid_req as *const OuwfExtentReq as *const u8,
@@ -934,6 +951,11 @@ fn test_ioctl_commit_extents_flushes_tier1_and_tier2_and_preserves_on_io_error()
         flags: 0,
         _padding: 0,
     };
+    // SAFETY:
+    // 1. Pointer Validity: `commit_10` is a valid stack value of size `size_of::<OuwfExtentReq>()`.
+    // 2. Alignment: Byte slice (`u8`) requires 1-byte alignment.
+    // 3. Thread Synchronization: Local to this unit test.
+    // 4. Memory Ownership: Slice lifetime is bounded strictly by `commit_10`.
     let req_bytes = unsafe {
         core::slice::from_raw_parts(
             &commit_10 as *const OuwfExtentReq as *const u8,
@@ -1494,6 +1516,11 @@ fn test_volume_device_control_dsm_trim_routing_and_validation() {
         data_set_ranges_length: 16,
     };
     let mut non_trim_buf = vec![0u8; 44];
+    // SAFETY:
+    // 1. Pointer Validity: `non_trim` is 28 bytes and `non_trim_buf` is 44 bytes.
+    // 2. Alignment: Copying raw `u8` bytes does not require destination struct alignment.
+    // 3. Thread Synchronization: Single-threaded local test buffers.
+    // 4. Memory Ownership: Non-overlapping local stack/Vec allocations.
     unsafe {
         core::ptr::copy_nonoverlapping(
             &non_trim as *const _ as *const u8,
@@ -1521,6 +1548,11 @@ fn test_volume_device_control_dsm_trim_routing_and_validation() {
         data_set_ranges_length: 16,
     };
     let mut bad_buf = vec![0u8; 44];
+    // SAFETY:
+    // 1. Pointer Validity: `bad_dsm` is 28 bytes and `bad_buf` is 44 bytes.
+    // 2. Alignment: Copying raw `u8` bytes does not require destination struct alignment.
+    // 3. Thread Synchronization: Single-threaded local test buffers.
+    // 4. Memory Ownership: Non-overlapping local stack/Vec allocations.
     unsafe {
         core::ptr::copy_nonoverlapping(&bad_dsm as *const _ as *const u8, bad_buf.as_mut_ptr(), 28);
     }
@@ -1552,6 +1584,11 @@ fn test_volume_device_control_dsm_trim_routing_and_validation() {
         length_in_bytes: BLOCK_SIZE as u64,
     };
     let mut trim_buf = vec![0u8; 44];
+    // SAFETY:
+    // 1. Pointer Validity: `hdr` (28B) + `range` (16B) fit within `trim_buf` (44B).
+    // 2. Alignment: Copying raw `u8` bytes requires alignment 1.
+    // 3. Thread Synchronization: Single-threaded local test buffers.
+    // 4. Memory Ownership: Non-overlapping local stack/Vec allocations.
     unsafe {
         core::ptr::copy_nonoverlapping(&hdr as *const _ as *const u8, trim_buf.as_mut_ptr(), 28);
         core::ptr::copy_nonoverlapping(
@@ -2054,4 +2091,111 @@ fn test_sharded_map_update_existing_partial_concurrent_and_tier2_eviction() {
     let stored = borrowed.get(&5008).unwrap();
     assert_eq!(&stored[0..512], &[0x88u8; 512]);
     assert_eq!(&stored[512..BLOCK_SIZE], &[0x33u8; BLOCK_SIZE - 512]);
+}
+
+#[test]
+fn test_sharded_map_never_holds_spinlocks_during_io_callbacks() {
+    use openuwf_driver::radix::{CacheSlot, BLOCK_SIZE};
+    use openuwf_driver::sharded_map::ShardedOverlayMap;
+
+    // Single-shard map forces every re-entrant lookup/insert inside callbacks to hit
+    // the exact same shard lock; previously this deadlocked immediately.
+    let map = ShardedOverlayMap::new(1);
+    map.insert(1, CacheSlot::new_ram(&[0x11u8; BLOCK_SIZE]));
+
+    // 1. evict_one_tier1_to_tier2 executes spill_writer outside the shard spinlock
+    let evicted = map
+        .evict_one_tier1_to_tier2(|key, data| {
+            let mut snap = [0u8; BLOCK_SIZE];
+            assert_eq!(map.lookup_copy(key, &mut snap), Some(Err(())));
+            assert_eq!(snap, *data);
+            map.insert(99, CacheSlot::new_ram(&[0x99u8; BLOCK_SIZE]));
+            Ok::<u64, ()>(7000)
+        })
+        .unwrap();
+    assert!(evicted);
+
+    // 2. upsert_ram_or_disk executes on_existing_disk outside the shard spinlock
+    let upserted = map
+        .upsert_ram_or_disk(1, &[0x22u8; BLOCK_SIZE], |lba, _data| {
+            assert_eq!(lba, 7000);
+            let mut snap = [0u8; BLOCK_SIZE];
+            assert_eq!(map.lookup_copy(1, &mut snap), Some(Ok(7000)));
+            map.insert(100, CacheSlot::new_ram(&[0xAAu8; BLOCK_SIZE]));
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+    assert_eq!(upserted, Some(false));
+
+    // 3. update_existing_partial executes disk_reader & disk_writer outside the shard spinlock
+    let partial_ok = map
+        .update_existing_partial(
+            1,
+            0,
+            &[0x33u8; 512],
+            |lba, dst| {
+                assert_eq!(lba, 7000);
+                let mut snap = [0u8; BLOCK_SIZE];
+                assert_eq!(map.lookup_copy(1, &mut snap), Some(Ok(7000)));
+                dst.fill(0x22);
+                Ok::<(), ()>(())
+            },
+            |lba, src| {
+                assert_eq!(lba, 7000);
+                assert_eq!(&src[0..512], &[0x33u8; 512]);
+                let mut snap = [0u8; BLOCK_SIZE];
+                assert_eq!(map.lookup_copy(1, &mut snap), Some(Ok(7000)));
+                Ok::<(), ()>(())
+            },
+        )
+        .unwrap();
+    assert!(partial_ok);
+
+    // 4. commit_range executes on_block outside the shard spinlock
+    let (committed, _, _, freed_lbas) = map
+        .commit_range(1, 2, |key, _slot| {
+            let mut snap = [0u8; BLOCK_SIZE];
+            assert_eq!(map.lookup_copy(key, &mut snap), Some(Ok(7000)));
+            map.insert(101, CacheSlot::new_ram(&[0xBBu8; BLOCK_SIZE]));
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+    assert_eq!(committed, 1);
+    assert_eq!(freed_lbas, vec![7000]);
+    assert_eq!(map.len(), 3); // blocks 99, 100, 101 remain intact
+}
+
+#[test]
+#[allow(deprecated)]
+fn test_radix_tree_overwrites_retire_leaves_and_entry_device_object_abi() {
+    use openuwf_driver::entry::DEVICE_OBJECT;
+    use openuwf_driver::radix::{CacheSlot, RadixTree, BLOCK_SIZE};
+
+    // 1. Overwriting existing leaves retires old leaves via SMR rather than in-place mutation
+    let mut tree = RadixTree::new();
+    for pass in 0..8u8 {
+        let data = [pass; BLOCK_SIZE];
+        tree.insert_concurrent(0, CacheSlot::new_ram(&data))
+            .unwrap();
+        tree.insert_concurrent(1000, CacheSlot::new_ram(&data))
+            .unwrap();
+    }
+    assert_eq!(tree.dirty_count(), 2);
+    assert!(tree.reclaimed_retired_count() >= 14);
+    assert_eq!(tree.pending_retired_count(), 0);
+    assert_eq!(tree.get(0).unwrap().unwrap().ram_data().unwrap()[0], 7);
+    assert_eq!(tree.get(1000).unwrap().unwrap().ram_data().unwrap()[0], 7);
+    tree.clear();
+
+    // 2. Verify Windows x64 wdm.h DEVICE_OBJECT field offsets
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(core::mem::offset_of!(DEVICE_OBJECT, r#type), 0x00);
+        assert_eq!(core::mem::offset_of!(DEVICE_OBJECT, size), 0x02);
+        assert_eq!(core::mem::offset_of!(DEVICE_OBJECT, reference_count), 0x04);
+        assert_eq!(core::mem::offset_of!(DEVICE_OBJECT, driver_object), 0x08);
+        assert_eq!(core::mem::offset_of!(DEVICE_OBJECT, device_extension), 0x40);
+        assert_eq!(core::mem::offset_of!(DEVICE_OBJECT, device_type), 0x48);
+        assert_eq!(core::mem::offset_of!(DEVICE_OBJECT, stack_size), 0x4C);
+    }
 }

@@ -221,9 +221,11 @@ To maintain stability and adhere to our incremental delivery methodology:
    - `EX_SPIN_LOCK` is legal at `IRQL <= DISPATCH_LEVEL`, supports concurrent multi-core shared readers, and eliminates Use-After-Free hazards without custom epoch reclamation.
 2. **`LOOKASIDE_LIST_EX` Non-Paged Slab Pool:**
    - Fixed 4 KB `Tier1` block buffers and index entries are allocated from a pre-initialized **`LOOKASIDE_LIST_EX`** (`ExInitializeLookasideListEx`, tag `'FWUO'`), avoiding `ntoskrnl` global pool lock contention and enforcing strict capacity bounds across both data blocks and index metadata.
-3. **No Unguarded Kernel SIMD:**
-   - Remove `_mm_cmpeq_epi8` in Ring 0 to prevent x64 FPU/XMM state corruption.
-4. **Unified Tier 1 + Tier 2 Accounting & Partial Write Atomicity:**
+3. **Legacy `RadixTree` Quarantine & Zero Kernel SIMD:**
+   - Legacy `RadixTree` is explicitly deprecated/quarantined from Ring 0 production use (`ShardedOverlayMap` is the sole production index); `insert_internal` retires overwritten `ArtLeaf` nodes via `TAG_LEAF`-aware `retired_nodes` cleanup instead of mutating live leaves in-place.
+   - Remove `_mm_cmpeq_epi8` in Ring 0 (`search_node16` uses pure scalar search) to prevent x64 FPU/XMM state corruption.
+4. **Unified Tier 1 + Tier 2 Accounting, Zero Spinlock-Held I/O & Partial Write Atomicity:**
    - `OverlayCache` metrics track both Tier 1 RAM bytes, index metadata bytes, and Tier 2 disk swap blocks under a unified capacity budget.
-   - Partial 4 KB block overwrites of already-cached entries execute under a single exclusive shard lock via `ShardedOverlayMap::update_existing_partial`, mutating Tier 1 RAM in-place or performing read-modify-write on Tier 2 physical LBAs directly so concurrent Tier 1->Tier 2 evictions or sibling partial writes cannot silently drop updates.
+   - **Zero I/O Under Spinlocks (IRQL Safety):** `ShardedOverlayMap` NEVER invokes synchronous/blocking disk I/O callbacks (`commit_range`, `evict_one_tier1_to_tier2`, `upsert_ram_or_disk`, `update_existing_partial`) while holding an `ExclusiveSpinGuard` (`EX_SPIN_LOCK` at `DISPATCH_LEVEL`). Instead, slots are snapshotted with per-slot `generation` tags under short shard locks, I/O executes outside spinlocks, and commits/spills/partial updates validate matching `generation` under short shard locks.
+   - Partial 4 KB block overwrites of already-cached entries execute via `ShardedOverlayMap::update_existing_partial`, mutating Tier 1 RAM directly inside the shard lock (zero I/O) or executing lock-free Tier 2 read-modify-write verified by generation CAS so concurrent Tier 1->Tier 2 evictions or sibling partial writes cannot drop updates.
    - Full rollback (`ShardedOverlayMap::clear()`) acquires all shard exclusive locks in canonical ascending shard order across both map clearing and `DirtyRegionBitmap::clear()` while `insert()` marks dirty bits inside the shard exclusive lock, eliminating bitmap/shard torn visibility.

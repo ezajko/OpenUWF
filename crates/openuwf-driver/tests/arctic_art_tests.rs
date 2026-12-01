@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 //! Exhaustive TDD Test Suite for Arctic Lock-Free Adaptive Radix Tree (Spec 07 / ADR-009)
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
@@ -39,6 +40,11 @@ fn test_atomic_tagged_ptr_tagging_and_roundtrip() {
     assert_eq!(tagged.ptr::<ArtLeaf>(Ordering::Relaxed), raw_leaf_ptr);
 
     // Clean up
+    // SAFETY:
+    // 1. Pointer Validity: `raw_leaf_ptr` was allocated above via `ArtLeaf::new` (`Box::into_raw`).
+    // 2. Alignment: `ArtLeaf` alignment is preserved across tag/untag roundtrip.
+    // 3. Thread Synchronization: Local to this unit test, no other references exist.
+    // 4. Memory Ownership: Retakes ownership once to drop the test `ArtLeaf`.
     unsafe {
         drop(Box::from_raw(raw_leaf_ptr));
     }

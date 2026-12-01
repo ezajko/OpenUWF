@@ -174,9 +174,10 @@ Every `unsafe` block in `crates/openuwf-driver` must follow this mandatory invar
    - `IRP_MJ_PNP` must handle `IRP_MN_REMOVE_DEVICE` (`IoDetachDevice` + `IoDeleteDevice`) and `IRP_MN_SURPRISE_REMOVAL`.
    - `IRP_MJ_FLUSH_BUFFERS` (`0x09`) must be registered and forwarded/handled.
    - `IRP_MJ_READ` spanning multiple blocks or unaligned offsets must register an `IoSetCompletionRoutine` to splice dirty overlay blocks into the completed MDL buffer.
-3. **Kernel Allocator & `// SAFETY:` Compliance:**
+3. **Kernel Allocator, `DEVICE_OBJECT` ABI & `// SAFETY:` Compliance:**
    - Production Windows builds use `ExAllocatePool2(POOL_FLAG_NON_PAGED, ..., 'FWUO')` (or `LOOKASIDE_LIST_EX`) and assert zero non-paged leaks on `DriverUnload`.
-   - Every `unsafe` block in `crates/openuwf-driver` must carry the 4-point `// SAFETY:` template.
+   - WDM `entry::DEVICE_OBJECT` (`#[repr(C)]`) MUST match the exact Windows x64 `wdm.h` layout (`Type: i16`, `Size: u16`, `ReferenceCount: i32` before `DriverObject`, with `DeviceType: u32` at offset `0x48` and `StackSize: i8` at `0x4C`).
+   - Every `unsafe` block across `crates/openuwf-driver` (production code and tests) MUST carry the 4-point `// SAFETY:` template, and unaligned byte buffers must be read via `core::ptr::read_unaligned` rather than casting unaligned pointers directly to typed references (`&*`).
 4. **IRP Bounds Validation, Overflow Safety & Shared Concurrent Read Dispatch (2026-12-01 A-03):**
    - `SectorLba::checked_to_byte_offset()` uses `u64::checked_mul(SECTOR_SIZE)` so extreme LBAs return `None` rather than wrapping in release or panicking in debug; `calculate_block_extents()` rejects overflowed start offsets and zero-sector ranges by returning an empty extent list.
    - `IRP_MJ_WRITE` on a `Frozen` non-passthrough range MUST reject zero-sector or overflowed extents with `STATUS_INVALID_PARAMETER`, reject short MDL/transfer buffers (`buffer.len() < total_bytes`) with `STATUS_BUFFER_TOO_SMALL` (`CacheError::BufferTooSmall`), and report `IoStatus.Information = total_bytes` (never `buffer.len()`).

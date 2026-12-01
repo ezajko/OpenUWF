@@ -29,9 +29,11 @@ pub use dispatch::{
     IrpMajorFunction, DEVICE_DSM_ACTION_TRIM, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES,
 };
 pub use minifilter::{MinifilterDecision, MinifilterExclusionTable};
+#[allow(deprecated)]
+pub use radix::RadixTree;
 pub use radix::{
-    calculate_block_extents, BlockExtent, CacheSlot, RadixError, RadixTree, SectorLba,
-    SlotLocation, BLOCK_SIZE, MAX_INDEXED_BLOCKS, SECTORS_PER_BLOCK, SECTOR_SIZE,
+    calculate_block_extents, BlockExtent, CacheSlot, RadixError, SectorLba, SlotLocation,
+    BLOCK_SIZE, MAX_INDEXED_BLOCKS, SECTORS_PER_BLOCK, SECTOR_SIZE,
 };
 pub use sharded_map::{KernelExSpinLock, OverlayPoolMetrics, ShardedOverlayMap};
 
