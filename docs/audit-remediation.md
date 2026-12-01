@@ -59,8 +59,8 @@ Each remediation item must follow the standard workflow: **Spec → Test (TDD) �
 - [x] **A-11 (Critical): Fix `openuwf-ui/src/window.rs` `winsafe 0.0.29` compile errors under `#[cfg(windows)]` + `ActiveTab::ClassroomExam` rename** *(Resolved: verified against cached `winsafe 0.0.29` API — replaced unsafe `from_raw` with safe `co::MOD`/`co::VK` helpers preserving `#![forbid(unsafe_code)]`, replaced nonexistent `wm_hotkey` with `wm(co::WM::HOTKEY, ...)` summoning/focusing `HWND`, fixed `wm_destroy` return `Ok(())` and `winsafe::PostQuitMessage(0)`, honored `stealth_mode`/`--show` + config validation, renamed `ActiveTab::ClassroomExam` to `ActiveTab::WorkstationLockdown`, and updated Spec 04)*
   - *Files:* `crates/openuwf-ui/src/{window,state,main}.rs`, `crates/openuwf-ui/tests/state_tests.rs`, `docs/specs/04-win32-ui-winsafe.md`
 
-- [ ] **A-12 (Critical/High): Fix `scripts/powershell/OpenUWF/OpenUWF.psm1` PS 5.1 JSON bug, `$args` shadowing, `Install-OpenUwf.ps1` CWD/ACL gaps, and `openuwf.inf` `UpperFilters` notes**
-  - *Files:* `scripts/powershell/OpenUWF/OpenUWF.psm1`, `scripts/powershell/Install-OpenUwf.ps1`, `scripts/powershell/Enable-TestLab.ps1`, `deploy/openuwf.inf`
+- [x] **A-12 (Critical/High): Fix `scripts/powershell/OpenUWF/OpenUWF.psm1` PS 5.1 JSON bug, `$args` shadowing, `Install-OpenUwf.ps1` CWD/ACL gaps, and `openuwf.inf` `UpperFilters` notes** *(Resolved: joined `$raw` array lines prior to `ConvertFrom-Json` + StrictMode `PSObject.Properties` checks + renamed `$args` to `$cmdArgs` + optional `-Passphrase` stdin piping in `OpenUWF.psm1`; anchored `Install-OpenUwf.ps1` via `$PSScriptRoot` and enforced restrictive SID-based `icacls.exe` ACLs on `$DataDir` & `$InstallDir`; added `$LASTEXITCODE`/param checks in `Enable-TestLab.ps1`; documented `StorageVolume\UpperFilters` append & pre-uninstall removal rules in `deploy/openuwf.inf`, `deploy/README.md`, and Spec 06)*
+  - *Files:* `scripts/powershell/OpenUWF/OpenUWF.psm1`, `scripts/powershell/{Install-OpenUwf,Enable-TestLab}.ps1`, `deploy/{openuwf.inf,README.md}`, `docs/specs/06-hybrid-overlay-and-boot-immutability.md`, `crates/openuwf-ctl/tests/fleet_tests.rs`
 
 ---
 

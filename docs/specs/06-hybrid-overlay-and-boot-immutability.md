@@ -236,6 +236,7 @@ pub struct OuwfSwapConfigReq {
 
 1. **Preserve `StorageVolume\UpperFilters`:**
    - Installation must **prepend/append** `"openuwf"` to `HKLM\SYSTEM\CurrentControlSet\Control\Class\{71A27CDD-812A-11CF-BEC7-08002BE2092F}\UpperFilters` rather than overwriting, preserving `volsnap` (VSS) and `fvevol` (BitLocker).
+   - `deploy/openuwf.inf` installs the `FltMgr` minifilter service (`SERVICE_BOOT_START`, altitude `370050`) and explicitly documents safe append (`0x00010008` / scripted append after isolated `D:` validation) and mandatory pre-uninstall removal of `"openuwf"` from `StorageVolume\UpperFilters` to prevent `INACCESSIBLE_BOOT_DEVICE` BSODs.
 2. **Boot-Phase Discovery & 4K-Aligned Dual-Slot Superblock:**
    - Disk I/O must **not** be issued during `DriverEntry` or `AddDevice` (prior to `IRP_MN_START_DEVICE`). Boot-critical parameters (`next_enabled`, `thaw_reboots_remaining`, swap extent layout) are read from `HKLM\SYSTEM\CurrentControlSet\Services\openuwf\Parameters` at `SERVICE_BOOT_START`, and any raw superblock I/O executes post-`IRP_MN_START_DEVICE` using **sector-aligned (4096-byte for 4Kn)** A/B dual-slot CRC32 blocks outside the Tier 2 spillover data range.
    - `OuwfBootSuperblock::transition_reboot` increments `generation` only when `thaw_reboots_remaining > 0`. On checksum failure, fail-safe logs an error and boots safely rather than locking into an unrecoverable Frozen loop.

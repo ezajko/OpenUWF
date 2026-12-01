@@ -1,21 +1,70 @@
 #requires -Version 5.1
 Set-StrictMode -Version Latest
 
-function Invoke-OuwfCtlJson {
-    param(
-        [Parameter(Mandatory)] [string[]]$Arguments
-    )
+function Resolve-OuwfCtlPath {
+    [CmdletBinding()]
+    param()
+
     $exe = Get-Command ouwfctl.exe -ErrorAction SilentlyContinue
-    if (-not $exe) {
-        throw "ouwfctl.exe not found in PATH."
+    if ($null -ne $exe) {
+        return $exe.Source
     }
-    $raw = & $exe.Source --json @Arguments
-    $parsed = $raw | ConvertFrom-Json
+
+    $fallback = Join-Path $env:ProgramFiles 'OpenUWF\ouwfctl.exe'
+    if (Test-Path -LiteralPath $fallback) {
+        return $fallback
+    }
+
+    throw "ouwfctl.exe not found in PATH or '$fallback'."
+}
+
+function Invoke-OuwfCtlJson {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string[]]$Arguments,
+        [SecureString]$Passphrase
+    )
+
+    $exePath = Resolve-OuwfCtlPath
+
+    if ($null -ne $Passphrase) {
+        $plainPass = [System.Net.NetworkCredential]::new('', $Passphrase).Password
+        try {
+            $raw = $plainPass | & $exePath --json --password-stdin @Arguments
+            $exitCode = $LASTEXITCODE
+        }
+        finally {
+            $plainPass = $null
+        }
+    }
+    else {
+        $raw = & $exePath --json @Arguments
+        $exitCode = $LASTEXITCODE
+    }
+
+    # Join line array into a single string so Windows PowerShell 5.1 ConvertFrom-Json handles multi-line JSON cleanly.
+    $rawText = (@($raw) -join [Environment]::NewLine).Trim()
+    if ([string]::IsNullOrWhiteSpace($rawText)) {
+        throw "ouwfctl.exe produced no output (exit code $exitCode)."
+    }
+
+    $parsed = $rawText | ConvertFrom-Json
+    $hasErrorProp = $null -ne $parsed.PSObject.Properties['error']
+    $hasDataProp = $null -ne $parsed.PSObject.Properties['data']
+
     if (-not $parsed.success) {
-        $msg = if ($parsed.error) { $parsed.error.message } else { "ouwfctl failed with exit code $($parsed.exit_code)" }
+        $msg = if ($hasErrorProp -and $null -ne $parsed.error) {
+            $parsed.error.message
+        }
+        else {
+            "ouwfctl failed with exit code $($parsed.exit_code)"
+        }
         throw $msg
     }
-    return $parsed.data
+
+    if ($hasDataProp) {
+        return $parsed.data
+    }
 }
 
 function Get-OpenUwfStatus {
@@ -29,41 +78,66 @@ function Get-OpenUwfOverlay {
 }
 
 function Enable-OpenUwf {
-    [CmdletBinding()] param([switch]$Now)
-    $args = @('enable')
-    if ($Now) { $args += '--now' }
-    Invoke-OuwfCtlJson -Arguments $args
+    [CmdletBinding()]
+    param(
+        [switch]$Now,
+        [SecureString]$Passphrase
+    )
+    $cmdArgs = @('enable')
+    if ($Now) { $cmdArgs += '--now' }
+    Invoke-OuwfCtlJson -Arguments $cmdArgs -Passphrase $Passphrase
 }
 
 function Disable-OpenUwf {
-    [CmdletBinding()] param([switch]$Now)
-    $args = @('disable')
-    if ($Now) { $args += '--now' }
-    Invoke-OuwfCtlJson -Arguments $args
+    [CmdletBinding()]
+    param(
+        [switch]$Now,
+        [SecureString]$Passphrase
+    )
+    $cmdArgs = @('disable')
+    if ($Now) { $cmdArgs += '--now' }
+    Invoke-OuwfCtlJson -Arguments $cmdArgs -Passphrase $Passphrase
 }
 
 function Set-OpenUwfThaw {
-    [CmdletBinding()] param([Parameter(Mandatory)] [ValidateRange(1, 100)] [uint32]$Reboots)
-    Invoke-OuwfCtlJson -Arguments @('thaw', '--reboots', $Reboots.ToString())
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [ValidateRange(1, 100)] [uint32]$Reboots,
+        [SecureString]$Passphrase
+    )
+    Invoke-OuwfCtlJson -Arguments @('thaw', '--reboots', $Reboots.ToString()) -Passphrase $Passphrase
 }
 
 function Protect-OpenUwfVolume {
-    [CmdletBinding()] param([Parameter(Mandatory)] [ValidatePattern('^[A-Za-z]$')] [string]$DriveLetter)
-    Invoke-OuwfCtlJson -Arguments @('volume', 'protect', $DriveLetter)
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [ValidatePattern('^[A-Za-z]$')] [string]$DriveLetter,
+        [SecureString]$Passphrase
+    )
+    Invoke-OuwfCtlJson -Arguments @('volume', 'protect', $DriveLetter) -Passphrase $Passphrase
 }
 
 function Unprotect-OpenUwfVolume {
-    [CmdletBinding()] param([Parameter(Mandatory)] [ValidatePattern('^[A-Za-z]$')] [string]$DriveLetter)
-    Invoke-OuwfCtlJson -Arguments @('volume', 'unprotect', $DriveLetter)
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [ValidatePattern('^[A-Za-z]$')] [string]$DriveLetter,
+        [SecureString]$Passphrase
+    )
+    Invoke-OuwfCtlJson -Arguments @('volume', 'unprotect', $DriveLetter) -Passphrase $Passphrase
 }
 
 function Add-OpenUwfExclusion {
-    [CmdletBinding()] param([Parameter(Mandatory)] [string]$Path)
-    Invoke-OuwfCtlJson -Arguments @('exclude', 'add', $Path)
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Path,
+        [SecureString]$Passphrase
+    )
+    Invoke-OuwfCtlJson -Arguments @('exclude', 'add', $Path) -Passphrase $Passphrase
 }
 
 function Test-OpenUwfLockdown {
-    [CmdletBinding()] param([Parameter(Mandatory)] [string]$Profile)
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Profile)
     Invoke-OuwfCtlJson -Arguments @('lock', 'check', '--profile', $Profile)
 }
 
@@ -71,18 +145,23 @@ function Start-OpenUwfLockdown {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string]$Profile,
-        [uint32]$DurationMinutes = 0
+        [uint32]$DurationMinutes = 0,
+        [SecureString]$Passphrase
     )
-    $args = @('lock', 'apply', '--profile', $Profile)
+    $cmdArgs = @('lock', 'apply', '--profile', $Profile)
     if ($DurationMinutes -gt 0) {
-        $args += @('--duration-minutes', $DurationMinutes.ToString())
+        $cmdArgs += @('--duration-minutes', $DurationMinutes.ToString())
     }
-    Invoke-OuwfCtlJson -Arguments $args
+    Invoke-OuwfCtlJson -Arguments $cmdArgs -Passphrase $Passphrase
 }
 
 function Stop-OpenUwfLockdown {
-    [CmdletBinding()] param([string]$Token)
-    $args = @('lock', 'release')
-    if ($Token) { $args += @('--token', $Token) }
-    Invoke-OuwfCtlJson -Arguments $args
+    [CmdletBinding()]
+    param(
+        [string]$Token,
+        [SecureString]$Passphrase
+    )
+    $cmdArgs = @('lock', 'release')
+    if ($Token) { $cmdArgs += @('--token', $Token) }
+    Invoke-OuwfCtlJson -Arguments $cmdArgs -Passphrase $Passphrase
 }

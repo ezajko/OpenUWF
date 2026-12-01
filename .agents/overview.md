@@ -317,6 +317,12 @@
 - **Decision:** Align `openuwf-ui/src/window.rs` with `winsafe 0.0.29` while preserving crate-wide `#![forbid(unsafe_code)]`: construct `co::MOD` and `co::VK` via safe bitflag/constant lookup tables instead of `unsafe from_raw()`, handle `WM_HOTKEY` via `GuiEventsWindow::wm(co::WM::HOTKEY, ...)`, return `AnyResult<()>` from `wm_destroy`, call `winsafe::PostQuitMessage(0)`, respect `UiConfig.stealth_mode` (`co::WS::VISIBLE` + `co::SW::HIDE`/`SHOW`), validate `UiConfig` before window startup, and rename `ActiveTab::ClassroomExam` to `ActiveTab::WorkstationLockdown`.
 - **Verification Scope:** Every Windows API symbol/signature was verified against cached `winsafe-0.0.29` crate sources on Linux; full MSVC target compilation executes in CI `windows-build` (`x86_64-pc-windows-msvc`).
 
+---
+
+### ADR-019: PowerShell 5.1 StrictMode, Restricted Deployment ACLs & `StorageVolume` INF Policy (A-12)
+- **Date:** 2026-12-01 | **Status:** Accepted
+- **Decision:** Join native CLI output arrays (`@($raw) -join [Environment]::NewLine`) and inspect `PSObject.Properties` in `OpenUWF.psm1` for Windows PowerShell 5.1 + `StrictMode` compatibility, eliminate `$args` automatic variable shadowing (`$cmdArgs`), pipe optional `[SecureString]` passphrases strictly via `--password-stdin`, anchor `Install-OpenUwf.ps1` paths via `$PSScriptRoot`, apply SID-based `icacls.exe /inheritance:r` ACLs (`*S-1-5-18`, `*S-1-5-32-544`) to `$DataDir`/`$InstallDir`, enforce `$LASTEXITCODE` checks in `Enable-TestLab.ps1`, and document non-destructive `StorageVolume\UpperFilters` (`{71A27CDD-812A-11CF-BEC7-08002BE2092F}`) append and pre-uninstall removal rules inside `deploy/openuwf.inf`.
+
 
 
 

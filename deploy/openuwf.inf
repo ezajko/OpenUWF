@@ -1,7 +1,21 @@
 ;
-; OpenUWF Kernel Filter Driver Setup Information (Windows 10/11 x64)
+; OpenUWF Hybrid Kernel Filter Driver Setup Information (Windows 10/11 x64)
 ; Author: Ernedin Zajko <ezajko@root.ba>
 ; License: GPL-3.0-or-later
+;
+; IMPORTANT — Hybrid Architecture & StorageVolume UpperFilters Policy (Spec 06 §8):
+;   1. This INF installs openuwf.sys as a FltMgr ActivityMonitor minifilter service
+;      (StartType = 0 / SERVICE_BOOT_START, Altitude = 370050).
+;   2. It INTENTIONALLY does NOT overwrite the StorageVolume class UpperFilters registry
+;      value: HKLM\SYSTEM\CurrentControlSet\Control\Class\{71A27CDD-812A-11CF-BEC7-08002BE2092F}\UpperFilters
+;      Overwriting UpperFilters unconditionally can strip 'volsnap' (VSS) or 'fvevol'
+;      (BitLocker) and trigger INACCESSIBLE_BOOT_DEVICE on reboot.
+;   3. Always validate openuwf.sys on an isolated secondary volume (D:) with Driver Verifier
+;      first, then APPEND (never overwrite — e.g. INF FLG_ADDREG_APPEND 0x00010008 or atomic
+;      REG_MULTI_SZ preservation) "openuwf" to StorageVolume\UpperFilters.
+;   4. BEFORE running [DefaultUninstall.NTamd64], remove "openuwf" from
+;      StorageVolume\UpperFilters so Windows does not boot-fail waiting for a deleted
+;      SERVICE_BOOT_START upper filter driver.
 ;
 
 [Version]

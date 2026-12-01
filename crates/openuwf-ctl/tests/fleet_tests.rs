@@ -394,3 +394,40 @@ fn test_send_signed_envelope_rejects_oversized_response_line() {
     assert!(res.is_err());
     srv.join().unwrap();
 }
+
+#[test]
+fn test_a12_powershell_and_inf_deployment_invariants() {
+    use std::path::PathBuf;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("workspace root");
+
+    let psm1 = std::fs::read_to_string(root.join("scripts/powershell/OpenUWF/OpenUWF.psm1"))
+        .expect("read OpenUWF.psm1");
+    assert!(
+        !psm1.contains("$args =") && !psm1.contains("$args +="),
+        "OpenUWF.psm1 must not shadow automatic $args variable"
+    );
+    assert!(psm1.contains("-join [Environment]::NewLine"));
+    assert!(psm1.contains("PSObject.Properties"));
+
+    let install_ps1 = std::fs::read_to_string(root.join("scripts/powershell/Install-OpenUwf.ps1"))
+        .expect("read Install-OpenUwf.ps1");
+    assert!(install_ps1.contains("$PSScriptRoot"));
+    assert!(!install_ps1.contains(r".\deploy\"));
+    assert!(!install_ps1.contains(r".\mof\"));
+    assert!(install_ps1.contains("*S-1-5-18"));
+    assert!(install_ps1.contains("*S-1-5-32-544"));
+    assert!(install_ps1.contains("/inheritance:r"));
+
+    let testlab_ps1 = std::fs::read_to_string(root.join("scripts/powershell/Enable-TestLab.ps1"))
+        .expect("read Enable-TestLab.ps1");
+    assert!(testlab_ps1.contains("$LASTEXITCODE"));
+
+    let inf = std::fs::read_to_string(root.join("deploy/openuwf.inf")).expect("read openuwf.inf");
+    assert!(inf.contains("{71A27CDD-812A-11CF-BEC7-08002BE2092F}"));
+    assert!(inf.contains("UpperFilters"));
+    assert!(inf.contains("370050"));
+}
