@@ -310,6 +310,13 @@
 - **Decision:** Bound single `calculate_block_extents` splits in `openuwf_driver::radix` to `MAX_EXTENT_SECTORS = 131_072` (64 MiB / 16,384 4 KB blocks max, matching safe kernel Non-Paged Pool bounds well above typical Windows storage SRB `MaximumTransferLength`), returning an empty `Vec` for non-overflowing huge counts instead of attempting multi-GB `Vec::with_capacity` allocations; update `fuzz_ipc_framing.rs` to use `decode_header`/`decode_payload` and wire `cargo clippy -- -D warnings` into `.github/workflows/ci.yml`.
 - **Rationale:** Prevents libFuzzer OOM aborts in `fuzz_block_extents.rs` and Ring 0 Non-Paged Pool exhaustion from oversized sector counts while aligning `fuzz_ipc_framing.rs` with the actual `openuwf-protocol` API.
 
+---
+
+### ADR-018: WinSafe 0.0.29 Safe API Parity & `ActiveTab::WorkstationLockdown` (A-11)
+- **Date:** 2026-12-01 | **Status:** Accepted
+- **Decision:** Align `openuwf-ui/src/window.rs` with `winsafe 0.0.29` while preserving crate-wide `#![forbid(unsafe_code)]`: construct `co::MOD` and `co::VK` via safe bitflag/constant lookup tables instead of `unsafe from_raw()`, handle `WM_HOTKEY` via `GuiEventsWindow::wm(co::WM::HOTKEY, ...)`, return `AnyResult<()>` from `wm_destroy`, call `winsafe::PostQuitMessage(0)`, respect `UiConfig.stealth_mode` (`co::WS::VISIBLE` + `co::SW::HIDE`/`SHOW`), validate `UiConfig` before window startup, and rename `ActiveTab::ClassroomExam` to `ActiveTab::WorkstationLockdown`.
+- **Verification Scope:** Every Windows API symbol/signature was verified against cached `winsafe-0.0.29` crate sources on Linux; full MSVC target compilation executes in CI `windows-build` (`x86_64-pc-windows-msvc`).
+
 
 
 

@@ -259,8 +259,8 @@ fn test_ui_controller_set_protection_commit_file_and_all_tabs() {
     assert!(state.error_message.is_none());
     state.switch_tab(ActiveTab::Maintenance);
     assert_eq!(state.active_tab, ActiveTab::Maintenance);
-    state.switch_tab(ActiveTab::ClassroomExam);
-    assert_eq!(state.active_tab, ActiveTab::ClassroomExam);
+    state.switch_tab(ActiveTab::WorkstationLockdown);
+    assert_eq!(state.active_tab, ActiveTab::WorkstationLockdown);
 }
 
 #[test]
@@ -300,4 +300,23 @@ fn test_ui_controller_wraps_privileged_requests_after_login() {
             ..
         } if session_token == tok
     ));
+}
+
+#[test]
+fn test_a11_application_window_validates_config_and_workstation_lockdown_tab() {
+    use openuwf_ui::ApplicationWindow;
+    use std::sync::Arc;
+
+    let mut invalid_cfg = UiConfig::default();
+    invalid_cfg.hotkey_modifiers = 0;
+    let bad_app = ApplicationWindow::new(Arc::new(UiController::new(invalid_cfg)));
+    assert!(bad_app.run().is_err());
+    assert!(bad_app.run_with_visibility(true).is_err());
+
+    let valid_app = ApplicationWindow::new(Arc::new(UiController::new(UiConfig::default())));
+    assert!(valid_app.run_with_visibility(true).is_ok());
+
+    let mut state = UiState::default();
+    state.switch_tab(ActiveTab::WorkstationLockdown);
+    assert_eq!(state.active_tab as u8, 3);
 }

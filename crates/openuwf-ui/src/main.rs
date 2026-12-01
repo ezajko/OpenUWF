@@ -25,12 +25,12 @@ struct Args {
 }
 
 fn main() {
-    let _args = Args::parse();
+    let args = Args::parse();
     let config = UiConfig::default();
     let controller = Arc::new(UiController::new(config));
     let app = ApplicationWindow::new(controller);
 
-    if let Err(e) = app.run() {
+    if let Err(e) = app.run_with_visibility(args.show) {
         eprintln!("[ERROR] UI initialization failed: {e}");
         std::process::exit(1);
     }

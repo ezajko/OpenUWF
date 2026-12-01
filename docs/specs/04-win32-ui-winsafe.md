@@ -125,7 +125,7 @@ pub enum ActiveTab {
     Dashboard,
     ExclusionsAndCommit,
     Maintenance,
-    ClassroomExam,
+    WorkstationLockdown,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -219,12 +219,13 @@ impl UiState {
   - **Schedule Controls:** Checkbox to enable automated scheduled runs.
   - **Action Button:** `[ Trigger Maintenance Run Now ]`.
 
-### 5.5 Screen 5: Classroom & Exam Mode Tab
-- **Tab 4 Controls (`ClassroomExam`):**
+### 5.5 Screen 5: Workstation Lockdown Tab
+- **Tab 4 Controls (`WorkstationLockdown`):**
   - **Options:**
+    - `LockdownProfile` selector, Pre-Flight check view, and break-glass recovery controls.
     - `[X] Block USB Mass Storage`
-    - `[X] Enable WFP Network Isolation` (Allowed LMS URL input)
-  - **Action Button:** `[ Activate Exam Lockdown Mode ]`.
+    - `[X] Enable WFP Network Isolation` (Allowed LMS URL / Whitelist input)
+  - **Action Button:** `[ Activate Workstation Lockdown ]`.
 
 ---
 
@@ -253,6 +254,6 @@ impl UiState {
      - `EmptyClipboard()` on focus loss.
      - `SetWindowDisplayAffinity(WDA_MONITOR)` and transparent watermark rendering on OpenUWF's own owned overlay/kiosk windows.
 3. **Stealth Lifecycle, Tray & Safety:**
-   - `crates/openuwf-ui` enforces `#![forbid(unsafe_code)]`; tray (`Shell_NotifyIconW`) and Win32 hooks are wrapped safely via `openuwf-win32` / `winsafe`.
+   - `crates/openuwf-ui` enforces `#![forbid(unsafe_code)]`; tray (`Shell_NotifyIconW`) and Win32 hooks are wrapped safely via `openuwf-win32` / `winsafe` 0.0.29 (safe `co::MOD`/`co::VK` bitflag/constant mapping without `from_raw`, `wm(co::WM::HOTKEY, ...)` dispatch, and `winsafe::PostQuitMessage(0)`).
    - Respects `UiConfig.stealth_mode` (`SW_HIDE` on startup unless `--show` is passed), `WM_CLOSE` hiding to tray, `WM_HOTKEY` summoning `AuthModal`/`Dashboard`, and `WM_TIMER` driven by `UiConfig.telemetry_refresh_ms`.
-   - `ClassroomExam` tab is updated to **Workstation Lockdown** tab driving `LockdownProfile` selection, pre-flight check, and break-glass recovery.
+   - `ActiveTab::WorkstationLockdown` replaces `ClassroomExam` for the **Workstation Lockdown** tab driving `LockdownProfile` selection, pre-flight check, and break-glass recovery.

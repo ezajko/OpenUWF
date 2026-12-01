@@ -21,7 +21,7 @@ pub enum ActiveTab {
     Dashboard = 0,
     ExclusionsAndCommit = 1,
     Maintenance = 2,
-    ClassroomExam = 3,
+    WorkstationLockdown = 3,
 }
 
 #[derive(Debug, Clone, PartialEq)]
