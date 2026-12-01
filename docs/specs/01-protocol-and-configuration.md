@@ -28,14 +28,18 @@ Windows I/O Control Codes (IOCTLs) are 32-bit values packed via the `CTL_CODE` m
 $$\text{IOCTL} = (\text{DeviceType} \ll 16) \mid (\text{Access} \ll 14) \mid (\text{Function} \ll 2) \mid \text{Method}$$
 
 - **Device Type (`DeviceType`):** `0x8000` (`FILE_DEVICE_OPENUWF`). In accordance with Microsoft WDK rules, values `0x8000` to `0xFFFF` are reserved for third-party vendors and custom hardware/filter drivers.
-- **Function Code Range:** `0x800` to `0x806`. Values `0x800` through `0xFFF` are reserved for vendor-specific function codes.
+- **Function Code Range:** `0x800` to `0x809` (see §7.1 for `0x807`–`0x809`). Values `0x800` through `0xFFF` are reserved for vendor-specific function codes.
 - **Transfer Method (`Method`):** `METHOD_BUFFERED` (`0`). The Windows I/O Manager allocates a single system non-paged pool buffer (`Irp->AssociatedIrp.SystemBuffer`) sized to $\max(\text{InputBufferLength}, \text{OutputBufferLength})$. The kernel copies input from user space before dispatching the IRP, and copies output to user space upon completion. This eliminates raw user-mode pointer dereferencing and protects against Time-of-Check to Time-of-Use (TOCTOU) exploits.
 - **Access (`Access`):** `FILE_READ_DATA | FILE_WRITE_DATA` (`3`) for state/configuration-modifying calls; `FILE_READ_DATA` (`1`) for telemetry and status polling.
 
 ```rust
-// Macro equivalent to Microsoft WDK CTL_CODE
+// Macro equivalent to Microsoft WDK CTL_CODE (with Win32 bitfield masking)
+#[inline(always)]
 pub const fn ctl_code(device_type: u32, function: u32, method: u32, access: u32) -> u32 {
-    (device_type << 16) | (access << 14) | (function << 2) | method
+    ((device_type & 0xFFFF) << 16)
+        | ((access & 0x3) << 14)
+        | ((function & 0xFFF) << 2)
+        | (method & 0x3)
 }
 
 pub const FILE_DEVICE_OPENUWF: u32 = 0x8000;
@@ -381,39 +385,56 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OpenUwfConfig {
+    #[serde(default)]
+    pub protection_mode: ProtectionMode,
+    #[serde(default)]
+    pub thaw_space: ThawSpaceConfig,
     pub service: ServiceConfig,
     pub overlay: OverlayConfig,
     pub watchdog: WatchdogConfig,
     pub auth: AuthConfig,
     pub maintenance: MaintenanceConfig,
-    pub exam: ExamConfig,
+    #[serde(default)]
+    pub lockdown: LockdownConfig,
     pub mtls: MtlsConfig,
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
 }
 
 impl Default for OpenUwfConfig {
     fn default() -> Self {
         Self {
+            protection_mode: ProtectionMode::default(),
+            thaw_space: ThawSpaceConfig::default(),
             service: ServiceConfig::default(),
             overlay: OverlayConfig::default(),
             watchdog: WatchdogConfig::default(),
             auth: AuthConfig::default(),
             maintenance: MaintenanceConfig::default(),
-            exam: ExamConfig::default(),
+            lockdown: LockdownConfig::default(),
             mtls: MtlsConfig::default(),
+            telemetry: TelemetryConfig::default(),
         }
     }
 }
 
 impl OpenUwfConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.thaw_space.validate()?;
         self.service.validate()?;
         self.overlay.validate()?;
         self.watchdog.validate()?;
         self.auth.validate()?;
         self.maintenance.validate()?;
-        self.exam.validate()?;
+        self.lockdown.validate()?;
         self.mtls.validate()?;
+        self.telemetry.validate()?;
         Ok(())
+    }
+
+    /// Returns `true` when path-based FltMgr exclusions are active (`Uwf` mode).
+    pub fn effective_exclusions_enabled(&self) -> bool {
+        matches!(self.protection_mode, ProtectionMode::Uwf)
     }
 }
 ```
@@ -602,36 +623,25 @@ impl MaintenanceConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ExamConfig {
-    pub allowed_lms_url: String,
-    pub block_usb_storage: bool,
-    pub process_poll_interval_ms: u64,
-}
-
-impl Default for ExamConfig {
-    fn default() -> Self {
-        Self {
-            allowed_lms_url: String::new(),
-            block_usb_storage: true,
-            process_poll_interval_ms: 100,
-        }
-    }
-}
-
-impl ExamConfig {
-    pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.process_poll_interval_ms < 20 {
-            return Err(ConfigError::InvalidValue("process_poll_interval_ms cannot be below 20ms"));
-        }
-        Ok(())
-    }
+// Note: ExamConfig was superseded by `LockdownConfig` + `LockdownProfile` (Spec 09).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum FleetTransportMode {
+    #[default]
+    Disabled,
+    PskAead,
+    Mtls,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MtlsConfig {
     pub enabled: bool,
+    #[serde(default)]
+    pub transport_mode: FleetTransportMode,
+    #[serde(default = "default_mtls_listen_address")]
+    pub listen_address: String,
     pub listen_port: u16,
+    #[serde(default = "default_psk_key_path")]
+    pub psk_key_path: String,
     pub ca_certificate_path: String,
     pub server_certificate_path: String,
     pub server_private_key_path: String,
@@ -643,7 +653,10 @@ impl Default for MtlsConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            transport_mode: FleetTransportMode::Disabled,
+            listen_address: String::from("0.0.0.0"),
             listen_port: 8443,
+            psk_key_path: String::from(r"%ProgramData%\OpenUWF\fleet.key"),
             ca_certificate_path: String::from(r"%ProgramData%\OpenUWF\certs\ca.crt"),
             server_certificate_path: String::from(r"%ProgramData%\OpenUWF\certs\node.crt"),
             server_private_key_path: String::from(r"%ProgramData%\OpenUWF\certs\node.key"),
@@ -654,19 +667,44 @@ impl Default for MtlsConfig {
 }
 
 impl MtlsConfig {
+    /// Returns `true` only when mTLS 1.3 transport is active and client certificate verification is enabled.
+    pub fn effective_require_client_cert(&self) -> bool {
+        self.enabled && self.transport_mode == FleetTransportMode::Mtls && self.require_client_cert
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.enabled {
+            if self.listen_address.trim().is_empty() {
+                return Err(ConfigError::MissingRequired("mtls.listen_address"));
+            }
             if self.listen_port == 0 {
                 return Err(ConfigError::InvalidValue("mTLS listen_port cannot be 0"));
             }
-            if self.ca_certificate_path.is_empty() {
-                return Err(ConfigError::InvalidValue("mTLS ca_certificate_path cannot be empty when mTLS is enabled"));
-            }
-            if self.server_certificate_path.is_empty() {
-                return Err(ConfigError::InvalidValue("mTLS server_certificate_path cannot be empty when mTLS is enabled"));
-            }
-            if self.server_private_key_path.is_empty() {
-                return Err(ConfigError::InvalidValue("mTLS server_private_key_path cannot be empty when mTLS is enabled"));
+            match self.transport_mode {
+                FleetTransportMode::PskAead => {
+                    if self.psk_key_path.trim().is_empty() {
+                        return Err(ConfigError::InvalidValue(
+                            "psk_key_path cannot be empty when PskAead transport is enabled",
+                        ));
+                    }
+                }
+                FleetTransportMode::Disabled | FleetTransportMode::Mtls => {
+                    if self.ca_certificate_path.is_empty() {
+                        return Err(ConfigError::InvalidValue(
+                            "mTLS ca_certificate_path cannot be empty when mTLS is enabled",
+                        ));
+                    }
+                    if self.server_certificate_path.is_empty() {
+                        return Err(ConfigError::InvalidValue(
+                            "mTLS server_certificate_path cannot be empty when mTLS is enabled",
+                        ));
+                    }
+                    if self.server_private_key_path.is_empty() {
+                        return Err(ConfigError::InvalidValue(
+                            "mTLS server_private_key_path cannot be empty when mTLS is enabled",
+                        ));
+                    }
+                }
             }
         }
         Ok(())
@@ -742,12 +780,12 @@ pub enum ConfigError {
 The following amendments supersede earlier conflicting definitions in Sections 2–5:
 
 1. **IOCTL Range & Superblock Extensions:**
-   - Function codes span `0x800`–`0x809` (`0x807` `IOCTL_OUWF_SET_SWAP_EXTENTS`, `0x808` `IOCTL_OUWF_READ_SUPERBLOCK`, `0x809` `IOCTL_OUWF_WRITE_SUPERBLOCK`).
-   - `OuwfSwapExtentDescriptor` and `OuwfBootSuperblock` (4K-aligned dual-slot A/B format for 4Kn compatibility) are part of the canonical protocol ABI.
+   - Function codes span `0x800`–`0x809` (`0x807` `IOCTL_OUWF_SET_SWAP_EXTENTS`, `0x808` `IOCTL_OUWF_READ_SUPERBLOCK`, `0x809` `IOCTL_OUWF_WRITE_SUPERBLOCK`), accompanied by `OuwfSwapExtentDescriptor` (32 B), `OuwfSwapConfigReq` (400 B, align 8, `[OuwfSwapExtentDescriptor; 16]`), `OUWF_SUPERBLOCK_MAGIC`, `OUWF_SUPERBLOCK_VERSION`, and `crc32_ieee()`.
+   - In the current v0.1 protocol ABI (`ioctl.rs`), `OuwfBootSuperblock` is a single-slot **512-byte** (`align 8`, `_padding: u32`, `_reserved: [u8; 444]`) `#[repr(C)]` struct. Extending physical storage I/O to 4K-aligned dual-slot A/B format for 4Kn compatibility is `[Deferred: Batch 5 / R-04]`.
 2. **IPC Framing, Bounds & Lockdown Variants:**
-   - `IpcHeader` framing enforces `OUWF_IPC_FRAME_HEADER_SIZE = 16` and `OUWF_MAX_PAYLOAD_SIZE` (configurable upper bound, default 16 MB) *before* buffer allocation to prevent OOM DoS.
-   - `IpcRequest` includes `ApplyLockdownProfile`, `ReleaseLockdown`, `BreakGlassLockdown`, `QueryLockdownStatus`, and `CheckPreFlight`. `SetExamMode` and `ExamConfig` are deprecated aliases retained solely for backward compatibility and route through `LockdownProfile`.
-   - `IpcResponse` includes `LockdownStatus` and `PreFlightReport`.
+   - `IpcHeader` framing enforces `OUWF_IPC_FRAME_HEADER_SIZE = 16` and compile-time `OUWF_MAX_PAYLOAD_SIZE = 16 * 1024 * 1024` (plus `payload_len > 0` rejection) inside `encode_frame()` / `decode_header()` / `decode_payload()` *before* payload decoding (`ServiceConfig.max_frame_size_bytes` defaults to 16 MB for service/mTLS stream framing).
+   - `IpcRequest` implements `is_privileged(&self) -> bool` (unauthenticated read/auth/break-glass calls return `false`) and includes `ApplyLockdownProfile`, `ReleaseLockdown`, `BreakGlassLockdown`, `QueryLockdownStatus`, `CheckPreFlight`, and `WithSession`. `SetExamMode` and `ExamConfig` were removed and superseded by `LockdownConfig` and `LockdownProfile` (Spec 09).
+   - `IpcResponse` includes `AuthChallenge`, `Authenticated`, `LockdownStatus`, and `PreFlightReport`.
 3. **Authentication Model (ADR-014 & A-09):**
    - Primary transport identity uses Windows token impersonation (`ImpersonateNamedPipeClient` + `CheckTokenMembership(WinBuiltinAdministratorsSid)`).
    - **Fail-Closed & `allow_elevated_admin_bypass`:** By default (`AuthConfig.allow_elevated_admin_bypass == false`), ALL privileged `IpcRequest` operations (including from local Windows Administrators) require a valid session token issued via salted challenge-response authentication (`IpcRequest::RequestAuthChallenge` -> `IpcResponse::AuthChallenge` -> `IpcRequest::AuthResponse` -> `IpcResponse::Authenticated`). Only when `allow_elevated_admin_bypass == true` AND the caller is verified as an elevated Windows Administrator (`is_elevated_admin == true` via `dispatch_with_elevation`) may a privileged operation bypass session token auth.
@@ -755,10 +793,12 @@ The following amendments supersede earlier conflicting definitions in Sections 2
    - **Salted PBKDF2-HMAC-SHA256 Challenge-Response:** Unsalted client-side `SHA-256` pass-the-hash is prohibited. `RequestAuthChallenge` issues a single-use CSPRNG 32-byte `challenge_nonce` (bounded active store, TTL `challenge_ttl_seconds`), `salt`, and `iterations`; clients derive `dk = PBKDF2-HMAC-SHA256(passphrase, salt, iterations)` and return `response_mac = HMAC-SHA256(dk, b"OPENUWF-IPC-AUTH-V1" || challenge_nonce)`. Server verification consumes the challenge nonce (single-use even on failure), compares `response_mac` in constant time, and issues a CSPRNG 32-byte `session_token` wrapped via `WithSession { session_token, request }` for privileged `IpcRequest` calls.
 4. **`ServiceConfig` & Validation Completeness:**
    - `ServiceConfig` replaces `IpcConfig` and includes `pipe_name`, `telemetry_pipe_name` (read-only status pipe accessible to interactive users), `driver_device_name`, `wmi_namespace`, `profiles_dir` (default `%ProgramData%\OpenUWF\profiles`), `log_level`, `max_concurrent_ipc_clients`, and `max_frame_size_bytes`.
-   - `ServiceConfig::validate()` validates `log_level`, `driver_device_name`, `wmi_namespace`, and `profiles_dir`.
-   - `OverlayConfig::validate()` validates `overlay_type <= 2` and non-empty `swap_file_path`.
+   - `ServiceConfig::validate()` validates `pipe_name != telemetry_pipe_name`, non-empty pipe/device/WMI suffixes, `log_level`, `profiles_dir`, `max_concurrent_ipc_clients > 0`, and `max_frame_size_bytes` (`4096..=64 MiB`).
+   - `OverlayConfig::validate()` validates `overlay_type <= 2`, `tier2_swap_file_bytes > 0` when `overlay_type` is 1 or 2, and non-empty `swap_file_path` (`ConfigError::MissingRequired`).
    - `AuthConfig::validate()` validates `session_ttl_seconds > 0`, `max_failed_attempts > 0`, `lockout_duration_seconds > 0`, `challenge_ttl_seconds > 0`, `pbkdf2_iterations >= 10_000`, and optional `passphrase_hash` verifier syntax.
-   - `MaintenanceConfig::validate()` validates `script_runner_path` and `scheduled_cron`.
+   - `MaintenanceConfig::validate()` validates non-empty `script_runner_path` and `scheduled_cron` (`ConfigError::MissingRequired`) and `execution_timeout_seconds >= 60`.
+   - `OpenUwfConfig` includes `protection_mode`, `thaw_space`, `lockdown`, `telemetry`, and `effective_exclusions_enabled()`; `MtlsConfig` includes `FleetTransportMode`, `listen_address`, `psk_key_path`, and `effective_require_client_cert()`.
 5. **Domain Errors & `#![forbid(unsafe_code)]`:**
-   - `OuwfError` defines `Config(ConfigError)`, `Protocol(ProtocolError)`, and `Lockdown(LockdownError)`.
-   - `crates/openuwf-protocol` enforces `#![forbid(unsafe_code)]` across the entire crate (replacing raw pointer casts in `crc32` with safe `bytemuck`/field serialization).
+   - `OuwfError` defines `Config(#[from] ConfigError)`, `Protocol(#[from] ProtocolError)`, and `Lockdown(#[from] LockdownError)` (`InvalidVolume` formats `"Volume '{0}:' is not available or not recognized as fixed NTFS/ReFS volume"`).
+   - `ConfigError` derives `Debug, Clone, PartialEq, Eq` and provides `InvalidValue` (`"Invalid configuration value: {0}"`) and `MissingRequired` (`"Missing required configuration parameter: {0}"`). `ProtocolError` and `LockdownError` are defined in `error.rs`.
+   - `crates/openuwf-protocol` enforces `#![forbid(unsafe_code)]` across the entire crate (replacing raw pointer casts in `crc32_ieee` with safe byte/slice operations).

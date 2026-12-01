@@ -35,6 +35,7 @@ ouwfctl [GLOBAL FLAGS] <COMMAND> [OPTIONS]
 | `--quiet` | `-q` | `OUWF_QUIET` | `false` | Suppresses headers, banners, and non-error informational messages. |
 | `--pipe <PATH>` | `-p` | `OUWF_PIPE_NAME` | `\\.\pipe\OpenUWF_IPC` | Target Named Pipe path for local IPC. |
 | `--timeout <SECS>` | `-t` | `OUWF_TIMEOUT_SECS` | `15` | Maximum execution timeout in seconds. |
+| `--config <PATH>` | `-c` | `OUWF_CONFIG_PATH` | None | Optional configuration TOML file path (`status`, `fleet`, `thawspace`). |
 | `--password <PASS>` | N/A | `OUWF_PASSWORD` | None | Administrative authentication passphrase. |
 | `--password-stdin` | N/A | None | `false` | Reads passphrase securely from standard input. |
 
@@ -189,15 +190,17 @@ pub trait IpcTransport: Send + Sync {
 1. **Crate Layout & Safety:**
    - Crate path is `crates/openuwf-ctl` (binary `ouwfctl`), enforcing `#![forbid(unsafe_code)]`.
 2. **Command & Flag Alignment:**
-   - `ouwfctl lock` (`apply`, `release`, `status`, `check`, `break-glass`, `list`) is part of the canonical CLI grammar (`Spec 09 §8`); `ouwfctl exam` is a deprecated alias.
-   - `ouwfctl status` queries both `GetStatus` and `GetOverlayTelemetry` so `--json` and `--verbose` include live Tier 1 / Tier 2 overlay metrics and `uptime_seconds`.
-   - `ouwfctl maintenance run` supports `--timeout <SEC>`.
-   - `ouwfctl thaw --reboots <N>` validates `N > 0`.
+   - Global flags include `-c` / `--config <PATH>` (`OUWF_CONFIG_PATH`).
+   - `ouwfctl lock` (`apply`, `release`, `status`, `check`, `break-glass`, `list`) is the canonical containment grammar (`Spec 09 §8`); legacy `ouwfctl exam` was removed rather than retained as an alias.
+   - `ouwfctl fleet` (`status`, `discover`, `send`) and `ouwfctl thawspace` (`status`, `init`, `attach`, `detach`) are defined for Specs 10 and 11 respectively.
+   - `ouwfctl status` queries both `GetStatus` and `GetOverlayTelemetry` so `--json` and `--verbose` include live Tier 1 / Tier 2 overlay metrics, `uptime_seconds`, `protection_mode`, and (in `DeepFreeze` mode) `thaw_space_drive`.
+   - `ouwfctl maintenance run` parses `--timeout <SEC>`, though `IpcRequest::TriggerMaintenance` currently forwards only `profile_name` (`timeout` propagation is unimplemented).
+   - `ouwfctl thaw --reboots <N>` (short `-r`) validates `N > 0`.
 3. **Authentication & `--password-stdin`:**
    - By default (`AuthConfig.allow_elevated_admin_bypass == false`), all privileged commands require `--password` / `--password-stdin` (`OUWF_PASSWORD`) passphrase challenge-response authentication (`RequestAuthChallenge` -> `AuthChallenge` -> PBKDF2-HMAC-SHA256 + HMAC-SHA256 -> `AuthResponse`). Local elevated administrators authenticate automatically via Windows Named Pipe token impersonation (`ImpersonateNamedPipeClient`) *only* when `AuthConfig.allow_elevated_admin_bypass == true`. When `--password-stdin` is passed, `ouwfctl` reads the passphrase from `stdin` (trimmed) and executes the challenge-response handshake, failing closed if the service has no valid passphrase verifier configured.
 4. **JSON Stream & Error Code Fidelity:**
    - When `--json` is specified, **both** successes and errors are printed exclusively to `stdout` as `CliOutput<T>` (never `stderr`).
-   - `CliOutput.error.code` preserves the underlying service error code (e.g., `401`), while the process exit code maps `401` / `OuwfError::AccountLockedOut` to `EXIT_AUTH_FAILED (2)` and `0x80070070` to `EXIT_OVERLAY_FULL (5)`.
-5. **Overlapped Named Pipe Timeout & Zero Hardcoding:**
-   - `NamedPipeTransport` uses `openuwf-win32` (`WaitNamedPipeW` + `FILE_FLAG_OVERLAPPED`) to honor `timeout_secs` on connect, write, and read, and increments a monotonic `sequence_id` per frame.
-   - CLI defaults (`pipe`, `timeout`) come from a typed `CliConfig::default()` struct, and `lock list` queries the service / `profiles_dir` rather than a hardcoded list.
+   - Currently `executor.rs` maps `IpcResponse::Error.code` (`401` -> `EXIT_AUTH_FAILED (2)`, `0x80070070` -> `EXIT_OVERLAY_FULL (5)`, other -> `EXIT_GENERAL_ERROR (1)`) and passes that mapped `exit_code` into `CliOutput::err(exit_code, message)`, so `CliOutput.error.code` (`i32`) mirrors the CLI exit code rather than preserving the raw `u32` service error code.
+5. **Named Pipe Transport & Defaults:**
+   - `NamedPipeTransport` increments a monotonic `sequence_id` per frame and validates `IpcMessageType::Response` + `sequence_id` via `validate_response_header()`; on Windows it currently connects via `std::fs::OpenOptions` without consuming `openuwf-win32` (`WaitNamedPipeW` + `FILE_FLAG_OVERLAPPED` `timeout_secs` enforcement is `[Deferred: Batch 5 / R-03]`).
+   - CLI defaults (`pipe = \\.\pipe\OpenUWF_IPC`, `timeout = 15`) are currently declared directly in `clap` `#[arg(...)]` attributes (`Cli`), without a separate `CliConfig` struct, and `lock list` enumerates profiles from the configured `profiles_dir` directory.

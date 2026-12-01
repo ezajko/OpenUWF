@@ -323,6 +323,13 @@
 - **Date:** 2026-12-01 | **Status:** Accepted
 - **Decision:** Join native CLI output arrays (`@($raw) -join [Environment]::NewLine`) and inspect `PSObject.Properties` in `OpenUWF.psm1` for Windows PowerShell 5.1 + `StrictMode` compatibility, eliminate `$args` automatic variable shadowing (`$cmdArgs`), pipe optional `[SecureString]` passphrases strictly via `--password-stdin`, anchor `Install-OpenUwf.ps1` paths via `$PSScriptRoot`, apply SID-based `icacls.exe /inheritance:r` ACLs (`*S-1-5-18`, `*S-1-5-32-544`) to `$DataDir`/`$InstallDir`, enforce `$LASTEXITCODE` checks in `Enable-TestLab.ps1`, and document non-destructive `StorageVolume\UpperFilters` (`{71A27CDD-812A-11CF-BEC7-08002BE2092F}`) append and pre-uninstall removal rules inside `deploy/openuwf.inf`.
 
+---
+
+### ADR-020: Specification Synchronization & Explicit Batch 5 Boundary Tagging (A-13)
+- **Date:** 2026-12-01 | **Status:** Accepted
+- **Decision:** Reconcile Specs 01, 02, 04, 06, 08, 09, and 10 with the verified host/mock Rust codebase (exact struct fields, defaults, discriminants, IOCTL layouts, IPC/WMI/lockdown/fleet contracts) and label unimplemented Windows/WDK FFI integrations explicitly as `[Deferred: Batch 5 / R-03]` or `[Deferred: Batch 5 / R-04]` (with remaining WMI cleanups tracked under `A-15`).
+- **Rationale:** Satisfies Specification Invariant #4 ("Ground Truth Principle") by eliminating stale design drafts (`ExamConfig`, `SetExamMode`, `IpcResponse::LockdownApplied`, 4K A/B superblock claims) from normative specs.
+
 
 
 

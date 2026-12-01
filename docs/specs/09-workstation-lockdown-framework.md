@@ -67,7 +67,7 @@ Enforces Layer 3 and Layer 4 stateful packet inspection using the Windows Filter
    - Forces all DNS resolution through designated local DNS servers (UDP/TCP 53).
    - **DoH / DoT Suppression:** Explicitly blocks outbound traffic to well-known public DNS-over-HTTPS and DNS-over-TLS endpoints (Cloudflare `1.1.1.1`, Google `8.8.8.8`, Quad9 `9.9.9.9` on TCP 443 / TCP 853) to prevent bypassing local filtering.
 3. **Lateral Network Isolation (LAN Peer-to-Peer Block):**
-   - Automatically drops LLMNR (port 5355), NetBIOS Name Service (port 137), mDNS (port 5353), and subnet multicast/broadcast traffic, isolating workstations in the same room.
+   - Automatically drops LLMNR (port 5355), NetBIOS Name/Datagram Service (ports 137, 138), mDNS (port 5353), and subnet multicast/broadcast traffic, isolating workstations in the same room.
 4. **Tunnel & Proxy Suppression:**
    - Blocks standard VPN ports (WireGuard UDP 51820, OpenVPN UDP 1194, IPsec IKEv2 UDP 500/4500) and proxy listener ports.
 
@@ -222,16 +222,37 @@ pub enum TrafficFilterMode {
     BlockBlacklisted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransportProtocol {
+    Tcp,
+    Udp,
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortRule {
+    pub protocol: TransportProtocol,
+    pub port: u16,
+    pub description: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NetworkPolicy {
     pub mode: TrafficFilterMode,
     pub allowed_hosts: Vec<String>,
     pub allowed_subnets: Vec<String>,
-    pub allowed_ports: Vec<u16>,
+    pub allowed_port_rules: Vec<PortRule>,
+    #[serde(default)]
+    pub blocked_hosts: Vec<String>,
+    #[serde(default)]
+    pub blocked_subnets: Vec<String>,
+    #[serde(default)]
+    pub blocked_port_rules: Vec<PortRule>,
     pub block_doh_dot: bool,
     pub isolate_lan: bool,
     pub block_vpn: bool,
     pub internal_dns_servers: Vec<String>,
+    pub wfp_sublayer_weight: u16,
 }
 
 impl Default for NetworkPolicy {
@@ -240,11 +261,20 @@ impl Default for NetworkPolicy {
             mode: TrafficFilterMode::AllowAll,
             allowed_hosts: Vec::new(),
             allowed_subnets: Vec::new(),
-            allowed_ports: vec![53, 80, 443, 123],
+            allowed_port_rules: vec![
+                PortRule { protocol: TransportProtocol::All, port: 53, description: String::from("DNS Query") },
+                PortRule { protocol: TransportProtocol::Tcp, port: 80, description: String::from("HTTP Web") },
+                PortRule { protocol: TransportProtocol::Tcp, port: 443, description: String::from("HTTPS Secure Web") },
+                PortRule { protocol: TransportProtocol::Udp, port: 123, description: String::from("NTP Time Sync") },
+            ],
+            blocked_hosts: Vec::new(),
+            blocked_subnets: Vec::new(),
+            blocked_port_rules: Vec::new(),
             block_doh_dot: true,
             isolate_lan: true,
             block_vpn: true,
             internal_dns_servers: Vec::new(),
+            wfp_sublayer_weight: 0x8000,
         }
     }
 }
@@ -258,27 +288,42 @@ pub enum DisplayTopologyPolicy {
     #[default]
     AllowAny,
     EnforceSingleDisplay,
+    EnforceMirrorOnly,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeripheralPolicy {
     pub block_usb_storage: bool,
-    pub allow_hid: bool,
+    pub allow_hid_devices: bool,
     pub display_policy: DisplayTopologyPolicy,
     pub block_bluetooth_transfer: bool,
     pub block_wifi_direct: bool,
     pub block_print_spooler: bool,
+    pub pnp_check_interval_ms: u32,
+    #[serde(default)]
+    pub allowed_device_ids: Vec<String>,
+    #[serde(default)]
+    pub blocked_device_ids: Vec<String>,
+    #[serde(default = "default_allowed_usb_classes")]
+    pub allowed_usb_classes: Vec<u8>,
+    #[serde(default = "default_blocked_usb_classes")]
+    pub blocked_usb_classes: Vec<u8>,
 }
 
 impl Default for PeripheralPolicy {
     fn default() -> Self {
         Self {
             block_usb_storage: true,
-            allow_hid: true,
+            allow_hid_devices: true,
             display_policy: DisplayTopologyPolicy::EnforceSingleDisplay,
             block_bluetooth_transfer: true,
             block_wifi_direct: true,
             block_print_spooler: true,
+            pnp_check_interval_ms: 1000,
+            allowed_device_ids: Vec::new(),
+            blocked_device_ids: Vec::new(),
+            allowed_usb_classes: vec![USB_CLASS_HID, USB_CLASS_AUDIO],
+            blocked_usb_classes: vec![USB_CLASS_MASS_STORAGE],
         }
     }
 }
@@ -300,9 +345,10 @@ pub struct MonitoredBinary {
     pub executable_name: String,
     pub path_pattern: Option<String>,
     pub expected_sha256: Option<String>,
+    pub description: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionPolicy {
     pub mode: ExecutionContainmentMode,
     pub binaries: Vec<MonitoredBinary>,
@@ -311,6 +357,8 @@ pub struct ExecutionPolicy {
     pub kiosk_primary_binary: Option<String>,
     pub auto_respawn_kiosk: bool,
     pub respawn_delay_ms: u32,
+    pub poll_interval_ms: u32,
+    pub max_kill_latency_ms: u32,
 }
 
 impl Default for ExecutionPolicy {
@@ -323,6 +371,8 @@ impl Default for ExecutionPolicy {
             kiosk_primary_binary: None,
             auto_respawn_kiosk: false,
             respawn_delay_ms: 1000,
+            poll_interval_ms: 100,
+            max_kill_latency_ms: 50,
         }
     }
 }
@@ -342,6 +392,7 @@ pub struct DesktopPolicy {
     pub enable_display_affinity: bool,
     pub enable_watermark: bool,
     pub watermark_text_template: String,
+    pub watermark_opacity: f32,
 }
 
 impl Default for DesktopPolicy {
@@ -355,7 +406,8 @@ impl Default for DesktopPolicy {
             clear_clipboard_on_focus_loss: true,
             enable_display_affinity: true,
             enable_watermark: false,
-            watermark_text_template: "{HOSTNAME} | {USERNAME} | {TIMESTAMP}".to_string(),
+            watermark_text_template: String::from("{HOSTNAME} | {USERNAME} | {TIMESTAMP}"),
+            watermark_opacity: 0.15,
         }
     }
 }
@@ -364,9 +416,10 @@ impl Default for DesktopPolicy {
 ### 4.6 Environment Policy Contracts (`environment.rs`)
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvironmentPolicy {
     pub mute_microphones: bool,
+    pub lock_microphone_mute: bool,
     pub prevent_sleep_and_display_off: bool,
     pub max_audio_output_volume_pct: Option<u8>,
 }
@@ -375,6 +428,7 @@ impl Default for EnvironmentPolicy {
     fn default() -> Self {
         Self {
             mute_microphones: true,
+            lock_microphone_mute: true,
             prevent_sleep_and_display_off: true,
             max_audio_output_volume_pct: None,
         }
@@ -385,23 +439,25 @@ impl Default for EnvironmentPolicy {
 ### 4.7 Workspace Policy Contracts (`workspace.rs`)
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspacePolicy {
     pub enabled: bool,
     pub scratchpad_path_template: String,
     pub seed_archive_source: Option<String>,
     pub submission_endpoint: Option<String>,
     pub purge_on_exit: bool,
+    pub max_scratchpad_bytes: u64,
 }
 
 impl Default for WorkspacePolicy {
     fn default() -> Self {
         Self {
             enabled: false,
-            scratchpad_path_template: "%SystemDrive%\\LockdownWorkspace".to_string(),
+            scratchpad_path_template: String::from(r"%SystemDrive%\LockdownWorkspace"),
             seed_archive_source: None,
             submission_endpoint: None,
             purge_on_exit: true,
+            max_scratchpad_bytes: 10 * 1024 * 1024 * 1024, // 10 GB limit
         }
     }
 }
@@ -449,13 +505,14 @@ pub enum PostSessionAction {
     RemainLocked,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionPolicy {
     pub duration_minutes: u32,
     pub warning_milestones_minutes: Vec<u32>,
     pub break_glass_auth: BreakGlassAuthMethod,
     pub break_glass_secret: Option<String>,
     pub post_session_action: PostSessionAction,
+    pub tick_interval_seconds: u32,
 }
 
 impl Default for SessionPolicy {
@@ -466,6 +523,7 @@ impl Default for SessionPolicy {
             break_glass_auth: BreakGlassAuthMethod::AdminPassphrase,
             break_glass_secret: None,
             post_session_action: PostSessionAction::RebootAndRestore,
+            tick_interval_seconds: 1,
         }
     }
 }
@@ -544,10 +602,13 @@ pub trait PreFlightChecker: Send + Sync {
 
 pub trait LockdownCoordinator: Send + Sync {
     fn current_state(&self) -> LockdownState;
+    fn active_profile(&self) -> Option<LockdownProfile>;
     fn apply_profile(&mut self, profile: LockdownProfile) -> Result<(), LockdownError>;
     fn release(&mut self, auth_token: Option<&str>) -> Result<(), LockdownError>;
     fn break_glass(&mut self, secret: &str) -> Result<(), LockdownError>;
-    fn tick(&mut self, current_time_utc: u64) -> Result<Option<SessionEvent>, LockdownError>;
+    fn tick(&mut self, current_time_utc: u64) -> Result<SessionTickOutcome, LockdownError>;
+    fn check_readiness(&self, profile: &LockdownProfile) -> Result<PreFlightReport, LockdownError>;
+    fn violations(&self) -> Vec<SessionViolation>;
 }
 ```
 
@@ -555,7 +616,7 @@ pub trait LockdownCoordinator: Send + Sync {
 
 ## 6. IPC Protocol Extensions
 
-New variants added to `IpcRequest` and `IpcResponse` in `crates/openuwf-protocol/src/ipc.rs`:
+Variants added to `IpcRequest` and `IpcResponse` in `crates/openuwf-protocol/src/ipc.rs`:
 
 ```rust
 // In IpcRequest:
@@ -565,7 +626,7 @@ ApplyLockdownProfile {
 ReleaseLockdown {
     auth_token: Option<String>,
 },
-BreakGlassUnlock {
+BreakGlassLockdown {
     secret: String,
 },
 QueryLockdownStatus,
@@ -573,26 +634,20 @@ CheckPreFlight {
     profile: LockdownProfile,
 },
 
-// In IpcResponse:
-LockdownApplied {
-    profile_name: String,
-},
-LockdownReleased,
-LockdownStatusReport {
+// In IpcResponse (ApplyLockdownProfile & ReleaseLockdown return IpcResponse::Success):
+LockdownStatus {
     state: LockdownState,
     active_profile: Option<LockdownProfile>,
     seconds_remaining: Option<u64>,
 },
-PreFlightReportResult {
-    report: PreFlightReport,
-},
+PreFlightReport(PreFlightReport),
 ```
 
 ---
 
 ## 7. WMI Management Schema (`root\openuwf`)
 
-The following modular class is registered via `mof/openuwf.mof`:
+The following modular class is registered via `mof/openuwf.mof` (with `OpenUwfWmiDispatcher` returning `Id = "OpenUWF_Lockdown"`):
 
 ```mof
 [
@@ -603,7 +658,7 @@ The following modular class is registered via `mof/openuwf.mof`:
 class OpenUWF_Lockdown
 {
     [key, read, Description("Unique singleton identifier")]
-    String Id = "OpenUWF_Lockdown_Singleton";
+    String Id;
 
     [read, Description("Current lockdown state: UNLOCKED, VALIDATING, LOCKED, BREAK_GLASS, TERMINATING")]
     String State;
@@ -686,23 +741,21 @@ All implementations must follow strict TDD, zero hardcoding, zero warnings, and 
 
 ---
 
-## 10. Architectural Revisions (2026-11-25 Audit — ADR-014)
+## 10. Architectural Revisions & Current Implementation Status (2026-12-01 Audit — ADR-014 / A-13)
 
-1. **Session 0 vs. Session 1 Enforcement Split:**
-   - **Session 0 (`openuwf-service` via `openuwf-win32`):** Enforces WFP Layer 3/4 rules, PnP/USB policies, Process Sentinel, `HKLM` and `HKEY_USERS\<User-SID>` policies (`HideFastUserSwitching` is `HKLM`, not `HKCU`), Power Policy (`GUID_LIDSWITCH_STATE_CHANGE` / `powercfg` for lid-close), and Windows Update containment.
-   - **Session 1 (`openuwf-ui` via `openuwf-win32`):** Enforces `WH_KEYBOARD_LL` (on a dedicated hook thread; `Ctrl+Alt+Del` handled via policy/Shell Launcher), `EmptyClipboard()` on `WinSta0`, and `SetWindowDisplayAffinity(WDA_MONITOR)` + watermark on OpenUWF-owned overlay/kiosk windows.
-2. **Windows Update Containment Hardening (Subdomain 1.7):**
-   - In addition to `wuauserv`, `UsoSvc`, `BITS`, and `DoSvc`, containment must suppress **`WaaSMedicSvc`** (acquiring registry ownership/ACL from `TrustedInstaller` where required) and disable `\Microsoft\Windows\UpdateOrchestrator` and `WaaSMedic` scheduled tasks so Windows 10/11 does not auto-heal update services mid-session.
-   - Document that `Policies\WindowsUpdate\AU` registry keys are ignored on Windows Home SKUs; service + task suppression is the primary enforcement mechanism on Home.
+1. **Session 0 vs. Session 1 Enforcement Split (`[Deferred: Batch 5 / R-03]` for native Win32/WFP/SetupAPI calls):**
+   - **Session 0 (`openuwf-service` via `openuwf-win32`):** Host policy compilers and simulation engines validate and build rule plans; native Win32 bindings (`fwpmu.dll` WFP filters + DNS IP resolution of `allowed_hosts`, SetupAPI PnP notifications + `EnforceMirrorOnly` display topology, `ProcessSentinel` live termination + CPUID bare-metal check, `HKLM`/`HKEY_USERS\<SID>` desktop & power policies, Windows Update SCM/task containment) are `[Deferred: Batch 5 / R-03]`.
+   - **Session 1 (`openuwf-ui` via `openuwf-win32`):** Desktop policy logic checks `Ctrl+Shift+Esc` in `is_hotkey_intercepted_full`; live `WH_KEYBOARD_LL`, `EmptyClipboard()`, `SetWindowDisplayAffinity(WDA_MONITOR)`, and watermark rendering are `[Deferred: Batch 5 / R-03]`.
+2. **Windows Update Containment (`update.rs`):**
+   - Currently lists `wuauserv`, `UsoSvc`, `BITS`, `DoSvc` in `WindowsUpdateController`; suppressing **`WaaSMedicSvc`** and disabling `\Microsoft\Windows\UpdateOrchestrator` + `WaaSMedic` scheduled tasks is scheduled for Batch 5 Windows adapter wiring (`R-03`) — `Policies\WindowsUpdate\AU` registry keys alone are ignored on Windows Home SKUs.
 3. **Break-Glass, Release & `Terminating` State Machine Security:**
    - `BreakGlass`: `SessionPolicy` stores `break_glass_secret` (SHA-256 hex digest recommended; shipped profiles omit it so break-glass defaults to **disabled**). `SessionPolicy::validate()` rejects empty or placeholder strings (e.g., `"replace_with_sha256_hex_digest"`). Verification uses constant-time comparison; if `break_glass_secret` is `None`, break-glass unlock returns `LockdownError::Unauthorized`.
    - `release(auth_token)`: while in `Locked`, validates `auth_token` in constant time against `break_glass_secret` whenever configured (failing closed with `LockdownError::Unauthorized` and logging a `SessionViolation` on missing/wrong token); rejects non-`None` tokens when no secret is configured; allows administrative finalization when `Terminating` or `BreakGlass`.
-   - `Terminating` state: on timer expiration in `tick()`, the coordinator clears all subdomain policies, calls `workspace.package_and_submit()` *before* network teardown/purge (ensuring `submission_endpoint` remains reachable), calls `purge_scratchpad` if `purge_on_exit`, and dispatches `PostSessionAction`.
+   - `tick()` & `Terminating`: `apply_profile` validates via `StandardPreFlightChecker` (currently checks static schema validation + `expand_system_path`; live OS hardware/network checks are `[Deferred: Batch 5 / R-03]`) and enforces rollback on mid-sequence failure. On timer expiration in `tick()`, `StandardLockdownCoordinator` transitions to `LockdownState::Terminating { profile_name, action }` and returns `SessionTickOutcome::SessionExpired(action)` (`DefaultWorkspaceManager::package_and_submit()` currently writes a SHA-256 manifest marker; encrypted ZIP packaging, OS `PostSessionAction` execution, and subdomain teardown before exit are pending finalization/Batch 5).
 4. **Policy Contract, Containment Hardening & Repository Safety:**
-   - `NetworkPolicy` adds `blocked_hosts`, `blocked_subnets`, and `blocked_port_rules` for `TrafficFilterMode::BlockBlacklisted`, and `WfpNetworkContainmentEngine` resolves `allowed_hosts`. In `BlockAllExceptWhitelist`, `allowed_port_rules` MUST only permit ports scoped to explicit whitelisted CIDRs (never wildcard `remote_ip: None`), invalid CIDRs or `internal_dns_servers` fail closed during `compile_rules()`, URL scheme stripping (`http://` / `https://`) is ASCII case-insensitive, and `block_doh_dot` blocks both TCP and UDP (HTTP/3 QUIC / DoQ) ports `443`/`853` across both IPv4 and IPv6 public resolvers.
+   - `NetworkPolicy` defines `allowed_port_rules`, `blocked_hosts`, `blocked_subnets`, `blocked_port_rules`, and `wfp_sublayer_weight` (`0x8000`). In `BlockAllExceptWhitelist`, `allowed_port_rules` MUST only permit ports scoped to explicit whitelisted CIDRs (never wildcard `remote_ip: None`), invalid CIDRs or `internal_dns_servers` fail closed during `compile_rules()`, URL scheme stripping (`http://` / `https://`) is ASCII case-insensitive, and `block_doh_dot` blocks both TCP and UDP (HTTP/3 QUIC / DoQ) ports `443`/`853` across both IPv4 and IPv6 public resolvers. (`allowed_hosts` are carried into `HostContainmentPlan.browser_url_allowlist`; OS DNS resolution in `compile_rules` awaits Batch 5 `R-03`).
    - `DesktopShellEngine` intercepts `Ctrl+Shift+Esc` (`is_hotkey_intercepted_full`) whenever `suppress_system_hotkeys` OR `disable_task_manager` is enabled.
    - `DefaultWorkspaceManager` inspects paths using `symlink_metadata` and refuses symlinks/junctions across scratchpad initialization, size/hash calculation, recursive seeding, and purging.
-   - `ProfileRepository::load_profile` confines lookups strictly to single-component profile names inside canonicalized `profiles_dir` (rejecting path separators, `..`, symlinks escaping `profiles_dir`, and arbitrary external file paths).
-   - `PeripheralPolicy` handles `DisplayTopologyPolicy::EnforceMirrorOnly` alongside `EnforceSingleDisplay`.
-   - Canonical names match code: `allowed_port_rules`, `allow_hid_devices`, `IpcRequest::BreakGlassLockdown`, and `LockdownCoordinator::tick(...) -> Result<SessionTickOutcome, LockdownError>`.
-   - `WorkspacePolicy` adds optional `encryption_key_id` / `archive_format` for encrypted ZIP egress, and recommends placing `%SystemDrive%\LockdownWorkspace` on an excluded path (via Minifilter, ADR-013) or dedicated volume to avoid overlay exhaustion.
+   - `ProfileRepository::load_profile` confines lookups strictly to single-component profile names inside canonicalized `profiles_dir` (rejecting path separators, `..`, symlinks escaping `profiles_dir`, and arbitrary external file paths). (`OpenUWF_Lockdown` WMI `ApplyProfile` / `CheckReadiness` repository/JSON alignment is queued in `A-15`).
+   - Canonical names match code: `allowed_port_rules`, `allow_hid_devices`, `IpcRequest::BreakGlassLockdown`, and `LockdownCoordinator::{active_profile, check_readiness, violations, tick(...) -> Result<SessionTickOutcome, LockdownError>}`.
+   - Placing `%SystemDrive%\LockdownWorkspace` on an excluded path (via Minifilter, ADR-013) or dedicated volume (`ThawSpace`) is recommended to avoid overlay exhaustion (optional `WorkspacePolicy` `encryption_key_id`/`archive_format` ZIP fields are deferred until Batch 5 workspace egress).

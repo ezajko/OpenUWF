@@ -379,12 +379,14 @@ Write-Host "Disk Swap Used (MB):" ($Overlay.Tier2DiskUsedBytes / 1MB)
 
 | Return Code | Symbolic Constant | Description |
 | :--- | :--- | :--- |
-| `0` | `UWF_STATUS_SUCCESS` | Command completed successfully. |
+| `0` | `UWF_STATUS_SUCCESS` / `WBEM_S_NO_ERROR` | Command completed successfully. |
 | `0x80041001` | `WBEM_E_FAILED` | Internal driver error or IOCTL dispatch failure. |
+| `0x80041002` | `WBEM_E_NOT_FOUND` | Volume or file path not found. |
 | `0x80041003` | `WBEM_E_ACCESS_DENIED` | Caller lacks administrative elevation. |
 | `0x80041008` | `WBEM_E_INVALID_PARAMETER` | Malformed drive letter or out-of-range reboot count. |
 | `0x80041010` | `WBEM_E_INVALID_CLASS` | Requested class does not exist in `root\openuwf`. |
-| `0x80041002` | `WBEM_E_NOT_FOUND` | Volume or file path not found. |
+| `0x8004102E` | `WBEM_E_INVALID_METHOD` | Requested method is not defined for the target class. |
+| `0x80041055` | `WBEM_E_METHOD_NOT_IMPLEMENTED` | Known method is not implemented on the provider target. |
 
 ---
 
@@ -414,21 +416,17 @@ Write-Host "Disk Swap Used (MB):" ($Overlay.Tier2DiskUsedBytes / 1MB)
 
 ---
 
-## 8. Architectural Revisions (2026-11-25 Audit — ADR-013 & ADR-014)
+## 8. Architectural Revisions & Current Implementation Status (2026-12-01 Audit — ADR-013 / ADR-014 / A-13)
 
-1. **COM Activation & Security (`openuwf-win32`):**
-   - `CLSID_WbemDecoupledRegistrar` is an in-process COM class and must be instantiated with **`CLSCTX_INPROC_SERVER`** (not `CLSCTX_LOCAL_SERVER`).
-   - `OpenUWFService.exe` must call `CoInitializeSecurity` prior to registering the decoupled provider so `Wmiprvse.exe` callbacks and `CoImpersonateClient()` succeed.
-   - All COM FFI lives in `crates/openuwf-win32` (`#![deny(unsafe_code)]`), keeping `crates/openuwf-service` strictly `#![forbid(unsafe_code)]`.
-2. **Namespace SDDL Enforcement:**
-   - `mof/openuwf.mof` must include the `__SystemSecurity` namespace SDDL setup (or `openuwf-service` applies it programmatically) restricting method execution to `Administrators` and `SYSTEM`, paired with `CoImpersonateClient()` + `CheckTokenMembership` inside `ExecMethodAsync`.
-3. **Method & Key Semantics:**
-   - `UWF_Volume` lookup matches the composite key `(CurrentSession, DriveLetter)` rather than `DriveLetter` alone, and `extract_drive_letter` returns `WBEM_E_INVALID_PARAMETER` if missing instead of defaulting to `'C'`.
-   - `UWF_Volume.CommitFileDeletion` routes to a dedicated deletion-commit backend operation (via the Minifilter layer, ADR-013), not `commit_file`.
-   - `UWF_Filter.ResetSettings` clears exclusions, resets overlay thresholds, and clears volume protections in addition to resetting protection/thaw countdown.
-   - `UWF_Filter.RestartSystem` and `ShutdownSystem` invoke Win32 `InitiateSystemShutdownExW` via `openuwf-win32`.
-   - `OpenUWF_Lockdown` (defined in `mof/openuwf.mof` and Spec 09) is a first-class class in `root\openuwf`; `UWF_OverlayConfig` is deferred/not exposed in v1.
-4. **Backend Trait Alignment:**
-   - `OpenUwfWmiDispatcher` consumes `WriteFilterBackend::{get_status, get_overlay_telemetry, thaw_for_reboots, set_protection(bool, bool)}` and `LockdownCoordinator`.
-5. **Drop-In Compatibility Scope:**
+1. **Implemented Pure-Rust Dispatcher (`OpenUwfWmiDispatcher` in `crates/openuwf-service/src/wmi/mod.rs`):**
+   - Exposes `UWF_Filter`, `UWF_Volume`, `UWF_Overlay`, and `OpenUWF_Lockdown` (`Id = "OpenUWF_Lockdown"`); `UWF_OverlayConfig` is deferred and omitted from `mof/openuwf.mof`.
+   - Consumes `WriteFilterBackend::{get_status, get_overlay_telemetry, thaw_for_reboots, set_protection(bool, bool), protect_volume, unprotect_volume, commit_file, add_exclusion, remove_exclusion, get_exclusions, set_overlay_thresholds}` and `Option<Arc<Mutex<dyn LockdownCoordinator>>>` (superseding early draft names `get_volumes`, `get_overlay_consumption`, `set_thaw_reboots` in §5.2–§5.3).
+   - Validates `UWF_Volume` keys via `(CurrentSession, DriveLetter)` (with optional `CurrentSession` filter when provided) and returns `WBEM_E_INVALID_PARAMETER` on missing/invalid drive letters.
+   - `UWF_Filter.ResetSettings` disables protection, resets thaw countdown to `0`, clears active exclusions, and resets overlay thresholds (`80`/`92`); clearing protected volume flags is pending cleanup (`A-15`).
+   - `UWF_Filter.RestartSystem` and `ShutdownSystem` currently return `WmiMethodResult::success()` as host stubs (Win32 `InitiateSystemShutdownExW` callout is `[Deferred: Batch 5 / R-03]`); `UWF_Volume.CommitFileDeletion` currently delegates to `backend.commit_file(path)` until a Minifilter deletion-commit backend method is added (`A-15`/`Batch 5`).
+   - Note: `OpenUWF_Lockdown` methods currently parse TOML payloads (falling back to default profile naming) rather than JSON/repository lookups (`A-15`).
+2. **Deferred Windows COM Activation & Security (`[Deferred: Batch 5 / R-03]`):**
+   - `OpenUwfWmiProvider` COM object (`IWbemProviderInit`, `IWbemServices`), `CLSID_WbemDecoupledRegistrar` activation with **`CLSCTX_INPROC_SERVER`**, `CoInitializeSecurity`, `CoImpersonateClient()` + `CheckTokenMembership` (`openuwf-win32`), `OpenUwfDriverBackend`, and `__SystemSecurity` namespace SDDL enforcement in `mof/openuwf.mof`.
+   - Note: `openuwf-service` enforces `#![forbid(unsafe_code)]`, keeping all COM/FFI isolated in `crates/openuwf-win32`.
+3. **Drop-In Compatibility Scope:**
    - `root\openuwf` is an OpenUWF-native CIM namespace (with `SetThawReboots`, byte-granular `UWF_Overlay`, and `OpenUWF_Lockdown`); enterprise scripts targeting Microsoft's `root\standardcimv2\embedded` must be adapted to `root\openuwf`.

@@ -66,8 +66,8 @@ Each remediation item must follow the standard workflow: **Spec → Test (TDD) �
 
 ## Batch 4 — Spec, Docs, Crate README & Code Quality Alignment
 
-- [ ] **A-13 (High): Sync Specs 01, 02, 04, 06, 08, 09, 10 with actual codebase**
-  - *Files:* `docs/specs/01-protocol-and-configuration.md`, `02-cli-ouwfctl.md`, `04-win32-ui-winsafe.md`, `06-hybrid-overlay-and-boot-immutability.md`, `08-decoupled-wmi-provider.md`, `09-workstation-lockdown-framework.md`, `10-fleet-telemetry-and-remote-management.md`
+- [x] **A-13 (High): Sync Specs 01, 02, 04, 06, 08, 09, 10 with actual codebase** *(Resolved: audited and synchronized all 7 specs against current Rust types, field names, defaults, error messages, IPC/WMI contracts, IOCTL layouts, and CLI behavior; explicitly separated host/mock v0.1 behavior from `A-15` cleanup items and `[Deferred: Batch 5 / R-03 & R-04]` native Windows/WDK adapters)*
+  - *Files:* `docs/specs/{01-protocol-and-configuration,02-cli-ouwfctl,04-win32-ui-winsafe,06-hybrid-overlay-and-boot-immutability,08-decoupled-wmi-provider,09-workstation-lockdown-framework,10-fleet-telemetry-and-remote-management}.md`, `.agents/overview.md`
 
 - [ ] **A-14 (High/Medium): Fix broken README links, `docs/admin-guide.md` broken TOML/WMI examples, deploy unknown fields (`[maintenance].enabled`, `version`, `block_screen_capture_devices`), and `risk-register.md` / `roadmap.md` metrics**
   - *Files:* `crates/{openuwf-driver,openuwf-service,openuwf-ctl}/README.md`, `README.md`, `docs/{admin-guide,developer-guide,testing-guide,risk-register,branding}.md`, `.agents/roadmap.md`, `deploy/{README.md,config*.toml,profiles/*.toml}`

@@ -120,12 +120,12 @@ The presentation layer separates Win32 control rendering from application state.
 ```rust
 use openuwf_protocol::{FilterStatusDto, OverlayTelemetryDto, VolumeStatusDto};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
-    Dashboard,
-    ExclusionsAndCommit,
-    Maintenance,
-    WorkstationLockdown,
+    Dashboard = 0,
+    ExclusionsAndCommit = 1,
+    Maintenance = 2,
+    WorkstationLockdown = 3,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -243,17 +243,14 @@ impl UiState {
 
 ---
 
-## 7. Architectural Revisions (2026-11-25 Audit — ADR-014)
+## 7. Architectural Revisions & Current Scope (2026-12-01 Audit — ADR-014 / A-11 / A-13)
 
-1. **Privilege & Named Pipe Separation:**
-   - `openuwf-ui` runs in the interactive user session (Session 1+) with standard user privileges. It connects to `ServiceConfig.telemetry_pipe_name` for read-only status/tray icon updates (`Frozen`, `Thawed`, `Warning`, `Critical`, `Lockdown`).
-   - Privileged state mutations (`Enable`, `Disable`, `Thaw`, `Commit`, `Exclusions`, `Lockdown`) require either UAC elevation or validated `AuthConfig` challenge-response over the admin pipe, tracking `session_token` and `expires_at_utc` in `UiState`.
-2. **Session 1 Lockdown Companion Role (ADR-014):**
-   - Because Session 0 (`openuwf-service`) cannot interact with `WinSta0\Default`, `openuwf-ui` acts as the Session 1 enforcement agent for:
-     - `WH_KEYBOARD_LL` hotkey suppression (dedicated hook thread so pipe I/O never trips `LowLevelHooksTimeout`; `Ctrl+Alt+Del` handled via policy/Shell Launcher, not hook).
-     - `EmptyClipboard()` on focus loss.
-     - `SetWindowDisplayAffinity(WDA_MONITOR)` and transparent watermark rendering on OpenUWF's own owned overlay/kiosk windows.
-3. **Stealth Lifecycle, Tray & Safety:**
-   - `crates/openuwf-ui` enforces `#![forbid(unsafe_code)]`; tray (`Shell_NotifyIconW`) and Win32 hooks are wrapped safely via `openuwf-win32` / `winsafe` 0.0.29 (safe `co::MOD`/`co::VK` bitflag/constant mapping without `from_raw`, `wm(co::WM::HOTKEY, ...)` dispatch, and `winsafe::PostQuitMessage(0)`).
-   - Respects `UiConfig.stealth_mode` (`SW_HIDE` on startup unless `--show` is passed), `WM_CLOSE` hiding to tray, `WM_HOTKEY` summoning `AuthModal`/`Dashboard`, and `WM_TIMER` driven by `UiConfig.telemetry_refresh_ms`.
-   - `ActiveTab::WorkstationLockdown` replaces `ClassroomExam` for the **Workstation Lockdown** tab driving `LockdownProfile` selection, pre-flight check, and break-glass recovery.
+1. **Implemented Host/Controller State (`state.rs`, `config.rs`, `window.rs`):**
+   - `UiConfig::validate()` enforces valid `\\.\pipe\<name>` paths, non-zero `timeout_secs`, valid Win32 `hotkey_modifiers` bitmasks (`0x0001..=0x000F`), `hotkey_vkey` (`1..=0xFE`), and `telemetry_refresh_ms >= 500`.
+   - `UiState` tracks `authenticated`, `session_token`, `active_tab: ActiveTab` (`WorkstationLockdown = 3`), cached `status`/`telemetry`, and `error_message` (via `set_error`/`clear_error`), while `UiState::lock()` clears `authenticated`, `session_token`, cached `status`/`telemetry`, `error_message`, and resets `active_tab` to `ActiveTab::Dashboard`.
+   - `UiController` implements `new`, `login` (PBKDF2-HMAC-SHA256 challenge-response), `refresh_status`, `refresh_telemetry`, `set_protection`, `thaw_for_reboots`, and `commit_file` (automatically wrapping privileged requests in `IpcRequest::WithSession` when a session token is present).
+   - `crates/openuwf-ui` enforces `#![forbid(unsafe_code)]`; `ApplicationWindow::run_with_visibility` validates `UiConfig` on startup, wires `winsafe` 0.0.29 (`WindowMain`, safe `co::MOD`/`co::VK` helpers without `from_raw`, `wm(co::WM::HOTKEY, ...)` summoning/focusing the window, `wm_destroy` cleanup calling `UnregisterHotKey` + `winsafe::PostQuitMessage(0)`), and honors `stealth_mode` / `--show`.
+2. **Deferred Native Windows Controls, Dual-Pipe & Session 1 Companion (`[Deferred: Batch 5 / R-03]`):**
+   - Dual-pipe telemetry (`ServiceConfig.telemetry_pipe_name` alongside `UiConfig.pipe_name`) and concrete Windows `NamedPipeTransport` (`openuwf-win32` dependency).
+   - Client-side `expires_at_utc` tracking in `UiState`, `AuthModal` gating inside `WM_HOTKEY`, `WM_CLOSE` hide-to-tray behavior, `WM_TIMER` polling driven by `telemetry_refresh_ms`, tray icon (`Shell_NotifyIconW`), and native Win32 child controls for the 5 tabs/dialogs (`AuthModal`, `Dashboard`, `ExclusionsAndCommit`, `Maintenance`, `WorkstationLockdown`) plus exclusion/maintenance/reboot/lockdown `UiController` helper methods.
+   - Session 1 lockdown companion hooks (`WH_KEYBOARD_LL` hotkey thread, `EmptyClipboard()` on focus loss, `SetWindowDisplayAffinity(WDA_MONITOR)`, and transparent watermark overlay).

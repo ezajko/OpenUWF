@@ -91,9 +91,11 @@ pub struct OuwfBootSuperblock {
     pub protected_volume_mask: u32, // Bitmask of protected drive indices
     pub reserved_flags: u32,        // Reserved feature flags
     pub swap_extent_count: u32,     // Number of contiguous swap extents
+    pub _padding: u32,              // Explicit alignment padding
     pub tier1_max_bytes: u64,       // Configured Tier 1 limit
     pub tier2_max_bytes: u64,       // Configured Tier 2 limit
     pub last_shutdown_timestamp: u64, // Windows Epoch timestamp
+    pub _reserved: [u8; 444],       // Reserved tail padding to 512 bytes
     pub checksum_crc32: u32,        // CRC32 of preceding 508 bytes
 }
 ```
@@ -137,7 +139,7 @@ During `DriverEntry` / `AddDevice` on `%SystemDrive%`:
      - Recompute CRC32.
      - Write updated Superblock directly to physical disk with `SL_OVERRIDE_VERIFY_VOLUME`.
 4. If invalid or corrupted:
-   - Fall back to fail-safe policy: arm protection immediately (`is_active = 1`).
+   - `OuwfBootSuperblock::transition_reboot()` returns `false` without mutating fields; `VolumeFilterExtension::load_superblock()` ignores corrupt superblocks while keeping default boot protection (`Frozen`) unless explicitly configured otherwise (see §8.2).
 
 ---
 
@@ -161,7 +163,7 @@ To guarantee immutability on `%SystemDrive%`, the driver must register as a boot
 ### 4.2 Storage Volume Class Hook
 The driver adds itself to the `UpperFilters` multi-string value of the Storage Volume device class:
 ```ini
-[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{71A27CDD-812A-11D0-BEC7-08002BE2092F}]
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{71A27CDD-812A-11CF-BEC7-08002BE2092F}]
 "UpperFilters"=hex(7):6f,00,70,00,65,00,6e,00,75,00,77,00,66,00,00,00,00,00 ; REG_MULTI_SZ "openuwf"
 ```
 
@@ -237,14 +239,14 @@ pub struct OuwfSwapConfigReq {
 1. **Preserve `StorageVolume\UpperFilters`:**
    - Installation must **prepend/append** `"openuwf"` to `HKLM\SYSTEM\CurrentControlSet\Control\Class\{71A27CDD-812A-11CF-BEC7-08002BE2092F}\UpperFilters` rather than overwriting, preserving `volsnap` (VSS) and `fvevol` (BitLocker).
    - `deploy/openuwf.inf` installs the `FltMgr` minifilter service (`SERVICE_BOOT_START`, altitude `370050`) and explicitly documents safe append (`0x00010008` / scripted append after isolated `D:` validation) and mandatory pre-uninstall removal of `"openuwf"` from `StorageVolume\UpperFilters` to prevent `INACCESSIBLE_BOOT_DEVICE` BSODs.
-2. **Boot-Phase Discovery & 4K-Aligned Dual-Slot Superblock:**
-   - Disk I/O must **not** be issued during `DriverEntry` or `AddDevice` (prior to `IRP_MN_START_DEVICE`). Boot-critical parameters (`next_enabled`, `thaw_reboots_remaining`, swap extent layout) are read from `HKLM\SYSTEM\CurrentControlSet\Services\openuwf\Parameters` at `SERVICE_BOOT_START`, and any raw superblock I/O executes post-`IRP_MN_START_DEVICE` using **sector-aligned (4096-byte for 4Kn)** A/B dual-slot CRC32 blocks outside the Tier 2 spillover data range.
-   - `OuwfBootSuperblock::transition_reboot` increments `generation` only when `thaw_reboots_remaining > 0`. On checksum failure, fail-safe logs an error and boots safely rather than locking into an unrecoverable Frozen loop.
+2. **Boot-Phase Discovery & Superblock Layout (`OuwfBootSuperblock`):**
+   - Current v0.1 protocol/driver models use a single-slot **512-byte** `OuwfBootSuperblock` (`SwapExtentTable` reserves virtual Block 0 via `next_free_virtual_block = 1`), and `VolumeFilterExtension` tracks a single `boot_superblock: Option<OuwfBootSuperblock>`. `OuwfBootSuperblock::transition_reboot` increments `generation` only when `thaw_reboots_remaining > 0`, and returns `false` on checksum failure without mutating state.
    - `ControlDeviceExtension::update_superblock` and `VolumeFilterExtension::load_superblock` compute `next_boot_active = (sb.is_active != 0) || (sb.thaw_reboots_remaining == 1)` so permanently thawed superblocks (`is_active == 0 && thaw_reboots_remaining == 0`) do not erroneously report `next_boot_active == true`.
+   - `[Deferred: Batch 5 / R-04]`: Registry reading from `HKLM\SYSTEM\CurrentControlSet\Services\openuwf\Parameters` in `DriverEntry`, raw disk superblock I/O post-`IRP_MN_START_DEVICE`, and 4K-aligned dual-slot A/B on-disk superblocks (`entry.rs` PnP/WDM dispatch handlers are currently placeholders).
 3. **Tier 2 Swap Extents & `IOCTL_OUWF_SET_SWAP_EXTENTS`:**
    - Canonical IOCTL name is `IOCTL_OUWF_SET_SWAP_EXTENTS` (`0x807`) (superseding `ADD_SWAP_EXTENTS` typo in §2.1).
-   - `FSCTL_GET_RETRIEVAL_POINTERS` yields **volume-relative LCNs**, converted to volume byte offsets (`StartingOffset`) for `LowerDeviceObject` in the volume stack. Hardcoded `[OuwfSwapExtentDescriptor; 16]` is replaced by a variable-length extent buffer.
-   - Tier 1 saturation actively evicts cold/LRU Tier 1 RAM blocks to Tier 2 swap (using `CacheSlot::spill_to_disk`) rather than only routing newly allocated blocks.
-   - Note: `SL_OVERRIDE_VERIFY_VOLUME` does not bypass NTFS (the volume filter is already below `ntfs.sys`); swap file must be pinned/unfragmented and protected from `defrag`/TRIM by the Minifilter layer (ADR-013).
+   - Current v0.1 `OuwfSwapConfigReq` stores `[OuwfSwapExtentDescriptor; 16]` with sector-based `physical_lba: u64` (`SwapExtentTable` maps blocks via `ext.physical_lba + (offset_blocks * SECTORS_PER_BLOCK)`).
+   - `OverlayCache::write_block` routes new blocks to Tier 2 when `needed_ram > self.tier1_max_bytes`, and `OverlayCache::evict_tier1_block_to_tier2` exposes active Tier 1-to-Tier 2 spillover via `ShardedOverlayMap::evict_one_tier1_to_tier2` (rotating shard scan).
+   - `[Deferred: Batch 5 / R-04]`: Converting volume-relative `FSCTL_GET_RETRIEVAL_POINTERS` LCNs to dynamic variable-length byte-offset `StartingOffset` buffers for `LowerDeviceObject`, plus wiring active LRU eviction directly inside `write_block` and Minifilter TRIM/defrag protection.
 4. **Scoped `IRP_MJ_POWER` Hibernation Suppression:**
    - `dispatch_volume_power(&VolumeFilterExtension, minor_function, system_power_state)` rejects **only** `IRP_MN_SET_POWER` when `SystemState == PowerSystemHibernate` while `Frozen` (`STATUS_NOT_SUPPORTED`). All other Power IRPs (`PowerSystemSleeping3`, `PowerSystemShutdown`, `IRP_MN_QUERY_POWER`, etc.) and any `Power` IRP forwarded through parameterless generic dispatchers return `PassThrough` normally without hardcoding `IRP_MN_SET_POWER` / `POWER_SYSTEM_HIBERNATE`.
