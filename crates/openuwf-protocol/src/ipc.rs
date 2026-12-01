@@ -57,8 +57,10 @@ impl TryFrom<u16> for IpcMessageType {
 /// Request payloads sent from user-mode clients to Session 0 Service.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum IpcRequest {
-    Authenticate {
-        token_hash: [u8; 32],
+    RequestAuthChallenge,
+    AuthResponse {
+        challenge_nonce: [u8; 32],
+        response_mac: [u8; 32],
     },
     GetStatus,
     GetOverlayTelemetry,
@@ -110,7 +112,8 @@ impl IpcRequest {
     /// Returns `true` if the request mutates workstation, driver, or lockdown state.
     pub fn is_privileged(&self) -> bool {
         match self {
-            IpcRequest::Authenticate { .. }
+            IpcRequest::RequestAuthChallenge
+            | IpcRequest::AuthResponse { .. }
             | IpcRequest::GetStatus
             | IpcRequest::GetOverlayTelemetry
             | IpcRequest::QueryLockdownStatus
@@ -126,6 +129,11 @@ impl IpcRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum IpcResponse {
     Success,
+    AuthChallenge {
+        challenge_nonce: [u8; 32],
+        salt: [u8; 16],
+        iterations: u32,
+    },
     Authenticated {
         session_token: [u8; 32],
         ttl_seconds: u64,

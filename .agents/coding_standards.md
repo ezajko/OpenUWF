@@ -92,8 +92,8 @@
      - `BUILTIN\Administrators` (Full Control).
    - Unprivileged user sessions must be rejected at the transport layer (`STATUS_ACCESS_DENIED`).
 2. **Challenge-Response Authentication:**
-   - Administrative commands require an authenticated token derived from a salted SHA-256 handshake.
-   - Tokens must have an explicit, configurable Time-To-Live (TTL, default: 15 minutes).
+   - Administrative commands require an authenticated session token obtained via salted PBKDF2-HMAC-SHA256 challenge-response (`IpcRequest::RequestAuthChallenge` -> `IpcResponse::AuthChallenge` -> `IpcRequest::AuthResponse`) unless `AuthConfig.allow_elevated_admin_bypass == true` and caller identity is a verified elevated Administrator.
+   - Missing/unconfigured passphrase verifiers fail closed (`OuwfError::AuthenticationFailed`). Tokens must have an explicit, configurable Time-To-Live (TTL, default: 15 minutes).
 3. **Session 0 Isolation:**
    - Never invoke interactive UI functions from Session 0.
    - Inter-session messaging (to Session 1+) must occur via Windows Toast notifications (`WTSSendMessageW`) or via Named Pipe events received by `OpenUWF-UI.exe`.

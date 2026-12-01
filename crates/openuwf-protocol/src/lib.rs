@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+pub mod auth;
 pub mod config;
 pub mod error;
 pub mod ioctl;
@@ -18,6 +19,14 @@ pub mod lockdown;
 pub mod telemetry;
 
 // Re-export primary types for ergonomic usage
+#[cfg(feature = "std")]
+pub use auth::{
+    compute_auth_response_mac, compute_challenge_proof, hmac_sha256, pbkdf2_hmac_sha256,
+};
+pub use auth::{
+    PassphraseVerifier, AUTH_DOMAIN_SEPARATOR, AUTH_SALT_LEN, AUTH_VERIFIER_SCHEME,
+    DEFAULT_CHALLENGE_TTL_SECONDS, DEFAULT_PBKDF2_ITERATIONS, MIN_PBKDF2_ITERATIONS,
+};
 #[cfg(feature = "std")]
 pub use config::expand_system_path;
 pub use config::{

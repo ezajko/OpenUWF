@@ -5,7 +5,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use openuwf_protocol::{expand_system_path, OpenUwfConfig, OuwfError, ProtectionMode};
+use openuwf_protocol::{
+    expand_system_path, OpenUwfConfig, OuwfError, PassphraseVerifier, ProtectionMode,
+};
 
 use crate::backend::{MockWriteFilterBackend, NativeMsUwfBackend, WriteFilterBackend};
 use crate::dispatcher::IpcDispatcher;
@@ -57,8 +59,14 @@ impl OpenUwfService {
         );
         let lockdown: Arc<Mutex<dyn LockdownCoordinator>> = Arc::new(Mutex::new(coordinator));
 
+        let verifier = config
+            .auth
+            .passphrase_hash
+            .as_deref()
+            .and_then(|encoded| PassphraseVerifier::parse(encoded).ok());
         let dispatcher = Arc::new(
             IpcDispatcher::new(backend.clone(), maintenance.clone(), config.auth.clone())
+                .with_passphrase_verifier(verifier)
                 .with_lockdown(lockdown.clone()),
         );
         let wmi = Arc::new(

@@ -4,10 +4,25 @@
 
 use std::sync::Arc;
 
-use openuwf_protocol::{AuthConfig, IpcRequest, IpcResponse, OuwfError};
+use openuwf_protocol::{
+    compute_challenge_proof, AuthConfig, IpcRequest, IpcResponse, OuwfError, MIN_PBKDF2_ITERATIONS,
+};
 use openuwf_service::backend::MockWriteFilterBackend;
 use openuwf_service::{IpcDispatcher, MaintenanceRunner};
-use sha2::{Digest, Sha256};
+
+fn request_challenge(dispatcher: &IpcDispatcher) -> ([u8; 32], [u8; 16], u32) {
+    match dispatcher
+        .dispatch(&IpcRequest::RequestAuthChallenge)
+        .unwrap()
+    {
+        IpcResponse::AuthChallenge {
+            challenge_nonce,
+            salt,
+            iterations,
+        } => (challenge_nonce, salt, iterations),
+        other => panic!("Expected AuthChallenge, got {:?}", other),
+    }
+}
 
 #[test]
 fn test_dispatcher_auth_lockout_and_token_validation() {
@@ -18,43 +33,52 @@ fn test_dispatcher_auth_lockout_and_token_validation() {
         max_failed_attempts: 2,
         lockout_duration_seconds: 300,
         allow_elevated_admin_bypass: false,
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        challenge_ttl_seconds: 60,
+        passphrase_hash: None,
     };
 
-    let expected_hash: [u8; 32] = Sha256::digest(b"correct-horse-battery").into();
-    let wrong_hash: [u8; 32] = Sha256::digest(b"wrong-passphrase").into();
+    let dispatcher = IpcDispatcher::new(backend, maintenance, auth_cfg.clone())
+        .with_passphrase("correct-horse-battery", [0xAB; 16])
+        .unwrap();
 
-    let dispatcher = IpcDispatcher::new(backend, maintenance, auth_cfg)
-        .with_passphrase_hash(Some(expected_hash));
-
-    // Attempt 1: wrong passphrase -> AuthenticationFailed
-    let r1 = dispatcher.dispatch(&IpcRequest::Authenticate {
-        token_hash: wrong_hash,
+    // Attempt 1: wrong passphrase -> AuthenticationFailed (and challenge nonce is consumed)
+    let (nonce1, salt1, iters1) = request_challenge(&dispatcher);
+    let wrong_mac1 = compute_challenge_proof("wrong-passphrase", &nonce1, &salt1, iters1);
+    let r1 = dispatcher.dispatch(&IpcRequest::AuthResponse {
+        challenge_nonce: nonce1,
+        response_mac: wrong_mac1,
     });
     assert!(matches!(r1, Err(OuwfError::AuthenticationFailed)));
 
-    // Attempt 2: reaches max_failed_attempts -> AccountLockedOut
-    let r2 = dispatcher.dispatch(&IpcRequest::Authenticate {
-        token_hash: wrong_hash,
+    // Replaying consumed nonce1 even with valid proof fails and triggers lockout (attempt 2)
+    let valid_mac_on_consumed =
+        compute_challenge_proof("correct-horse-battery", &nonce1, &salt1, iters1);
+    let r2 = dispatcher.dispatch(&IpcRequest::AuthResponse {
+        challenge_nonce: nonce1,
+        response_mac: valid_mac_on_consumed,
     });
     assert!(matches!(r2, Err(OuwfError::AccountLockedOut)));
 
-    // Even valid passphrase is now rejected while locked out
-    let r3 = dispatcher.dispatch(&IpcRequest::Authenticate {
-        token_hash: expected_hash,
-    });
+    // Even requesting a fresh challenge is rejected while locked out
+    let r3 = dispatcher.dispatch(&IpcRequest::RequestAuthChallenge);
     assert!(matches!(r3, Err(OuwfError::AccountLockedOut)));
 
-    // Fresh dispatcher accepts valid passphrase and issues verifiable token
+    // Fresh dispatcher accepts valid passphrase via challenge-response and issues verifiable token
     let dispatcher2 = IpcDispatcher::new(
         Arc::new(MockWriteFilterBackend::default()),
         Arc::new(MaintenanceRunner::new(Default::default())),
-        AuthConfig::default(),
+        auth_cfg,
     )
-    .with_passphrase_hash(Some(expected_hash));
+    .with_passphrase("correct-horse-battery", [0xCD; 16])
+    .unwrap();
 
+    let (nonce2, salt2, iters2) = request_challenge(&dispatcher2);
+    let valid_mac = compute_challenge_proof("correct-horse-battery", &nonce2, &salt2, iters2);
     let ok = dispatcher2
-        .dispatch(&IpcRequest::Authenticate {
-            token_hash: expected_hash,
+        .dispatch(&IpcRequest::AuthResponse {
+            challenge_nonce: nonce2,
+            response_mac: valid_mac,
         })
         .unwrap();
     match ok {
@@ -64,4 +88,26 @@ fn test_dispatcher_auth_lockout_and_token_validation() {
         }
         other => panic!("Expected Authenticated, got {:?}", other),
     }
+
+    // Expired challenge (challenge_ttl_seconds == 0) must be rejected fail-closed
+    let mut expired_cfg = AuthConfig::default();
+    expired_cfg.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    expired_cfg.challenge_ttl_seconds = 0;
+    let dispatcher3 = IpcDispatcher::new(
+        Arc::new(MockWriteFilterBackend::default()),
+        Arc::new(MaintenanceRunner::new(Default::default())),
+        expired_cfg,
+    )
+    .with_passphrase("correct-horse-battery", [0xEF; 16])
+    .unwrap();
+    let (exp_nonce, exp_salt, exp_iters) = request_challenge(&dispatcher3);
+    let exp_mac =
+        compute_challenge_proof("correct-horse-battery", &exp_nonce, &exp_salt, exp_iters);
+    assert!(matches!(
+        dispatcher3.dispatch(&IpcRequest::AuthResponse {
+            challenge_nonce: exp_nonce,
+            response_mac: exp_mac,
+        }),
+        Err(OuwfError::AuthenticationFailed)
+    ));
 }

@@ -53,16 +53,41 @@ fn test_ui_state_locking_lifecycle() {
 fn test_ui_controller_login_flow() {
     let controller = UiController::new(UiConfig::default());
     let token = [0x88; 32];
+    let nonce = [0x11; 32];
+    let salt = [0x22; 16];
+    let expected_mac = openuwf_protocol::compute_challenge_proof(
+        "adminpass",
+        &nonce,
+        &salt,
+        openuwf_protocol::MIN_PBKDF2_ITERATIONS,
+    );
 
-    let mut transport = MockTransport::new(vec![Ok(IpcResponse::Authenticated {
-        session_token: token,
-        ttl_seconds: 900,
-    })]);
+    let mut transport = MockTransport::new(vec![
+        Ok(IpcResponse::AuthChallenge {
+            challenge_nonce: nonce,
+            salt,
+            iterations: openuwf_protocol::MIN_PBKDF2_ITERATIONS,
+        }),
+        Ok(IpcResponse::Authenticated {
+            session_token: token,
+            ttl_seconds: 900,
+        }),
+    ]);
 
     let res = controller.login("adminpass", &mut transport);
     assert!(res.is_ok());
     assert!(controller.state.lock().unwrap().is_unlocked());
     assert_eq!(controller.state.lock().unwrap().session_token, Some(token));
+    assert_eq!(
+        transport.recorded_requests,
+        vec![
+            IpcRequest::RequestAuthChallenge,
+            IpcRequest::AuthResponse {
+                challenge_nonce: nonce,
+                response_mac: expected_mac,
+            },
+        ]
+    );
 }
 
 #[test]
@@ -141,10 +166,17 @@ fn test_ui_state_lock_clears_cached_data_and_failed_relogin_locks() {
 
     // Empty passphrase rejected and failed re-login locks session
     let controller = UiController::new(UiConfig::default());
-    let mut ok_transport = MockTransport::new(vec![Ok(IpcResponse::Authenticated {
-        session_token: [0x11; 32],
-        ttl_seconds: 60,
-    })]);
+    let mut ok_transport = MockTransport::new(vec![
+        Ok(IpcResponse::AuthChallenge {
+            challenge_nonce: [0x31; 32],
+            salt: [0x32; 16],
+            iterations: openuwf_protocol::MIN_PBKDF2_ITERATIONS,
+        }),
+        Ok(IpcResponse::Authenticated {
+            session_token: [0x11; 32],
+            ttl_seconds: 60,
+        }),
+    ]);
     assert!(controller.login("valid", &mut ok_transport).is_ok());
     assert!(controller.state.lock().unwrap().is_unlocked());
 
@@ -153,13 +185,29 @@ fn test_ui_state_lock_clears_cached_data_and_failed_relogin_locks() {
     assert!(!controller.state.lock().unwrap().is_unlocked());
 
     // Re-unlock then fail re-login with transport error -> must lock
-    let mut ok2 = MockTransport::new(vec![Ok(IpcResponse::Authenticated {
-        session_token: [0x22; 32],
-        ttl_seconds: 60,
-    })]);
+    let mut ok2 = MockTransport::new(vec![
+        Ok(IpcResponse::AuthChallenge {
+            challenge_nonce: [0x41; 32],
+            salt: [0x42; 16],
+            iterations: openuwf_protocol::MIN_PBKDF2_ITERATIONS,
+        }),
+        Ok(IpcResponse::Authenticated {
+            session_token: [0x22; 32],
+            ttl_seconds: 60,
+        }),
+    ]);
     assert!(controller.login("valid", &mut ok2).is_ok());
     let mut err_transport = MockTransport::new(vec![Err(OuwfError::IpcTransport("down".into()))]);
     assert!(controller.login("valid", &mut err_transport).is_err());
+    assert!(!controller.state.lock().unwrap().is_unlocked());
+
+    // Insecure PBKDF2 iteration count in AuthChallenge fails closed and locks state
+    let mut weak_transport = MockTransport::new(vec![Ok(IpcResponse::AuthChallenge {
+        challenge_nonce: [0x51; 32],
+        salt: [0x52; 16],
+        iterations: 100,
+    })]);
+    assert!(controller.login("valid", &mut weak_transport).is_err());
     assert!(!controller.state.lock().unwrap().is_unlocked());
 }
 
@@ -219,10 +267,17 @@ fn test_ui_controller_set_protection_commit_file_and_all_tabs() {
 fn test_ui_controller_wraps_privileged_requests_after_login() {
     let controller = UiController::new(UiConfig::default());
     let tok = [0x55u8; 32];
-    let mut auth_t = MockTransport::new(vec![Ok(IpcResponse::Authenticated {
-        session_token: tok,
-        ttl_seconds: 900,
-    })]);
+    let mut auth_t = MockTransport::new(vec![
+        Ok(IpcResponse::AuthChallenge {
+            challenge_nonce: [0x61; 32],
+            salt: [0x62; 16],
+            iterations: openuwf_protocol::MIN_PBKDF2_ITERATIONS,
+        }),
+        Ok(IpcResponse::Authenticated {
+            session_token: tok,
+            ttl_seconds: 900,
+        }),
+    ]);
     controller.login("admin", &mut auth_t).unwrap();
 
     let status_dto = FilterStatusDto {

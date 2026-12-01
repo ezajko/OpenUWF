@@ -360,13 +360,23 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
 fn test_ctl_wraps_privileged_request_with_session_token() {
     use clap::Parser;
     use openuwf_ctl::cli::Cli;
-    use openuwf_ctl::executor::{execute_command, EXIT_SUCCESS};
+    use openuwf_ctl::executor::{execute_command, EXIT_AUTH_FAILED, EXIT_SUCCESS};
     use openuwf_ctl::transport::MockIpcTransport;
     use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
+    use openuwf_protocol::{compute_challenge_proof, MIN_PBKDF2_ITERATIONS};
 
     let tok = [0x42u8; 32];
+    let nonce = [0x17u8; 32];
+    let salt = [0x29u8; 16];
+    let expected_mac = compute_challenge_proof("secret", &nonce, &salt, MIN_PBKDF2_ITERATIONS);
+
     let cli = Cli::try_parse_from(["ouwfctl", "--password", "secret", "enable"]).unwrap();
     let mut transport = MockIpcTransport::new(vec![
+        Ok(IpcResponse::AuthChallenge {
+            challenge_nonce: nonce,
+            salt,
+            iterations: MIN_PBKDF2_ITERATIONS,
+        }),
         Ok(IpcResponse::Authenticated {
             session_token: tok,
             ttl_seconds: 900,
@@ -376,14 +386,34 @@ fn test_ctl_wraps_privileged_request_with_session_token() {
 
     let res = execute_command(&cli, &mut transport);
     assert_eq!(res.exit_code, EXIT_SUCCESS);
-    assert_eq!(transport.recorded_requests.len(), 2);
-    assert!(matches!(
+    assert_eq!(transport.recorded_requests.len(), 3);
+    assert_eq!(
+        transport.recorded_requests[0],
+        IpcRequest::RequestAuthChallenge
+    );
+    assert_eq!(
         transport.recorded_requests[1],
+        IpcRequest::AuthResponse {
+            challenge_nonce: nonce,
+            response_mac: expected_mac,
+        }
+    );
+    assert!(matches!(
+        transport.recorded_requests[2],
         IpcRequest::WithSession {
             session_token,
             ..
         } if session_token == tok
     ));
+
+    // Reject downgraded weak PBKDF2 iteration counts fail-closed
+    let mut weak_transport = MockIpcTransport::new(vec![Ok(IpcResponse::AuthChallenge {
+        challenge_nonce: nonce,
+        salt,
+        iterations: 1,
+    })]);
+    let weak_res = execute_command(&cli, &mut weak_transport);
+    assert_eq!(weak_res.exit_code, EXIT_AUTH_FAILED);
 }
 
 #[test]

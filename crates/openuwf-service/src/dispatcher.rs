@@ -7,23 +7,27 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use openuwf_protocol::lockdown::{LockdownState, PreFlightReport};
-use openuwf_protocol::{AuthConfig, IpcRequest, IpcResponse, OuwfError};
-use sha2::{Digest, Sha256};
+use openuwf_protocol::{
+    compute_auth_response_mac, AuthConfig, IpcRequest, IpcResponse, OuwfError, PassphraseVerifier,
+};
 
 use crate::backend::WriteFilterBackend;
 use crate::lockdown::LockdownCoordinator;
 use crate::maintenance::MaintenanceRunner;
+
+const MAX_ACTIVE_CHALLENGES: usize = 1024;
+const MAX_ACTIVE_TOKENS: usize = 1024;
 
 pub struct IpcDispatcher {
     backend: Arc<dyn WriteFilterBackend>,
     maintenance: Arc<MaintenanceRunner>,
     lockdown: Option<Arc<Mutex<dyn LockdownCoordinator>>>,
     auth_config: AuthConfig,
-    configured_passphrase_hash: Option<[u8; 32]>,
+    configured_verifier: Option<PassphraseVerifier>,
+    active_challenges: Mutex<Vec<([u8; 32], u64)>>,
     active_tokens: Mutex<Vec<([u8; 32], u64)>>,
     failed_attempts: Mutex<u32>,
     lockout_until: AtomicU64,
-    token_seq: AtomicU64,
 }
 
 impl IpcDispatcher {
@@ -32,23 +36,42 @@ impl IpcDispatcher {
         maintenance: Arc<MaintenanceRunner>,
         auth_config: AuthConfig,
     ) -> Self {
+        let configured_verifier = auth_config
+            .passphrase_hash
+            .as_deref()
+            .and_then(|encoded| PassphraseVerifier::parse(encoded).ok());
         Self {
             backend,
             maintenance,
             lockdown: None,
             auth_config,
-            configured_passphrase_hash: None,
+            configured_verifier,
+            active_challenges: Mutex::new(Vec::new()),
             active_tokens: Mutex::new(Vec::new()),
             failed_attempts: Mutex::new(0),
             lockout_until: AtomicU64::new(0),
-            token_seq: AtomicU64::new(1),
         }
     }
 
-    /// Configures the expected administrative passphrase digest for challenge/token verification.
-    pub fn with_passphrase_hash(mut self, hash: Option<[u8; 32]>) -> Self {
-        self.configured_passphrase_hash = hash;
+    /// Configures the expected salted PBKDF2-HMAC-SHA256 verifier for challenge-response auth.
+    pub fn with_passphrase_verifier(mut self, verifier: Option<PassphraseVerifier>) -> Self {
+        self.configured_verifier = verifier;
         self
+    }
+
+    /// Derives and attaches a salted PBKDF2-HMAC-SHA256 verifier from a plaintext passphrase.
+    pub fn with_passphrase(
+        mut self,
+        passphrase: &str,
+        salt: [u8; 16],
+    ) -> Result<Self, openuwf_protocol::ConfigError> {
+        let verifier = PassphraseVerifier::from_passphrase(
+            passphrase,
+            salt,
+            self.auth_config.pbkdf2_iterations,
+        )?;
+        self.configured_verifier = Some(verifier);
+        Ok(self)
     }
 
     /// Validates whether a previously issued session token is active and unexpired.
@@ -75,7 +98,21 @@ impl IpcDispatcher {
         self
     }
 
+    /// Dispatches a request without elevated Administrator bypass privilege.
     pub fn dispatch(&self, request: &IpcRequest) -> Result<IpcResponse, OuwfError> {
+        self.dispatch_with_elevation(request, false)
+    }
+
+    /// Dispatches a request with an explicit caller elevation verdict from OS token impersonation.
+    ///
+    /// Privileged operations fail closed unless either:
+    /// 1. The request carries a valid `WithSession` session token, OR
+    /// 2. `auth_config.allow_elevated_admin_bypass == true` AND `is_elevated_admin == true`.
+    pub fn dispatch_with_elevation(
+        &self,
+        request: &IpcRequest,
+        is_elevated_admin: bool,
+    ) -> Result<IpcResponse, OuwfError> {
         if let IpcRequest::WithSession {
             session_token,
             request: inner,
@@ -90,8 +127,10 @@ impl IpcDispatcher {
             return self.dispatch_inner(inner);
         }
 
-        if self.configured_passphrase_hash.is_some() && request.is_privileged() {
-            return Err(OuwfError::AuthenticationFailed);
+        if request.is_privileged() {
+            if !(self.auth_config.allow_elevated_admin_bypass && is_elevated_admin) {
+                return Err(OuwfError::AuthenticationFailed);
+            }
         }
 
         self.dispatch_inner(request)
@@ -100,7 +139,11 @@ impl IpcDispatcher {
     fn dispatch_inner(&self, request: &IpcRequest) -> Result<IpcResponse, OuwfError> {
         match request {
             IpcRequest::WithSession { .. } => Err(OuwfError::AuthenticationFailed),
-            IpcRequest::Authenticate { token_hash } => self.handle_auth(*token_hash),
+            IpcRequest::RequestAuthChallenge => self.handle_request_auth_challenge(),
+            IpcRequest::AuthResponse {
+                challenge_nonce,
+                response_mac,
+            } => self.handle_auth_response(*challenge_nonce, *response_mac),
             IpcRequest::GetStatus => {
                 let status = self.backend.get_status()?;
                 Ok(IpcResponse::Status(status))
@@ -224,11 +267,62 @@ impl IpcDispatcher {
         }
     }
 
-    fn handle_auth(&self, token_hash: [u8; 32]) -> Result<IpcResponse, OuwfError> {
-        let now = SystemTime::now()
+    fn unix_now_secs() -> u64 {
+        SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs();
+            .as_secs()
+    }
+
+    fn record_failed_attempt(&self, failed: &mut u32, now: u64) -> OuwfError {
+        *failed += 1;
+        if *failed >= self.auth_config.max_failed_attempts {
+            self.lockout_until.store(
+                now + self.auth_config.lockout_duration_seconds,
+                Ordering::SeqCst,
+            );
+            OuwfError::AccountLockedOut
+        } else {
+            OuwfError::AuthenticationFailed
+        }
+    }
+
+    fn handle_request_auth_challenge(&self) -> Result<IpcResponse, OuwfError> {
+        let now = Self::unix_now_secs();
+        if now < self.lockout_until.load(Ordering::SeqCst) {
+            return Err(OuwfError::AccountLockedOut);
+        }
+
+        // Fail closed if no valid salted verifier is configured.
+        let verifier = self
+            .configured_verifier
+            .as_ref()
+            .ok_or(OuwfError::AuthenticationFailed)?;
+
+        let mut challenge_nonce = [0u8; 32];
+        getrandom::getrandom(&mut challenge_nonce).map_err(|_| OuwfError::AuthenticationFailed)?;
+
+        let expiry = now.saturating_add(self.auth_config.challenge_ttl_seconds);
+        let mut challenges = self.active_challenges.lock().unwrap();
+        challenges.retain(|(_, exp)| *exp > now);
+        if challenges.len() >= MAX_ACTIVE_CHALLENGES {
+            challenges.remove(0);
+        }
+        challenges.push((challenge_nonce, expiry));
+
+        Ok(IpcResponse::AuthChallenge {
+            challenge_nonce,
+            salt: verifier.salt,
+            iterations: verifier.iterations,
+        })
+    }
+
+    fn handle_auth_response(
+        &self,
+        challenge_nonce: [u8; 32],
+        response_mac: [u8; 32],
+    ) -> Result<IpcResponse, OuwfError> {
+        let now = Self::unix_now_secs();
 
         let mut failed = self.failed_attempts.lock().unwrap();
         let lockout = self.lockout_until.load(Ordering::SeqCst);
@@ -240,33 +334,46 @@ impl IpcDispatcher {
             self.lockout_until.store(0, Ordering::SeqCst);
         }
 
-        if let Some(expected_hash) = self.configured_passphrase_hash {
-            if !Self::ct_eq(&expected_hash, &token_hash) {
-                *failed += 1;
-                if *failed >= self.auth_config.max_failed_attempts {
-                    self.lockout_until.store(
-                        now + self.auth_config.lockout_duration_seconds,
-                        Ordering::SeqCst,
-                    );
-                    return Err(OuwfError::AccountLockedOut);
-                }
-                return Err(OuwfError::AuthenticationFailed);
+        // Fail closed when no valid salted verifier is configured.
+        let verifier = self
+            .configured_verifier
+            .as_ref()
+            .ok_or(OuwfError::AuthenticationFailed)?;
+
+        // Consume matching active, non-expired challenge nonce (single-use even on failure).
+        let challenge_valid = {
+            let mut challenges = self.active_challenges.lock().unwrap();
+            challenges.retain(|(_, exp)| *exp > now);
+            let found_idx = challenges
+                .iter()
+                .position(|(stored, _)| Self::ct_eq(stored, &challenge_nonce));
+            if let Some(idx) = found_idx {
+                challenges.remove(idx);
+                true
+            } else {
+                false
             }
+        };
+
+        if !challenge_valid {
+            return Err(self.record_failed_attempt(&mut failed, now));
         }
+
+        let expected_mac = compute_auth_response_mac(&verifier.derived_key, &challenge_nonce);
+        if !Self::ct_eq(&expected_mac, &response_mac) {
+            return Err(self.record_failed_attempt(&mut failed, now));
+        }
+
         *failed = 0;
         drop(failed);
 
-        let seq = self.token_seq.fetch_add(1, Ordering::SeqCst);
-        let mut hasher = Sha256::new();
-        hasher.update(now.to_le_bytes());
-        hasher.update(seq.to_le_bytes());
-        hasher.update(token_hash);
-        let token: [u8; 32] = hasher.finalize().into();
+        let mut token = [0u8; 32];
+        getrandom::getrandom(&mut token).map_err(|_| OuwfError::AuthenticationFailed)?;
 
-        let expiry = now + self.auth_config.session_ttl_seconds;
+        let expiry = now.saturating_add(self.auth_config.session_ttl_seconds);
         let mut tokens = self.active_tokens.lock().unwrap();
         tokens.retain(|(_, exp)| *exp > now);
-        if tokens.len() >= 1024 {
+        if tokens.len() >= MAX_ACTIVE_TOKENS {
             tokens.remove(0);
         }
         tokens.push((token, expiry));

@@ -175,54 +175,104 @@ fn test_config_store_env_var_fallback() {
 fn test_auth_lockout_resets_after_expiry_and_token_cap() {
     use openuwf_protocol::config::AuthConfig;
     use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
-    use openuwf_protocol::OuwfError;
+    use openuwf_protocol::{compute_challenge_proof, OuwfError, MIN_PBKDF2_ITERATIONS};
     use openuwf_service::backend::MockWriteFilterBackend;
     use openuwf_service::dispatcher::IpcDispatcher;
     use openuwf_service::maintenance::MaintenanceRunner;
-    use sha2::{Digest, Sha256};
     use std::sync::Arc;
 
     let mut auth = AuthConfig::default();
     auth.max_failed_attempts = 2;
     auth.lockout_duration_seconds = 0; // Immediate expiry for deterministic test
     auth.session_ttl_seconds = 60;
-
-    let pass_hash: [u8; 32] = Sha256::digest(b"secret").into();
-    let bad_hash: [u8; 32] = Sha256::digest(b"wrong").into();
+    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
 
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(
         openuwf_protocol::config::MaintenanceConfig::default(),
     ));
-    let dispatcher =
-        IpcDispatcher::new(backend, maintenance, auth).with_passphrase_hash(Some(pass_hash));
+    let dispatcher = IpcDispatcher::new(backend, maintenance, auth)
+        .with_passphrase("secret", [0x77; 16])
+        .unwrap();
 
     // 1st failure -> AuthenticationFailed
+    let (n1, s1, i1) = match dispatcher
+        .dispatch(&IpcRequest::RequestAuthChallenge)
+        .unwrap()
+    {
+        IpcResponse::AuthChallenge {
+            challenge_nonce,
+            salt,
+            iterations,
+        } => (challenge_nonce, salt, iterations),
+        other => panic!("expected AuthChallenge, got {other:?}"),
+    };
+    let bad_mac1 = compute_challenge_proof("wrong", &n1, &s1, i1);
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::Authenticate {
-            token_hash: bad_hash
+        dispatcher.dispatch(&IpcRequest::AuthResponse {
+            challenge_nonce: n1,
+            response_mac: bad_mac1
         }),
         Err(OuwfError::AuthenticationFailed)
     ));
     // 2nd failure -> AccountLockedOut (lockout_duration_seconds == 0, so already expired)
+    let (n2, s2, i2) = match dispatcher
+        .dispatch(&IpcRequest::RequestAuthChallenge)
+        .unwrap()
+    {
+        IpcResponse::AuthChallenge {
+            challenge_nonce,
+            salt,
+            iterations,
+        } => (challenge_nonce, salt, iterations),
+        other => panic!("expected AuthChallenge, got {other:?}"),
+    };
+    let bad_mac2 = compute_challenge_proof("wrong", &n2, &s2, i2);
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::Authenticate {
-            token_hash: bad_hash
+        dispatcher.dispatch(&IpcRequest::AuthResponse {
+            challenge_nonce: n2,
+            response_mac: bad_mac2
         }),
         Err(OuwfError::AccountLockedOut)
     ));
     // Next failure after expiry must start fresh at attempt 1 (AuthenticationFailed, NOT immediate AccountLockedOut)
+    let (n3, s3, i3) = match dispatcher
+        .dispatch(&IpcRequest::RequestAuthChallenge)
+        .unwrap()
+    {
+        IpcResponse::AuthChallenge {
+            challenge_nonce,
+            salt,
+            iterations,
+        } => (challenge_nonce, salt, iterations),
+        other => panic!("expected AuthChallenge, got {other:?}"),
+    };
+    let bad_mac3 = compute_challenge_proof("wrong", &n3, &s3, i3);
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::Authenticate {
-            token_hash: bad_hash
+        dispatcher.dispatch(&IpcRequest::AuthResponse {
+            challenge_nonce: n3,
+            response_mac: bad_mac3
         }),
         Err(OuwfError::AuthenticationFailed)
     ));
 
     // Valid auth succeeds
+    let (n4, s4, i4) = match dispatcher
+        .dispatch(&IpcRequest::RequestAuthChallenge)
+        .unwrap()
+    {
+        IpcResponse::AuthChallenge {
+            challenge_nonce,
+            salt,
+            iterations,
+        } => (challenge_nonce, salt, iterations),
+        other => panic!("expected AuthChallenge, got {other:?}"),
+    };
+    let ok_mac = compute_challenge_proof("secret", &n4, &s4, i4);
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::Authenticate {
-            token_hash: pass_hash
+        dispatcher.dispatch(&IpcRequest::AuthResponse {
+            challenge_nonce: n4,
+            response_mac: ok_mac
         }),
         Ok(IpcResponse::Authenticated { .. })
     ));
@@ -398,6 +448,7 @@ fn test_watchdog_nan_and_mock_backend_invalid_drive_no_panic() {
 fn test_dispatcher_full_command_coverage_and_zero_ttl_token() {
     use openuwf_protocol::config::{AuthConfig, MaintenanceConfig};
     use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
+    use openuwf_protocol::{compute_challenge_proof, MIN_PBKDF2_ITERATIONS};
     use openuwf_service::backend::MockWriteFilterBackend;
     use openuwf_service::dispatcher::IpcDispatcher;
     use openuwf_service::maintenance::MaintenanceRunner;
@@ -405,14 +456,30 @@ fn test_dispatcher_full_command_coverage_and_zero_ttl_token() {
 
     let mut auth = AuthConfig::default();
     auth.session_ttl_seconds = 0;
+    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
-    let dispatcher = IpcDispatcher::new(backend, maintenance, auth);
+    let dispatcher = IpcDispatcher::new(backend.clone(), maintenance.clone(), auth)
+        .with_passphrase("cov-pass", [0x99; 16])
+        .unwrap();
 
     // Zero TTL token expires immediately
+    let (nonce0, salt0, iters0) = match dispatcher
+        .dispatch(&IpcRequest::RequestAuthChallenge)
+        .unwrap()
+    {
+        IpcResponse::AuthChallenge {
+            challenge_nonce,
+            salt,
+            iterations,
+        } => (challenge_nonce, salt, iterations),
+        other => panic!("expected AuthChallenge, got {other:?}"),
+    };
+    let mac0 = compute_challenge_proof("cov-pass", &nonce0, &salt0, iters0);
     if let Ok(IpcResponse::Authenticated { session_token, .. }) =
-        dispatcher.dispatch(&IpcRequest::Authenticate {
-            token_hash: [0x11; 32],
+        dispatcher.dispatch(&IpcRequest::AuthResponse {
+            challenge_nonce: nonce0,
+            response_mac: mac0,
         })
     {
         assert!(!dispatcher.validate_token(&session_token));
@@ -420,45 +487,63 @@ fn test_dispatcher_full_command_coverage_and_zero_ttl_token() {
         panic!("expected Authenticated");
     }
 
-    // Exercise all remaining dispatch variants
+    // Exercise all remaining dispatch variants via elevated bypass
+    let mut bypass_auth = AuthConfig::default();
+    bypass_auth.allow_elevated_admin_bypass = true;
+    let bypass_dispatcher = IpcDispatcher::new(backend, maintenance, bypass_auth);
+
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::GetOverlayTelemetry),
+        bypass_dispatcher.dispatch(&IpcRequest::GetOverlayTelemetry),
         Ok(IpcResponse::OverlayTelemetry(_))
     ));
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::ProtectVolume { drive_letter: 'D' }),
+        bypass_dispatcher
+            .dispatch_with_elevation(&IpcRequest::ProtectVolume { drive_letter: 'D' }, true),
         Ok(IpcResponse::Success)
     ));
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::UnprotectVolume { drive_letter: 'D' }),
+        bypass_dispatcher
+            .dispatch_with_elevation(&IpcRequest::UnprotectVolume { drive_letter: 'D' }, true),
         Ok(IpcResponse::Success)
     ));
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::CommitFile {
-            file_path: String::from(r"C:\Temp\a.txt")
-        }),
+        bypass_dispatcher.dispatch_with_elevation(
+            &IpcRequest::CommitFile {
+                file_path: String::from(r"C:\Temp\a.txt")
+            },
+            true
+        ),
         Ok(IpcResponse::Success)
     ));
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::AddExclusion {
-            path: String::from(r"C:\Temp")
-        }),
+        bypass_dispatcher.dispatch_with_elevation(
+            &IpcRequest::AddExclusion {
+                path: String::from(r"C:\Temp")
+            },
+            true
+        ),
         Ok(IpcResponse::Success)
     ));
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::RemoveExclusion {
-            path: String::from(r"C:\Temp")
-        }),
+        bypass_dispatcher.dispatch_with_elevation(
+            &IpcRequest::RemoveExclusion {
+                path: String::from(r"C:\Temp")
+            },
+            true
+        ),
         Ok(IpcResponse::Success)
     ));
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::TriggerMaintenance {
-            profile_name: String::from("default")
-        }),
+        bypass_dispatcher.dispatch_with_elevation(
+            &IpcRequest::TriggerMaintenance {
+                profile_name: String::from("default")
+            },
+            true
+        ),
         Ok(IpcResponse::Success)
     ));
     assert!(matches!(
-        dispatcher.dispatch(&IpcRequest::BreakGlassLockdown {
+        bypass_dispatcher.dispatch(&IpcRequest::BreakGlassLockdown {
             secret: String::from("1234")
         }),
         Ok(IpcResponse::Success)
@@ -733,18 +818,19 @@ fn test_fleet_server_tcp_loop_and_beacon_run_loop_stop_cleanly() {
 fn test_dispatcher_enforces_session_tokens_for_privileged_requests() {
     use openuwf_protocol::config::{AuthConfig, MaintenanceConfig};
     use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
-    use openuwf_protocol::OuwfError;
+    use openuwf_protocol::{compute_challenge_proof, OuwfError, MIN_PBKDF2_ITERATIONS};
     use openuwf_service::backend::MockWriteFilterBackend;
     use openuwf_service::dispatcher::IpcDispatcher;
     use openuwf_service::maintenance::MaintenanceRunner;
-    use sha2::{Digest, Sha256};
     use std::sync::Arc;
 
-    let pass_hash: [u8; 32] = Sha256::digest(b"admin-pass").into();
+    let mut auth = AuthConfig::default();
+    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
-    let dispatcher = IpcDispatcher::new(backend, maintenance, AuthConfig::default())
-        .with_passphrase_hash(Some(pass_hash));
+    let dispatcher = IpcDispatcher::new(backend, maintenance, auth)
+        .with_passphrase("admin-pass", [0x88; 16])
+        .unwrap();
 
     // Read-only GetStatus is allowed without session token
     assert!(matches!(
@@ -777,10 +863,23 @@ fn test_dispatcher_enforces_session_tokens_for_privileged_requests() {
         Err(OuwfError::AuthenticationFailed)
     ));
 
-    // Authenticate and obtain valid session token
+    // Authenticate via salted challenge-response and obtain valid session token
+    let (nonce, salt, iters) = match dispatcher
+        .dispatch(&IpcRequest::RequestAuthChallenge)
+        .unwrap()
+    {
+        IpcResponse::AuthChallenge {
+            challenge_nonce,
+            salt,
+            iterations,
+        } => (challenge_nonce, salt, iterations),
+        other => panic!("expected AuthChallenge, got {other:?}"),
+    };
+    let proof = compute_challenge_proof("admin-pass", &nonce, &salt, iters);
     let token = match dispatcher
-        .dispatch(&IpcRequest::Authenticate {
-            token_hash: pass_hash,
+        .dispatch(&IpcRequest::AuthResponse {
+            challenge_nonce: nonce,
+            response_mac: proof,
         })
         .unwrap()
     {

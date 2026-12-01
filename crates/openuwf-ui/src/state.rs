@@ -2,10 +2,12 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
-use openuwf_protocol::{FilterStatusDto, IpcRequest, IpcResponse, OuwfError, OverlayTelemetryDto};
+use openuwf_protocol::{
+    compute_challenge_proof, FilterStatusDto, IpcRequest, IpcResponse, OuwfError,
+    OverlayTelemetryDto, MIN_PBKDF2_ITERATIONS,
+};
 
 use crate::config::UiConfig;
 
@@ -102,11 +104,47 @@ impl UiController {
             state.set_error(String::from("Passphrase cannot be empty"));
             return Err(OuwfError::AuthenticationFailed);
         }
-        let mut hasher = Sha256::new();
-        hasher.update(passphrase.as_bytes());
-        let hash: [u8; 32] = hasher.finalize().into();
 
-        match transport.transact(&IpcRequest::Authenticate { token_hash: hash }) {
+        let (challenge_nonce, salt, iterations) =
+            match transport.transact(&IpcRequest::RequestAuthChallenge) {
+                Ok(IpcResponse::AuthChallenge {
+                    challenge_nonce,
+                    salt,
+                    iterations,
+                }) => (challenge_nonce, salt, iterations),
+                Ok(IpcResponse::Error { message, .. }) => {
+                    let mut state = self.state.lock().unwrap();
+                    state.lock();
+                    state.set_error(message);
+                    return Err(OuwfError::AuthenticationFailed);
+                }
+                Ok(_) => {
+                    let mut state = self.state.lock().unwrap();
+                    state.lock();
+                    return Err(OuwfError::AuthenticationFailed);
+                }
+                Err(e) => {
+                    let mut state = self.state.lock().unwrap();
+                    state.lock();
+                    state.set_error(e.to_string());
+                    return Err(e);
+                }
+            };
+
+        if iterations < MIN_PBKDF2_ITERATIONS {
+            let mut state = self.state.lock().unwrap();
+            state.lock();
+            state.set_error(String::from(
+                "Service returned insecure PBKDF2 iteration count",
+            ));
+            return Err(OuwfError::AuthenticationFailed);
+        }
+
+        let response_mac = compute_challenge_proof(passphrase, &challenge_nonce, &salt, iterations);
+        match transport.transact(&IpcRequest::AuthResponse {
+            challenge_nonce,
+            response_mac,
+        }) {
             Ok(IpcResponse::Authenticated { session_token, .. }) => {
                 let mut state = self.state.lock().unwrap();
                 state.unlock(session_token);

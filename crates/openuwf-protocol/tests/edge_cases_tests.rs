@@ -410,11 +410,29 @@ fn test_config_and_lockdown_remaining_boundaries() {
 
     // AuthConfig boundaries
     let mut auth = AuthConfig::default();
+    assert!(auth.validate().is_ok());
     auth.session_ttl_seconds = 0;
     assert!(auth.validate().is_err());
     auth = AuthConfig::default();
     auth.max_failed_attempts = 0;
     assert!(auth.validate().is_err());
+    auth = AuthConfig::default();
+    auth.challenge_ttl_seconds = 0;
+    assert!(auth.validate().is_err());
+    auth = AuthConfig::default();
+    auth.pbkdf2_iterations = 9_999;
+    assert!(auth.validate().is_err());
+    auth = AuthConfig::default();
+    auth.passphrase_hash = Some(String::from("unsalted-sha256-deadbeef"));
+    assert!(auth.validate().is_err());
+    let valid_verifier = openuwf_protocol::PassphraseVerifier::from_passphrase(
+        "test-passphrase",
+        [0x42; 16],
+        10_000,
+    )
+    .unwrap();
+    auth.passphrase_hash = Some(valid_verifier.encode());
+    assert!(auth.validate().is_ok());
 
     // MaintenanceConfig boundaries
     let mut maint = MaintenanceConfig::default();

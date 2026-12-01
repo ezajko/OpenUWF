@@ -184,7 +184,7 @@ impl UiState {
   - `Button` (`IDOK`): *"Unlock"*
   - `Button` (`IDCANCEL`): *"Cancel"*
 - **Event Handling:**
-  - `IDOK` hashes passphrase with SHA-256 and dispatches `IpcRequest::Authenticate`.
+  - `IDOK` executes salted PBKDF2-HMAC-SHA256 challenge-response authentication (`IpcRequest::RequestAuthChallenge` -> `IpcResponse::AuthChallenge` -> `IpcRequest::AuthResponse`) over the IPC transport.
   - On `IpcResponse::Authenticated`: stores token in `UiState`, closes modal, and displays main console.
   - On `IpcResponse::Error`: highlights edit box in red, displays error toast/label.
 

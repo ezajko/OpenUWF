@@ -36,7 +36,6 @@ use openuwf_service::lockdown::{
 use openuwf_service::maintenance::MaintenanceRunner;
 use openuwf_service::service::OpenUwfService;
 use openuwf_service::telemetry::{KeyedSha256Verifier, MtlsManagementServer, UdpTelemetryBeacon};
-use sha2::{Digest, Sha256};
 
 fn make_coord() -> StandardLockdownCoordinator {
     StandardLockdownCoordinator::new(
@@ -246,13 +245,15 @@ fn test_e2e_ctl_to_service_ipc_wire_framing_with_session() {
         }
     }
 
-    let pass_hash: [u8; 32] = Sha256::digest(b"wire-secret").into();
+    let mut auth_cfg = AuthConfig::default();
+    auth_cfg.pbkdf2_iterations = openuwf_protocol::MIN_PBKDF2_ITERATIONS;
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
     let coord = Arc::new(Mutex::new(make_coord()));
     let dispatcher = Arc::new(
-        IpcDispatcher::new(backend, maintenance, AuthConfig::default())
-            .with_passphrase_hash(Some(pass_hash))
+        IpcDispatcher::new(backend, maintenance, auth_cfg)
+            .with_passphrase("wire-secret", [0x24; 16])
+            .unwrap()
             .with_lockdown(coord),
     );
     let mut transport = WireIpcTransport { dispatcher, seq: 0 };
@@ -313,19 +314,35 @@ fn test_e2e_ctl_to_service_ipc_wire_framing_with_session() {
 
 #[test]
 fn test_e2e_expired_with_session_and_full_privileged_matrix() {
-    let pass_hash: [u8; 32] = Sha256::digest(b"ttl-pass").into();
+    use openuwf_protocol::{compute_challenge_proof, MIN_PBKDF2_ITERATIONS};
+
     let mut zero_ttl_auth = AuthConfig::default();
     zero_ttl_auth.session_ttl_seconds = 0;
+    zero_ttl_auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
 
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
     let dispatcher_expired =
         IpcDispatcher::new(backend.clone(), maintenance.clone(), zero_ttl_auth)
-            .with_passphrase_hash(Some(pass_hash));
+            .with_passphrase("ttl-pass", [0x35; 16])
+            .unwrap();
 
+    let (exp_nonce, exp_salt, exp_iters) = match dispatcher_expired
+        .dispatch(&IpcRequest::RequestAuthChallenge)
+        .unwrap()
+    {
+        IpcResponse::AuthChallenge {
+            challenge_nonce,
+            salt,
+            iterations,
+        } => (challenge_nonce, salt, iterations),
+        _ => panic!("expected AuthChallenge"),
+    };
+    let exp_mac = compute_challenge_proof("ttl-pass", &exp_nonce, &exp_salt, exp_iters);
     let expired_tok = match dispatcher_expired
-        .dispatch(&IpcRequest::Authenticate {
-            token_hash: pass_hash,
+        .dispatch(&IpcRequest::AuthResponse {
+            challenge_nonce: exp_nonce,
+            response_mac: exp_mac,
         })
         .unwrap()
     {
@@ -347,13 +364,29 @@ fn test_e2e_expired_with_session_and_full_privileged_matrix() {
 
     // Full privileged request matrix against valid dispatcher
     let coord = Arc::new(Mutex::new(make_coord()));
-    let dispatcher = IpcDispatcher::new(backend, maintenance, AuthConfig::default())
-        .with_passphrase_hash(Some(pass_hash))
+    let mut valid_auth = AuthConfig::default();
+    valid_auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let dispatcher = IpcDispatcher::new(backend, maintenance, valid_auth)
+        .with_passphrase("ttl-pass", [0x36; 16])
+        .unwrap()
         .with_lockdown(coord);
 
+    let (nonce, salt, iters) = match dispatcher
+        .dispatch(&IpcRequest::RequestAuthChallenge)
+        .unwrap()
+    {
+        IpcResponse::AuthChallenge {
+            challenge_nonce,
+            salt,
+            iterations,
+        } => (challenge_nonce, salt, iterations),
+        _ => panic!("expected AuthChallenge"),
+    };
+    let mac = compute_challenge_proof("ttl-pass", &nonce, &salt, iters);
     let valid_tok = match dispatcher
-        .dispatch(&IpcRequest::Authenticate {
-            token_hash: pass_hash,
+        .dispatch(&IpcRequest::AuthResponse {
+            challenge_nonce: nonce,
+            response_mac: mac,
         })
         .unwrap()
     {

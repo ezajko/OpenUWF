@@ -340,6 +340,14 @@ impl WatchdogConfig {
     }
 }
 
+fn default_pbkdf2_iterations() -> u32 {
+    crate::auth::DEFAULT_PBKDF2_ITERATIONS
+}
+
+fn default_challenge_ttl_seconds() -> u64 {
+    crate::auth::DEFAULT_CHALLENGE_TTL_SECONDS
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AuthConfig {
     pub session_ttl_seconds: u64,
@@ -347,6 +355,12 @@ pub struct AuthConfig {
     pub lockout_duration_seconds: u64,
     #[serde(default)]
     pub allow_elevated_admin_bypass: bool,
+    #[serde(default = "default_pbkdf2_iterations")]
+    pub pbkdf2_iterations: u32,
+    #[serde(default = "default_challenge_ttl_seconds")]
+    pub challenge_ttl_seconds: u64,
+    #[serde(default)]
+    pub passphrase_hash: Option<String>,
 }
 
 impl Default for AuthConfig {
@@ -356,6 +370,9 @@ impl Default for AuthConfig {
             max_failed_attempts: 5,
             lockout_duration_seconds: 300, // 5 minutes
             allow_elevated_admin_bypass: false,
+            pbkdf2_iterations: crate::auth::DEFAULT_PBKDF2_ITERATIONS,
+            challenge_ttl_seconds: crate::auth::DEFAULT_CHALLENGE_TTL_SECONDS,
+            passphrase_hash: None,
         }
     }
 }
@@ -376,6 +393,19 @@ impl AuthConfig {
             return Err(ConfigError::InvalidValue(
                 "lockout_duration_seconds must be greater than 0",
             ));
+        }
+        if self.challenge_ttl_seconds == 0 {
+            return Err(ConfigError::InvalidValue(
+                "challenge_ttl_seconds must be greater than 0",
+            ));
+        }
+        if self.pbkdf2_iterations < crate::auth::MIN_PBKDF2_ITERATIONS {
+            return Err(ConfigError::InvalidValue(
+                "pbkdf2_iterations must be at least 10000",
+            ));
+        }
+        if let Some(ref encoded) = self.passphrase_hash {
+            crate::auth::PassphraseVerifier::parse(encoded)?;
         }
         Ok(())
     }

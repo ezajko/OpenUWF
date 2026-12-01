@@ -249,9 +249,12 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum IpcRequest {
-    /// Challenge-response authentication using a SHA-256 token
-    Authenticate {
-        token_hash: [u8; 32],
+    /// Request a fresh CSPRNG 32-byte challenge nonce + salted PBKDF2 parameters
+    RequestAuthChallenge,
+    /// Submit HMAC-SHA256 proof computed from PBKDF2-HMAC-SHA256 derived key and challenge nonce
+    AuthResponse {
+        challenge_nonce: [u8; 32],
+        response_mac: [u8; 32],
     },
     /// Query status of filter and protected volumes
     GetStatus,
@@ -302,6 +305,12 @@ pub enum IpcRequest {
 pub enum IpcResponse {
     /// Operation succeeded without returning data
     Success,
+    /// Server-issued challenge nonce and PBKDF2 salt/iteration parameters
+    AuthChallenge {
+        challenge_nonce: [u8; 32],
+        salt: [u8; 16],
+        iterations: u32,
+    },
     /// Authentication successful with assigned Session Token (15-min TTL)
     Authenticated {
         session_token: [u8; 32],
@@ -515,6 +524,14 @@ pub struct AuthConfig {
     pub session_ttl_seconds: u64,
     pub max_failed_attempts: u32,
     pub lockout_duration_seconds: u64,
+    #[serde(default)]
+    pub allow_elevated_admin_bypass: bool,
+    #[serde(default = "default_pbkdf2_iterations")]
+    pub pbkdf2_iterations: u32,
+    #[serde(default = "default_challenge_ttl_seconds")]
+    pub challenge_ttl_seconds: u64,
+    #[serde(default)]
+    pub passphrase_hash: Option<String>,
 }
 
 impl Default for AuthConfig {
@@ -523,6 +540,10 @@ impl Default for AuthConfig {
             session_ttl_seconds: 900, // 15 minutes
             max_failed_attempts: 5,
             lockout_duration_seconds: 300, // 5 minutes
+            allow_elevated_admin_bypass: false,
+            pbkdf2_iterations: 600_000,
+            challenge_ttl_seconds: 60,
+            passphrase_hash: None,
         }
     }
 }
@@ -531,6 +552,21 @@ impl AuthConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.session_ttl_seconds == 0 {
             return Err(ConfigError::InvalidValue("session_ttl_seconds must be greater than 0"));
+        }
+        if self.max_failed_attempts == 0 {
+            return Err(ConfigError::InvalidValue("max_failed_attempts must be greater than 0"));
+        }
+        if self.lockout_duration_seconds == 0 {
+            return Err(ConfigError::InvalidValue("lockout_duration_seconds must be greater than 0"));
+        }
+        if self.challenge_ttl_seconds == 0 {
+            return Err(ConfigError::InvalidValue("challenge_ttl_seconds must be greater than 0"));
+        }
+        if self.pbkdf2_iterations < 10_000 {
+            return Err(ConfigError::InvalidValue("pbkdf2_iterations must be at least 10000"));
+        }
+        if let Some(ref encoded) = self.passphrase_hash {
+            PassphraseVerifier::parse(encoded)?;
         }
         Ok(())
     }
@@ -712,15 +748,16 @@ The following amendments supersede earlier conflicting definitions in Sections 2
    - `IpcHeader` framing enforces `OUWF_IPC_FRAME_HEADER_SIZE = 16` and `OUWF_MAX_PAYLOAD_SIZE` (configurable upper bound, default 16 MB) *before* buffer allocation to prevent OOM DoS.
    - `IpcRequest` includes `ApplyLockdownProfile`, `ReleaseLockdown`, `BreakGlassLockdown`, `QueryLockdownStatus`, and `CheckPreFlight`. `SetExamMode` and `ExamConfig` are deprecated aliases retained solely for backward compatibility and route through `LockdownProfile`.
    - `IpcResponse` includes `LockdownStatus` and `PreFlightReport`.
-3. **Authentication Model (ADR-014):**
-   - Primary authentication for elevated local clients (`ouwfctl`, WMI) uses Windows token impersonation (`ImpersonateNamedPipeClient` + `CheckTokenMembership(WinBuiltinAdministratorsSid)`).
-   - When optional passphrase authentication (`AuthConfig`) is enabled, `AuthConfig` stores a salted **Argon2id / PBKDF2-HMAC-SHA256** verifier (`passphrase_hash`) and `IpcMessageType::AuthChallenge` / `AuthResponse` carry a server-issued 32-byte nonce; unsalted client-side `SHA-256` pass-the-hash is prohibited.
-   - Authenticated non-admin sessions carry an explicit `session_token: [u8; 32]` (or per-connection authenticated state) validated on every privileged `IpcRequest`.
+3. **Authentication Model (ADR-014 & A-09):**
+   - Primary transport identity uses Windows token impersonation (`ImpersonateNamedPipeClient` + `CheckTokenMembership(WinBuiltinAdministratorsSid)`).
+   - **Fail-Closed & `allow_elevated_admin_bypass`:** By default (`AuthConfig.allow_elevated_admin_bypass == false`), ALL privileged `IpcRequest` operations (including from local Windows Administrators) require a valid session token issued via salted challenge-response authentication (`IpcRequest::RequestAuthChallenge` -> `IpcResponse::AuthChallenge` -> `IpcRequest::AuthResponse` -> `IpcResponse::Authenticated`). Only when `allow_elevated_admin_bypass == true` AND the caller is verified as an elevated Windows Administrator (`is_elevated_admin == true` via `dispatch_with_elevation`) may a privileged operation bypass session token auth.
+   - **Non-Empty Verifier Fail-Closed:** Whenever `allow_elevated_admin_bypass == false` (or `is_elevated_admin == false`), if no valid non-empty salted verifier (`AuthConfig.passphrase_hash`, format `pbkdf2-sha256$<iterations>$<salt_hex_32>$<dk_hex_64>`) is configured, `IpcDispatcher` MUST fail closed (`OuwfError::AuthenticationFailed`) on all authentication handshakes and privileged requests.
+   - **Salted PBKDF2-HMAC-SHA256 Challenge-Response:** Unsalted client-side `SHA-256` pass-the-hash is prohibited. `RequestAuthChallenge` issues a single-use CSPRNG 32-byte `challenge_nonce` (bounded active store, TTL `challenge_ttl_seconds`), `salt`, and `iterations`; clients derive `dk = PBKDF2-HMAC-SHA256(passphrase, salt, iterations)` and return `response_mac = HMAC-SHA256(dk, b"OPENUWF-IPC-AUTH-V1" || challenge_nonce)`. Server verification consumes the challenge nonce (single-use even on failure), compares `response_mac` in constant time, and issues a CSPRNG 32-byte `session_token` wrapped via `WithSession { session_token, request }` for privileged `IpcRequest` calls.
 4. **`ServiceConfig` & Validation Completeness:**
    - `ServiceConfig` replaces `IpcConfig` and includes `pipe_name`, `telemetry_pipe_name` (read-only status pipe accessible to interactive users), `driver_device_name`, `wmi_namespace`, `profiles_dir` (default `%ProgramData%\OpenUWF\profiles`), `log_level`, `max_concurrent_ipc_clients`, and `max_frame_size_bytes`.
    - `ServiceConfig::validate()` validates `log_level`, `driver_device_name`, `wmi_namespace`, and `profiles_dir`.
    - `OverlayConfig::validate()` validates `overlay_type <= 2` and non-empty `swap_file_path`.
-   - `AuthConfig::validate()` validates `max_failed_attempts > 0` and `lockout_duration_seconds > 0`.
+   - `AuthConfig::validate()` validates `session_ttl_seconds > 0`, `max_failed_attempts > 0`, `lockout_duration_seconds > 0`, `challenge_ttl_seconds > 0`, `pbkdf2_iterations >= 10_000`, and optional `passphrase_hash` verifier syntax.
    - `MaintenanceConfig::validate()` validates `script_runner_path` and `scheduled_cron`.
 5. **Domain Errors & `#![forbid(unsafe_code)]`:**
    - `OuwfError` defines `Config(ConfigError)`, `Protocol(ProtocolError)`, and `Lockdown(LockdownError)`.

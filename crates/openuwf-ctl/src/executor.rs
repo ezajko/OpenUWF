@@ -5,12 +5,10 @@
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 use openuwf_protocol::lockdown::LockdownProfile;
 use openuwf_protocol::{
-    expand_system_path, FilterStatusDto, IpcRequest, IpcResponse, OuwfError, OverlayTelemetryDto,
-    RemoteFleetCommand, ServiceConfig,
+    compute_challenge_proof, expand_system_path, FilterStatusDto, IpcRequest, IpcResponse,
+    OuwfError, OverlayTelemetryDto, RemoteFleetCommand, ServiceConfig, MIN_PBKDF2_ITERATIONS,
 };
 
 use crate::cli::{
@@ -126,14 +124,47 @@ pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> Execution
         None
     };
 
-    // Perform authentication handshake if passphrase was provided
+    // Perform salted PBKDF2-HMAC-SHA256 challenge-response handshake if passphrase was provided
     let mut session_token: Option<[u8; 32]> = None;
     if let Some(ref pass) = resolved_password {
-        let mut hasher = Sha256::new();
-        hasher.update(pass.as_bytes());
-        let hash: [u8; 32] = hasher.finalize().into();
+        let (challenge_nonce, salt, iterations) =
+            match transport.transact(&IpcRequest::RequestAuthChallenge) {
+                Ok(IpcResponse::AuthChallenge {
+                    challenge_nonce,
+                    salt,
+                    iterations,
+                }) => (challenge_nonce, salt, iterations),
+                Ok(IpcResponse::Error { code, message }) => {
+                    let exit_code = if code == 401 {
+                        EXIT_AUTH_FAILED
+                    } else {
+                        EXIT_GENERAL_ERROR
+                    };
+                    return format_error(cli.json, exit_code, message);
+                }
+                Err(e) => return map_transport_error(cli.json, e),
+                _ => {
+                    return format_error(
+                        cli.json,
+                        EXIT_AUTH_FAILED,
+                        "Unexpected authentication challenge response from service".into(),
+                    )
+                }
+            };
 
-        match transport.transact(&IpcRequest::Authenticate { token_hash: hash }) {
+        if iterations < MIN_PBKDF2_ITERATIONS {
+            return format_error(
+                cli.json,
+                EXIT_AUTH_FAILED,
+                "Service returned insecure PBKDF2 iteration count".into(),
+            );
+        }
+
+        let response_mac = compute_challenge_proof(pass, &challenge_nonce, &salt, iterations);
+        match transport.transact(&IpcRequest::AuthResponse {
+            challenge_nonce,
+            response_mac,
+        }) {
             Ok(IpcResponse::Authenticated {
                 session_token: tok, ..
             }) => {

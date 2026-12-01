@@ -194,7 +194,7 @@ pub trait IpcTransport: Send + Sync {
    - `ouwfctl maintenance run` supports `--timeout <SEC>`.
    - `ouwfctl thaw --reboots <N>` validates `N > 0`.
 3. **Authentication & `--password-stdin`:**
-   - Local elevated administrators authenticate automatically via Windows Named Pipe token impersonation (`ImpersonateNamedPipeClient`); `--password` / `--password-stdin` are only required when `AuthConfig.require_authentication` enforces passphrase challenge-response. When `--password-stdin` is passed, `ouwfctl` reads the passphrase from `stdin` (trimmed) and executes the challenge-response handshake.
+   - By default (`AuthConfig.allow_elevated_admin_bypass == false`), all privileged commands require `--password` / `--password-stdin` (`OUWF_PASSWORD`) passphrase challenge-response authentication (`RequestAuthChallenge` -> `AuthChallenge` -> PBKDF2-HMAC-SHA256 + HMAC-SHA256 -> `AuthResponse`). Local elevated administrators authenticate automatically via Windows Named Pipe token impersonation (`ImpersonateNamedPipeClient`) *only* when `AuthConfig.allow_elevated_admin_bypass == true`. When `--password-stdin` is passed, `ouwfctl` reads the passphrase from `stdin` (trimmed) and executes the challenge-response handshake, failing closed if the service has no valid passphrase verifier configured.
 4. **JSON Stream & Error Code Fidelity:**
    - When `--json` is specified, **both** successes and errors are printed exclusively to `stdout` as `CliOutput<T>` (never `stderr`).
    - `CliOutput.error.code` preserves the underlying service error code (e.g., `401`), while the process exit code maps `401` / `OuwfError::AccountLockedOut` to `EXIT_AUTH_FAILED (2)` and `0x80070070` to `EXIT_OVERLAY_FULL (5)`.

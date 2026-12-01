@@ -191,8 +191,9 @@ fn test_ipc_dispatcher_with_lockdown() {
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
     let coordinator = Arc::new(Mutex::new(create_test_coordinator()));
 
-    let dispatcher =
-        IpcDispatcher::new(backend, maintenance, AuthConfig::default()).with_lockdown(coordinator);
+    let mut auth = AuthConfig::default();
+    auth.allow_elevated_admin_bypass = true;
+    let dispatcher = IpcDispatcher::new(backend, maintenance, auth).with_lockdown(coordinator);
 
     // Query initial status
     let status_resp = dispatcher
@@ -224,15 +225,15 @@ fn test_ipc_dispatcher_with_lockdown() {
         other => panic!("Expected PreFlightReport, got {:?}", other),
     }
 
-    // Apply profile
+    // Apply profile (via elevated admin bypass)
     let apply_resp = dispatcher
-        .dispatch(&IpcRequest::ApplyLockdownProfile { profile })
+        .dispatch_with_elevation(&IpcRequest::ApplyLockdownProfile { profile }, true)
         .unwrap();
     assert_eq!(apply_resp, IpcResponse::Success);
 
     // Release
     let release_resp = dispatcher
-        .dispatch(&IpcRequest::ReleaseLockdown { auth_token: None })
+        .dispatch_with_elevation(&IpcRequest::ReleaseLockdown { auth_token: None }, true)
         .unwrap();
     assert_eq!(release_resp, IpcResponse::Success);
 }

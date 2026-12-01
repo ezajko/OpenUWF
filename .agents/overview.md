@@ -295,6 +295,14 @@
   - [docs/specs/06-hybrid-overlay-and-boot-immutability.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/06-hybrid-overlay-and-boot-immutability.md)
   - [docs/specs/11-protection-modes-and-driver-optimizations.md](file:///home/ezajko/Projects/Domains/root.ba/ezajko/OpenUWF/docs/specs/11-protection-modes-and-driver-optimizations.md)
 
+---
+
+### ADR-016: Salted PBKDF2-HMAC-SHA256 IPC Challenge-Response & Fail-Closed Auth (A-09)
+- **Date:** 2026-12-01 | **Status:** Accepted
+- **Decision:** Implement pure-Rust RFC 8018 PBKDF2-HMAC-SHA256 (`pbkdf2-sha256$<iters>$<salt_hex>$<dk_hex>`, default `600_000`, floor `10_000`) and domain-separated HMAC-SHA256 (`OPENUWF-IPC-AUTH-V1`) inside `openuwf_protocol::auth` (gated on `std` so `openuwf-driver` keeps zero crypto bloat). Replace unsalted `IpcRequest::Authenticate` with `RequestAuthChallenge` -> `IpcResponse::AuthChallenge` -> `IpcRequest::AuthResponse` -> `IpcResponse::Authenticated` using CSPRNG `getrandom` nonces/tokens, enforce fail-closed authentication when `configured_verifier == None`, and gate OS admin auto-bypass explicitly behind `AuthConfig.allow_elevated_admin_bypass && is_elevated_admin` via `IpcDispatcher::dispatch_with_elevation`.
+- **Trade-off vs `argon2` crate:** Avoids adding external/native crate dependencies outside the offline `Cargo.lock` while maintaining OWASP-recommended 600,000-iteration salted key derivation and FIPS/NIST SP 800-132 compatibility; `PassphraseVerifier` scheme prefix permits adding `argon2id$` later without breaking config migration.
+- **Citations:** RFC 8018 §5.2 (`PBKDF2`), RFC 7914 §11 test vectors, NIST SP 800-132, OWASP Password Storage Cheat Sheet.
+
 
 
 
