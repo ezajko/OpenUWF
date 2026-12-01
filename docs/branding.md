@@ -8,7 +8,7 @@
 
 ## 1. Executive Summary & Brand Principles
 
-OpenUWF delivers workstation state immutability, reboot-to-restore protection, and classroom lockdown for Windows 10 and 11 (Home, Pro, Enterprise, and Education editions). 
+OpenUWF delivers workstation state immutability, reboot-to-restore protection, and workstation lockdown for Windows 10 and 11 (Home, Pro, Enterprise, and Education editions). 
 
 Its visual identity rejects generic, flashy "AI-slop" aesthetics (fake multi-gradient crystal shards, sci-fi HUD badges, radioactive neon blooms) in favor of **authentic, utilitarian systems engineering**:
 1. **Derived from the Shell:** The primary brand mark is directly derived from the **Windows Notification Area (System Tray)** icon.
@@ -35,7 +35,7 @@ assets/branding/
 │   ├── tray-thawed.svg        # 32×32 Native shell notification icon (Unprotected)
 │   ├── tray-warning.svg       # 32×32 Native shell notification icon (Warning >80%)
 │   ├── tray-critical.svg      # 32×32 Native shell notification icon (Critical 100%)
-│   └── tray-exam.svg          # 32×32 Native shell notification icon (Classroom Lock)
+│   └── tray-exam.svg          # 32×32 Native shell notification icon (Workstation Lockdown)
 ├── png/
 │   ├── logo-512.png           # 512×512 raster export
 │   ├── logo-256.png           # 256×256 raster export
@@ -128,13 +128,13 @@ To link the compiled `.ico` binaries into Windows executables (`ouwfctl.exe` and
 205 ICON "assets/branding/ico/tray-exam.ico"
 ```
 
-### 2. Rust Cargo Build Script (`build.rs`)
-In crates requiring Windows resources (`crates/openuwf-ui` and `crates/openuwf-ctl`):
+### 2. Planned Rust Cargo Build Script (`build.rs` template)
+When enabling `winres` resource embedding in Windows target builds (`crates/openuwf-ui/build.rs` and `crates/openuwf-ctl/build.rs`):
 ```rust
 #[cfg(windows)]
 fn main() {
     let mut res = winres::WindowsResource::new();
-    res.set_icon("assets/branding/ico/openuwf.ico");
+    res.set_icon("../../assets/branding/ico/openuwf.ico");
     res.compile().expect("Failed to compile Windows resource file");
 }
 

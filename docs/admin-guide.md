@@ -15,7 +15,7 @@ An OpenUWF deployment consists of four runtime components:
 
 | Component | Binary | Context | Role |
 | :--- | :--- | :--- | :--- |
-| Kernel Filter Driver | `openuwf.sys` | Ring 0 (`SERVICE_BOOT_START`) | Sector-level volume upper filter, Tier 1 RAM / Tier 2 disk overlay, Arctic ART LBA index |
+| Kernel Filter Driver | `openuwf.sys` | Ring 0 (`SERVICE_BOOT_START`) | Sector-level volume upper filter, Tier 1 RAM / Tier 2 disk overlay, sharded `OverlayCache` LBA map |
 | Session 0 Service | `openuwf-service.exe` | LocalSystem Service | Named Pipe IPC server, WMI decoupled provider, overlay watchdog, lockdown coordinator |
 | Administrative CLI | `ouwfctl.exe` | Elevated User / Scripts | Interactive and JSON-scriptable command-line management |
 | Tray & Console UI | `openuwf-ui.exe` | Interactive Desktop | System tray state indicator and Win32 administrative console |
@@ -38,8 +38,8 @@ OpenUWF avoids hardcoded operational paths and thresholds. All parameters are mo
 
 ```toml
 [service]
-pipe_name = '\\\\.\pipe\OpenUWF_IPC'
-driver_device_name = '\\\\.\OpenUWFControl'
+pipe_name = '\\.\pipe\OpenUWF_IPC'
+driver_device_name = '\\.\OpenUWFControl'
 wmi_namespace = 'root\openuwf'
 log_level = "info"
 max_concurrent_ipc_clients = 16
@@ -61,6 +61,14 @@ enable_toast_notifications = true
 session_ttl_seconds = 900
 max_failed_attempts = 5
 lockout_duration_seconds = 300
+allow_elevated_admin_bypass = false
+# passphrase_hash = "pbkdf2-sha256$600000$<32-hex-salt>$<64-hex-dk>"
+
+[maintenance]
+scheduled_cron = "0 3 * * *"
+jitter_max_seconds = 300
+execution_timeout_seconds = 1800
+script_runner_path = '%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe'
 
 [mtls]
 enabled = false
@@ -95,6 +103,7 @@ max_replay_skew_seconds = 60
 | `--quiet` | `-q` | `OUWF_QUIET` | `false` | Suppress headers and informational banners |
 | `--pipe <PATH>` | `-p` | `OUWF_PIPE_NAME` | `\\.\pipe\OpenUWF_IPC` | Target Named Pipe path |
 | `--timeout <SECS>` | `-t` | `OUWF_TIMEOUT_SECS` | `15` | IPC transaction timeout in seconds |
+| `--config <PATH>` | `-c` | `OUWF_CONFIG_PATH` | — | Optional path to OpenUWF TOML configuration |
 | `--password <PASS>` | — | `OUWF_PASSWORD` | — | Administrative passphrase |
 | `--password-stdin` | — | — | `false` | Read administrative passphrase from `stdin` |
 
@@ -111,30 +120,37 @@ max_replay_skew_seconds = 60
 
 ### Write Filter Commands
 
+> [!IMPORTANT]
+> By default (`auth.allow_elevated_admin_bypass = false`), all privileged commands below require an authenticated PBKDF2-HMAC-SHA256 session (`--password`, `--password-stdin`, or `OUWF_PASSWORD`) against a configured `[auth].passphrase_hash`, failing closed when unconfigured.
+
 ```powershell
-# Filter status & overlay telemetry
+# Filter status & overlay telemetry (unauthenticated read-only query)
 ouwfctl status [--verbose] [--json]
 
 # Enable / disable protection (next boot by default, or --now)
-ouwfctl enable [--now]
-ouwfctl disable [--now]
+ouwfctl --password-stdin enable [--now]
+ouwfctl --password-stdin disable [--now]
 
 # Remain unprotected for N consecutive reboots for patching/maintenance
-ouwfctl thaw --reboots 2
+ouwfctl --password-stdin thaw --reboots 2
 
 # Volume protection management
-ouwfctl volume protect C
-ouwfctl volume unprotect D
+ouwfctl --password-stdin volume protect C
+ouwfctl --password-stdin volume unprotect D
 
 # Synchronous file commit from overlay to physical disk
-ouwfctl commit "C:\ProgramData\App\license.dat"
+ouwfctl --password-stdin commit "C:\ProgramData\App\license.dat"
 
 # Persistent path exclusions
-ouwfctl exclude add "C:\ProgramData\Microsoft\WlanSvc\Profiles"
-ouwfctl exclude remove "C:\Temp\Scratch"
+ouwfctl --password-stdin exclude add "C:\ProgramData\Microsoft\WlanSvc\Profiles"
+ouwfctl --password-stdin exclude remove "C:\Temp\Scratch"
 
 # Trigger automated maintenance profile
-ouwfctl maintenance run --profile lab-base-dev
+ouwfctl --password-stdin maintenance run --profile lab-base-dev
+
+# Inspect / plan DeepFreeze ThawSpace VHDX configuration
+ouwfctl thawspace status [--json]
+ouwfctl thawspace init|attach|detach
 
 # Query fleet telemetry & mTLS beacon summary
 ouwfctl fleet status [--json]
@@ -142,8 +158,8 @@ ouwfctl fleet status [--json]
 # Discover workstations emitting UDP telemetry beacons on the LAN
 ouwfctl fleet discover [--bind 0.0.0.0:9876] [--multicast 239.255.79.85] [--listen-ms 2000]
 
-# Sign and send a remote fleet command (or --dry-run to print the signed envelope)
-ouwfctl fleet send --target 10.10.20.15:8443 --secret "<FLEET_KEY>" --action query [--json]
+# Sign and send a remote fleet command over PskAead (--psk-file) or mTLS (--tls-ca)
+ouwfctl fleet send --target 10.10.20.15:8443 --psk-file C:\OpenUWF\fleet.key --secret "<FLEET_KEY>" --action query [--json]
 ```
 
 ### Workstation Lockdown Commands (`ouwfctl lock`)
@@ -154,16 +170,16 @@ ouwfctl lock list
 
 # Run non-destructive pre-flight readiness verification
 ouwfctl lock check --profile academic-exam
-ouwfctl lock check --profile C:\Configs\profiles\chemistry-lab.toml
+ouwfctl lock check --profile C:\ProgramData\OpenUWF\profiles\academic-exam.toml
 
 # Apply a profile (with optional duration override in minutes)
-ouwfctl lock apply --profile C:\Configs\profiles\chemistry-lab.toml --duration-minutes 90
+ouwfctl --password-stdin lock apply --profile academic-exam --duration-minutes 90
 
 # Query live lockdown state, remaining timer, and 7-subdomain summary
 ouwfctl lock status [--json]
 
-# Release active lockdown session
-ouwfctl lock release [--token <ADMIN_TOKEN>]
+# Release active lockdown session (--token is required if break_glass_secret is configured)
+ouwfctl --password-stdin lock release [--token <ADMIN_TOKEN>]
 
 # Emergency offline break-glass unlock
 ouwfctl lock break-glass --secret <PROCTOR_SECRET>
@@ -193,20 +209,27 @@ Get-CimInstance -Namespace root\openuwf -ClassName OpenUWF_Lockdown
 
 ### Invoking Methods
 
+All methods in `mof/openuwf.mof` are **instance methods** (not `[Static]`), so `Invoke-CimMethod` must target a retrieved `CimInstance` via `-InputObject`:
+
 ```powershell
-# Enable filter or configure thaw countdown
-Invoke-CimMethod -Namespace root\openuwf -ClassName UWF_Filter -MethodName SetThawReboots -Arguments @{ RebootCount = 2 }
+# Query target instances first
+$filter = Get-CimInstance -Namespace root\openuwf -ClassName UWF_Filter
+$volC = Get-CimInstance -Namespace root\openuwf -ClassName UWF_Volume | Where-Object DriveLetter -eq 'C'
+$lockdown = Get-CimInstance -Namespace root\openuwf -ClassName OpenUWF_Lockdown
 
-# Add persistent exclusion
-Invoke-CimMethod -Namespace root\openuwf -ClassName UWF_Volume -MethodName AddExclusion -Arguments @{ DriveLetter = "C"; FileName = "\Data\Logs" }
+# Configure thaw countdown on UWF_Filter
+Invoke-CimMethod -InputObject $filter -MethodName SetThawReboots -Arguments @{ RebootCount = 2 }
 
-# Pre-flight check & apply lockdown profile
-$payload = Get-Content -Raw C:\Configs\profiles\exam.toml
-Invoke-CimMethod -Namespace root\openuwf -ClassName OpenUWF_Lockdown -MethodName CheckReadiness -Arguments @{ ProfilePayload = $payload }
-Invoke-CimMethod -Namespace root\openuwf -ClassName OpenUWF_Lockdown -MethodName ApplyProfile -Arguments @{ ProfilePayload = $payload }
+# Add persistent exclusion on the C: UWF_Volume instance
+Invoke-CimMethod -InputObject $volC -MethodName AddExclusion -Arguments @{ FileName = "\Data\Logs" }
+
+# Pre-flight check & apply lockdown profile (raw TOML profile payload)
+$payload = Get-Content -Raw C:\ProgramData\OpenUWF\profiles\academic-exam.toml
+Invoke-CimMethod -InputObject $lockdown -MethodName CheckReadiness -Arguments @{ ProfilePayload = $payload }
+Invoke-CimMethod -InputObject $lockdown -MethodName ApplyProfile -Arguments @{ ProfilePayload = $payload }
 
 # Release lockdown
-Invoke-CimMethod -Namespace root\openuwf -ClassName OpenUWF_Lockdown -MethodName ReleaseLockdown -Arguments @{ AuthToken = "proctor-token" }
+Invoke-CimMethod -InputObject $lockdown -MethodName ReleaseLockdown -Arguments @{ AuthToken = "proctor-token" }
 ```
 
 ---
@@ -218,12 +241,14 @@ Lockdown profiles are TOML documents validated against `LockdownProfile` (`crate
 ```toml
 name = "academic-exam"
 description = "Strict LMS Examination Lockdown"
-version = "1.0.0"
 
 [network]
 mode = "BlockAllExceptWhitelist"       # AllowAll | BlockAllExceptWhitelist | BlockBlacklisted
 allowed_hosts = ["lms.university.edu"]
 allowed_subnets = ["10.10.20.0/24"]
+blocked_hosts = []
+blocked_subnets = []
+blocked_port_rules = []
 block_doh_dot = true                   # Drops DoH/DoT resolvers (1.1.1.1, 8.8.8.8, 9.9.9.9)
 isolate_lan = true                     # Drops NetBIOS/mDNS/LLMNR lateral discovery
 block_vpn = true                       # Drops WireGuard/OpenVPN/IPSec ports
@@ -241,10 +266,12 @@ allow_hid_devices = true
 display_policy = "EnforceSingleDisplay" # AllowAny | EnforceSingleDisplay | EnforceMirrorOnly
 block_bluetooth_transfer = true
 block_wifi_direct = true
-block_screen_capture_devices = true
-pause_print_spooler = true
+block_print_spooler = true
+pnp_check_interval_ms = 500
 allowed_device_ids = ["USB\\VID_0781&PID_5583*"]   # Explicit institutional whitelist
 blocked_device_ids = ["HID\\VID_16C0*"]            # Explicit BadUSB blacklist
+allowed_usb_classes = []
+blocked_usb_classes = []
 
 [execution]
 mode = "AllowlistOnly"                 # Disabled | AllowlistOnly | Denylist
@@ -293,7 +320,9 @@ suppress_reboot_notifications = true   # Enforces AU NoAutoUpdate/NoAutoReboot
 [session]
 duration_minutes = 90
 warning_milestones_minutes = [15, 5, 1]
+break_glass_auth = "AdminPassphrase"   # AdminPassphrase | ProctorPin | TotpToken
 post_session_action = "RebootAndRestore"  # RebootAndRestore | MaintainCurrentState | RemainLocked
+tick_interval_seconds = 1
 # break_glass_secret = "<64-char sha256 hex digest>"  # Optional; omitted = disabled
 ```
 

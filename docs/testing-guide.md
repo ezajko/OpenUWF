@@ -78,14 +78,14 @@ Sign `openuwf.sys` with a local self-signed certificate (`New-SelfSignedCertific
 ### 4.3 End-to-End VM Acceptance Checklist
 1. **Service & CLI Smoke Test (`--mock`):**
    - `openuwf-service.exe --console --mock --config C:\OpenUWF\config.toml`
-   - Verify `ouwfctl status --json`, `ouwfctl lock check/apply/status/release`, `ouwfctl fleet status`.
+   - Verify `ouwfctl status --json`, `ouwfctl lock check/status`, `ouwfctl fleet status` (and authenticated `ouwfctl --password-stdin lock apply --profile ...` / `lock release` with a configured `[auth].passphrase_hash` or `allow_elevated_admin_bypass = true`).
 2. **WMI Registration & CIM Queries:**
    - `mofcomp mof\openuwf.mof`
    - `Get-CimInstance -Namespace root\openuwf -ClassName UWF_Filter`
    - `Get-CimInstance -Namespace root\openuwf -ClassName OpenUWF_Lockdown`
 3. **Kernel Write Filter on `D:`:**
    - Write test files to `D:`, verify Tier 1 RAM and Tier 2 `D:\openuwf_swap.bin` spillover, reboot, and confirm `D:` reverts byte-for-byte.
-   - Verify `ouwfctl thaw --reboots 2`, `exclude add`, and `commit`.
+   - Verify `ouwfctl --password-stdin thaw --reboots 2`, `ouwfctl --password-stdin exclude add "D:\Persist"`, and `ouwfctl --password-stdin commit "D:\Persist\file.txt"`.
 4. **Workstation Lockdown (Standard User Session):**
    - Log into a non-admin account in Session 1 while `openuwf-service` runs in Session 0 (`SYSTEM`).
    - Verify WFP network isolation, `USBSTOR` / hardware ID blocking, `WaaSMedicSvc` containment, `WH_KEYBOARD_LL` hotkey suppression, and `break-glass` recovery.

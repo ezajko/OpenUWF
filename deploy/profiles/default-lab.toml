@@ -1,6 +1,5 @@
 name = "default-lab"
 description = "Default lab/workstation restriction profile: blocks Windows Updates and social media domains"
-version = "1.0.0"
 
 [network]
 # Default: permit general internet/LAN while blocking listed domains and DoH/DoT bypasses.
@@ -37,7 +36,6 @@ allow_hid_devices = true
 display_policy = "AllowAny"
 block_bluetooth_transfer = false
 block_wifi_direct = false
-block_screen_capture_devices = false
 block_print_spooler = false
 pnp_check_interval_ms = 1000
 allowed_device_ids = []

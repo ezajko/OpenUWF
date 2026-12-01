@@ -25,7 +25,7 @@ OpenUWF separates disk write redirection, policy orchestration, Win32 FFI, and u
 | Crate | Artifact | `#![no_std]` | `unsafe` Policy | Role |
 | :--- | :--- | :---: | :--- | :--- |
 | [`openuwf-protocol`](crates/openuwf-protocol/README.md) | Library | Yes | `#![forbid(unsafe_code)]` | IOCTL codes, `#[repr(C)]` contracts, boot superblock, IPC framing, configuration & lockdown schemas |
-| [`openuwf-driver`](crates/openuwf-driver/README.md) | `openuwf.sys` | Yes | Isolated FFI/WDM (`// SAFETY:`) | Volume upper filter, lock-free Adaptive Radix Tree LBA map, Tier 1/Tier 2 overlay, minifilter exclusion table |
+| [`openuwf-driver`](crates/openuwf-driver/README.md) | `openuwf.sys` | Yes | Isolated FFI/WDM (`// SAFETY:`) | Volume upper filter, sharded `OverlayCache` LBA map, Tier 1/Tier 2 overlay, minifilter exclusion table |
 | [`openuwf-win32`](crates/openuwf-win32/README.md) | Library | No | `#![deny(unsafe_code)]` | Audited Win32, COM, WFP, SetupAPI, and IOCTL FFI wrappers |
 | [`openuwf-service`](crates/openuwf-service/README.md) | `openuwf-service.exe` | No | `#![forbid(unsafe_code)]` | Session 0 service, IPC dispatcher, WMI provider, watchdog, mTLS/UDP telemetry, 7-subdomain lockdown |
 | [`openuwf-ctl`](crates/openuwf-ctl/README.md) | `ouwfctl.exe` | No | `#![forbid(unsafe_code)]` | Administrative CLI with text and `--json` output and documented exit codes |
@@ -41,7 +41,7 @@ OpenUWF separates disk write redirection, policy orchestration, Win32 FFI, and u
 | **Testing** | [Testing Guide](docs/testing-guide.md) | Offline host tests, Windows cross-build, QEMU/KVM Windows 11 + `Driver Verifier` lab |
 | **Risk & Coverage** | [Risk Register](docs/risk-register.md) | Automated test baseline, known gaps (`R-01`–`R-06`), and prioritized mitigations |
 | **Branding** | [Branding Specification](docs/branding.md) | SVG assets, tray icon states, CLI banner |
-| **Specifications** | [Specification Index](docs/specs/) | Subsystem specs `01`–`09`, [MOF Schema](mof/openuwf.mof), [ADRs](.agents/overview.md), [Roadmap](.agents/roadmap.md) |
+| **Specifications** | [Specification Index](docs/specs/) | Subsystem specs `01`–`11`, [MOF Schema](mof/openuwf.mof), [ADRs](.agents/overview.md), [Roadmap](.agents/roadmap.md) |
 
 ## Build and Test
 

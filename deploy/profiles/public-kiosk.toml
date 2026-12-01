@@ -1,6 +1,5 @@
 name = "public-kiosk"
 description = "Public library / lobby kiosk lockdown profile"
-version = "1.0.0"
 
 [network]
 mode = "BlockBlacklisted"
@@ -22,7 +21,6 @@ allow_hid_devices = true
 display_policy = "EnforceSingleDisplay"
 block_bluetooth_transfer = true
 block_wifi_direct = true
-block_screen_capture_devices = true
 block_print_spooler = false
 pnp_check_interval_ms = 500
 allowed_device_ids = []

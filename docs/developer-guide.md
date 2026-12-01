@@ -19,16 +19,18 @@ OpenUWF/
 ├── README.md                  # Project entry point
 ├── .agents/
 │   ├── coding_standards.md    # Memory safety, IRQL, and safety conventions
-│   ├── overview.md            # Architectural Decision Records (ADR-001 .. ADR-012)
+│   ├── overview.md            # Architectural Decision Records (ADR-001 .. ADR-020)
 │   └── roadmap.md             # Milestone checklist
 ├── assets/branding/           # Master SVGs, PNGs, Windows .ico suite, ASCII banner
 ├── docs/
+│   ├── audit-remediation.md   # Active remediation tracker (A-01 .. A-17)
 │   ├── branding.md            # Visual identity & shell resource specification
 │   ├── user-guide.md          # Operator documentation
 │   ├── admin-guide.md         # Deployment, CLI, WMI, and profile documentation
 │   ├── developer-guide.md     # This document
+│   ├── risk-register.md       # Automated test baseline & prioritized risk register
 │   ├── testing-guide.md       # Three-tier testing & QEMU/KVM lab guide
-│   └── specs/                 # Formal subsystem specifications (01 .. 09)
+│   └── specs/                 # Formal subsystem specifications (01 .. 11)
 ├── mof/
 │   └── openuwf.mof            # WMI schema for root\openuwf
 └── crates/
@@ -70,8 +72,8 @@ All contributions must satisfy the rules defined in [`AGENTS.md`](../AGENTS.md) 
 ## 4. Subsystem Architecture Notes
 
 ### Kernel Overlay (`openuwf-driver`)
-- **Two-Tier Hybrid Redirect:** Tier 1 RAM lookaside backed by Tier 2 NTFS cluster-mapped swap (`FSCTL_GET_RETRIEVAL_POINTERS` + `SL_OVERRIDE_VERIFY_VOLUME`).
-- **Arctic Lock-Free Adaptive Radix Tree (`radix.rs`):** Sparse 64-bit LBA translation designed for lock-free concurrent reads at `DISPATCH_LEVEL`.
+- **Two-Tier Hybrid Redirect:** Tier 1 RAM lookaside backed by Tier 2 NTFS cluster-mapped swap (`FSCTL_GET_RETRIEVAL_POINTERS` + `SL_OVERRIDE_VERIFY_VOLUME` in Batch 5 WDK target).
+- **Sharded Overlay Index (`sharded_map.rs` & `cache.rs`):** Concurrent sharded LBA translation (`KernelExSpinLock` + per-slot generation CAS to keep I/O outside spinlocks), superseding legacy `RadixTree` ART (`radix.rs`).
 - **Boot Immutability:** `SERVICE_BOOT_START` attachment, boot superblock persistence (`0x4F555746_53544154`) for `thaw` countdowns, and `HiberbootEnabled = 0` / hibernation IRP interception.
 
 ### Session 0 Service (`openuwf-service`)
@@ -116,7 +118,7 @@ For full QEMU/KVM Windows 11 VM setup, `Driver Verifier`, KDNET debugging, and e
 
 Visual assets and shell icons live in `assets/branding/` and are governed by [`docs/branding.md`](branding.md):
 - **CLI Banner:** [`assets/branding/ascii-banner.txt`](../assets/branding/ascii-banner.txt)
-- **Windows Icons:** Multi-resolution `.ico` files in `assets/branding/ico/` (`openuwf.ico` and `tray-*.ico`) for embedding via `winres` in `build.rs` on Windows targets.
+- **Windows Icons:** Multi-resolution `.ico` files in `assets/branding/ico/` (`openuwf.ico` and `tray-*.ico`) prepared for future `winres` `build.rs` resource embedding on Windows targets.
 - **Diagrams & Logos:** Pure SVG assets (`logo.svg`, `logo-mono-dark.svg`, `logo-mono-light.svg`, `schematic-write-filter.svg`).
 
 ---

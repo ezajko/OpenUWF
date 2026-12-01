@@ -38,9 +38,9 @@ session_ttl_seconds = 900
 max_failed_attempts = 5
 lockout_duration_seconds = 300
 allow_elevated_admin_bypass = false     # Require OpenUWF passphrase even for local Admins
+# passphrase_hash = "pbkdf2-sha256$600000$<32-hex-salt>$<64-hex-dk>"
 
 [maintenance]
-enabled = false
 scheduled_cron = "0 3 * * *"
 jitter_max_seconds = 300
 execution_timeout_seconds = 1800
