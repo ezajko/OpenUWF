@@ -85,7 +85,8 @@ Validation invariants (`ThawSpaceConfig::validate()`):
 
 ### 3.2 `TRIM` / `UNMAP` Reclamation & Tier 2 Swap Recycling (`crates/openuwf-driver/src/cache.rs`, `dispatch.rs`)
 - `SwapExtentTable` maintains a `free_blocks: Vec<u64>` LIFO pool alongside `next_free_virtual_block`:
-  - `allocate_block()` pops from `free_blocks` before advancing `next_free_virtual_block`.
+  - `allocate_block_tracked() -> Result<SwapAlloc, CacheError>` pops from `free_blocks` (`from_free_list = true`) before advancing `next_free_virtual_block` (`from_free_list = false`).
+  - `rollback_alloc(alloc: SwapAlloc)` rolls back a failed `disk_writer` safely: pushes `alloc.physical_lba` back into `free_blocks` when `alloc.from_free_list` is `true`, or decrements `next_free_virtual_block` when `false` (never corrupting live virtual blocks).
   - `free_block(physical_lba)` pushes reclaimed Tier 2 physical LBAs back into `free_blocks` (cleared on `reset()`).
 - `OverlayCache::reclaim_block_range(&mut self, start_block: u64, end_block: u64) -> usize`:
   - Removes all cached entries in `[start_block, end_block)` from `ShardedOverlayMap` without flushing to base disk (`commit_range(...)`), decrementing `tier1_used_bytes` and `tier2_used_bytes` and returning freed Tier 2 LBAs to `SwapExtentTable::free_block`.

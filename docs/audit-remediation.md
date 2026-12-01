@@ -10,7 +10,7 @@ Each remediation item must follow the standard workflow: **Spec → Test (TDD) �
 
 ## Batch 1 — Driver Data-Path & Kernel Safety (`openuwf-driver`, Specs 05–07, 11)
 
-- [ ] **A-01 (Critical): `SwapExtentTable` recycled-LBA corruption on write/evict error**
+- [x] **A-01 (Critical): `SwapExtentTable` recycled-LBA corruption on write/evict error** *(Resolved via `SwapAlloc` + `rollback_alloc` + regression test)*
   - *Files:* `crates/openuwf-driver/src/cache.rs`
   - *Issue:* `allocate_block()` pops from `free_blocks` without bumping `next_free_virtual_block`, yet `write_block()` / `evict_tier1_block_to_tier2()` call `next_free_virtual_block.saturating_sub(1)` on `disk_writer` error, leaking the recycled LBA and shifting `next_free_virtual_block` onto a live block.
   - *Fix:* Track whether `allocate_block()` popped from `free_blocks` vs bumped `next_free_virtual_block` (e.g. `SwapAlloc { physical_lba, from_free_list }`) and add `rollback_alloc(alloc)` returning recycled LBAs to `free_blocks` or decrementing `next_free_virtual_block` accurately.

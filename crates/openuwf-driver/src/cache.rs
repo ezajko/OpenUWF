@@ -52,6 +52,13 @@ pub enum CacheLookup {
     Miss,
 }
 
+/// Tracks whether a Tier 2 swap allocation came from `free_blocks` or bumped `next_free_virtual_block`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwapAlloc {
+    pub physical_lba: u64,
+    pub from_free_list: bool,
+}
+
 /// Table of contiguous physical sector extents allocated to the Tier 2 swap file.
 #[derive(Debug, Clone, Default)]
 pub struct SwapExtentTable {
@@ -83,12 +90,16 @@ impl SwapExtentTable {
         self.extents.first().map(|e| e.physical_lba)
     }
 
-    pub fn allocate_block(&mut self) -> Result<u64, CacheError> {
+    /// Allocates a Tier 2 physical LBA and records its provenance for safe error rollback.
+    pub fn allocate_block_tracked(&mut self) -> Result<SwapAlloc, CacheError> {
         if self.extents.is_empty() {
             return Err(CacheError::Tier2NotConfigured);
         }
         if let Some(recycled_lba) = self.free_blocks.pop() {
-            return Ok(recycled_lba);
+            return Ok(SwapAlloc {
+                physical_lba: recycled_lba,
+                from_free_list: true,
+            });
         }
         let needed_bytes = (self.next_free_virtual_block + 1) * (BLOCK_SIZE as u64);
         if needed_bytes > self.total_swap_bytes {
@@ -103,11 +114,27 @@ impl SwapExtentTable {
                 let offset_blocks = target_vblock - ext.virtual_block_start;
                 let physical_lba = ext.physical_lba + (offset_blocks * SECTORS_PER_BLOCK);
                 self.next_free_virtual_block += 1;
-                return Ok(physical_lba);
+                return Ok(SwapAlloc {
+                    physical_lba,
+                    from_free_list: false,
+                });
             }
         }
 
         Err(CacheError::Tier2Exhausted)
+    }
+
+    pub fn allocate_block(&mut self) -> Result<u64, CacheError> {
+        self.allocate_block_tracked().map(|a| a.physical_lba)
+    }
+
+    /// Rolls back an unused Tier 2 swap allocation on disk I/O failure.
+    pub fn rollback_alloc(&mut self, alloc: SwapAlloc) {
+        if alloc.from_free_list {
+            self.free_blocks.push(alloc.physical_lba);
+        } else {
+            self.next_free_virtual_block = self.next_free_virtual_block.saturating_sub(1);
+        }
     }
 
     /// Returns a reclaimed Tier 2 physical LBA to the free pool for reuse.
@@ -231,14 +258,13 @@ impl OverlayCache {
         // Tier 1 RAM saturated -> Attempt Tier 2 Disk Swap Spillover
         let needed_disk = self.tier2_used_bytes.saturating_add(BLOCK_SIZE as u64);
         if needed_disk <= self.tier2_max_bytes {
-            match self.swap_extents.allocate_block() {
-                Ok::<u64, CacheError>(swap_lba) => {
-                    if let Err(e) = disk_writer(swap_lba, data) {
-                        self.swap_extents.next_free_virtual_block =
-                            self.swap_extents.next_free_virtual_block.saturating_sub(1);
+            match self.swap_extents.allocate_block_tracked() {
+                Ok(alloc) => {
+                    if let Err(e) = disk_writer(alloc.physical_lba, data) {
+                        self.swap_extents.rollback_alloc(alloc);
                         return Err(e);
                     }
-                    let slot = CacheSlot::new_disk(swap_lba);
+                    let slot = CacheSlot::new_disk(alloc.physical_lba);
                     self.map.insert(block_index, slot);
                     self.tier2_used_bytes = needed_disk;
                     return Ok(());
@@ -271,13 +297,12 @@ impl OverlayCache {
 
         let swap_extents = &mut self.swap_extents;
         let evicted = self.map.evict_one_tier1_to_tier2(|_block_idx, ram_data| {
-            let swap_lba = swap_extents.allocate_block()?;
-            if let Err(e) = disk_writer(swap_lba, ram_data) {
-                swap_extents.next_free_virtual_block =
-                    swap_extents.next_free_virtual_block.saturating_sub(1);
+            let alloc = swap_extents.allocate_block_tracked()?;
+            if let Err(e) = disk_writer(alloc.physical_lba, ram_data) {
+                swap_extents.rollback_alloc(alloc);
                 return Err(e);
             }
-            Ok::<u64, CacheError>(swap_lba)
+            Ok::<u64, CacheError>(alloc.physical_lba)
         })?;
 
         if evicted {

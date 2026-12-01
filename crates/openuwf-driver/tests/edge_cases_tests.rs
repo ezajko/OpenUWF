@@ -1275,3 +1275,101 @@ fn test_cross_region_bitmap_read_and_partial_passthrough_overlap() {
     );
     assert_eq!(vol.redirected_write_ops, prev_redir + 1);
 }
+
+#[test]
+fn test_recycled_tier2_lba_write_and_evict_failure_preserves_swap_table() {
+    use openuwf_driver::cache::{CacheError, OverlayCache};
+    use openuwf_driver::radix::BLOCK_SIZE;
+    use openuwf_protocol::ioctl::{
+        OuwfOverlayConfigReq, OuwfSwapConfigReq, OuwfSwapExtentDescriptor, OUWF_PROTOCOL_MAGIC,
+    };
+    use std::collections::HashMap;
+
+    let mut cache = OverlayCache::default();
+    // Tier 1 = 1 block, Tier 2 = 2 data blocks
+    cache.configure(&OuwfOverlayConfigReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        overlay_type: 2,
+        tier1_max_bytes: BLOCK_SIZE as u64,
+        tier2_max_bytes: (BLOCK_SIZE * 2) as u64,
+        warning_threshold_pct: 80,
+        critical_reboot_pct: 92,
+    });
+    let mut swap_cfg = OuwfSwapConfigReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        extent_count: 1,
+        total_swap_bytes: (BLOCK_SIZE * 3) as u64,
+        ..Default::default()
+    };
+    swap_cfg.extents[0] = OuwfSwapExtentDescriptor {
+        virtual_block_start: 1,
+        block_count: 2,
+        physical_lba: 6000,
+    };
+    cache.configure_swap(&swap_cfg);
+
+    let mut swap_disk: HashMap<u64, [u8; BLOCK_SIZE]> = HashMap::new();
+    // Fill Tier 1 (block 1), then write block 2 and block 3 into Tier 2 (swap LBAs 6000, 6008)
+    cache
+        .write_block(1, &[0x11; BLOCK_SIZE], |_, _| Ok(()))
+        .unwrap();
+    cache
+        .write_block(2, &[0x22; BLOCK_SIZE], |lba, data| {
+            swap_disk.insert(lba, *data);
+            Ok(())
+        })
+        .unwrap();
+    cache
+        .write_block(3, &[0x33; BLOCK_SIZE], |lba, data| {
+            swap_disk.insert(lba, *data);
+            Ok(())
+        })
+        .unwrap();
+
+    // Free block 2 -> puts LBA 6000 on free_blocks while block 3 (LBA 6008) stays live
+    assert_eq!(cache.reclaim_block_range(2, 3), 1);
+
+    // 1. Failing write_block pops recycled LBA 6000 and must push 6000 back on error
+    // (NOT decrement next_free_virtual_block onto live block 3's LBA 6008!)
+    let err = cache
+        .write_block(4, &[0x44; BLOCK_SIZE], |_, _| Err(CacheError::DiskIoFailed))
+        .unwrap_err();
+    assert_eq!(err, CacheError::DiskIoFailed);
+
+    // 2. Subsequent write_block succeeds and gets LBA 6000 (not 6008!)
+    let mut got_lba = None;
+    cache
+        .write_block(4, &[0x44; BLOCK_SIZE], |lba, data| {
+            got_lba = Some(lba);
+            swap_disk.insert(lba, *data);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(got_lba, Some(6000));
+
+    // Block 3's data at LBA 6008 was never overwritten
+    let mut out3 = [0u8; BLOCK_SIZE];
+    cache
+        .read_block(3, &mut out3, |lba, dst| {
+            *dst = *swap_disk.get(&lba).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out3[0], 0x33);
+
+    // 3. Also test evict_tier1_block_to_tier2 error rollback on a recycled LBA
+    assert_eq!(cache.reclaim_block_range(4, 5), 1);
+    let evict_err = cache
+        .evict_tier1_block_to_tier2(|_, _| Err(CacheError::DiskIoFailed))
+        .unwrap_err();
+    assert_eq!(evict_err, CacheError::DiskIoFailed);
+    let mut evicted_lba = None;
+    assert!(cache
+        .evict_tier1_block_to_tier2(|lba, data| {
+            evicted_lba = Some(lba);
+            swap_disk.insert(lba, *data);
+            Ok(())
+        })
+        .unwrap());
+    assert_eq!(evicted_lba, Some(6000));
+}
