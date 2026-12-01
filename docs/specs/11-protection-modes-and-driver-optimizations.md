@@ -91,10 +91,14 @@ Validation invariants (`ThawSpaceConfig::validate()`):
 - `OverlayCache::reclaim_block_range(&mut self, start_block: u64, end_block: u64) -> usize`:
   - Removes all cached entries in `[start_block, end_block)` from `ShardedOverlayMap` without flushing to base disk (`commit_range(...)`), decrementing `tier1_used_bytes` and `tier2_used_bytes` and returning freed Tier 2 LBAs to `SwapExtentTable::free_block`.
 - `OverlayCache::commit_block_range(...)` likewise returns freed Tier 2 LBAs to `SwapExtentTable::free_block`.
+- `dispatch_volume_device_control(vol, ioctl_code, input_buffer)` and `dispatch_volume_filter_with_ioctl(...)` route `IrpMajorFunction::DeviceControl` with `IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES` (`0x002D_5140`):
+  - Parses `DeviceManageDataSetAttributes` (`28` bytes, `#[repr(C)]`) and `DeviceDataSetRange` (`16` bytes, `#[repr(C)]`) using `read_unaligned`.
+  - Non-`DEVICE_DSM_ACTION_TRIM` actions and `Thawed` volume requests return `DispatchAction::PassThrough`.
+  - Malformed or out-of-bounds range descriptors return `STATUS_INVALID_PARAMETER`.
 - `dispatch_volume_trim(vol: &mut VolumeFilterExtension, starting_lba: SectorLba, sector_count: u64) -> DispatchAction`:
   - If `vol.state == ProtectionState::Thawed || vol.is_passthrough_range(starting_lba.0, sector_count)`: returns `DispatchAction::PassThrough`.
   - If `sector_count == 0` or `starting_lba.0.checked_add(sector_count).is_none()`: returns `DispatchAction::Complete { status: STATUS_INVALID_PARAMETER, information: 0 }`.
-  - Otherwise, computes `start_block = starting_lba.0 / SECTORS_PER_BLOCK` and `end_block = end_lba.div_ceil(SECTORS_PER_BLOCK)`, calls `vol.overlay_cache.reclaim_block_range(start_block, end_block)`, and returns `DispatchAction::Complete { status: STATUS_SUCCESS, information: 0 }` so `TRIM` never reaches the frozen physical disk.
+  - Uses **inward 4 KB block rounding** (`start_block = starting_lba.0.div_ceil(SECTORS_PER_BLOCK)`, `end_block = end_lba / SECTORS_PER_BLOCK`) so sub-4KB or partially-aligned TRIM requests never discard untrimmed dirty sectors in boundary 4 KB blocks; calls `vol.overlay_cache.reclaim_block_range(start_block, end_block)` when `start_block < end_block`, and returns `DispatchAction::Complete { status: STATUS_SUCCESS, information: 0 }` so `TRIM` never reaches the frozen physical disk.
 
 ---
 

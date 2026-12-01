@@ -5,11 +5,39 @@
 
 use crate::cache::CacheError;
 use crate::device::{ControlDeviceExtension, ProtectionState, VolumeFilterExtension};
-use crate::radix::{SectorLba, BLOCK_SIZE, SECTORS_PER_BLOCK};
+use crate::radix::{SectorLba, BLOCK_SIZE, SECTORS_PER_BLOCK, SECTOR_SIZE};
 use openuwf_protocol::ioctl::*;
 
 /// Windows `IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES` (used for `DeviceDsmAction_Trim` / UNMAP).
 pub const IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES: u32 = 0x002D_5140;
+
+/// Windows `DeviceDsmAction_Trim` action code (`ntddstor.h`).
+pub const DEVICE_DSM_ACTION_TRIM: u32 = 1;
+
+/// Windows `DEVICE_MANAGE_DATA_SET_ATTRIBUTES` header (`ntddstor.h`, 28 bytes).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceManageDataSetAttributes {
+    pub size: u32,
+    pub action: u32,
+    pub flags: u32,
+    pub parameter_block_offset: u32,
+    pub parameter_block_length: u32,
+    pub data_set_ranges_offset: u32,
+    pub data_set_ranges_length: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<DeviceManageDataSetAttributes>() == 28);
+
+/// Windows `DEVICE_DATA_SET_RANGE` entry (`ntddstor.h`, 16 bytes).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceDataSetRange {
+    pub starting_offset: i64,
+    pub length_in_bytes: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<DeviceDataSetRange>() == 16);
 
 // Windows NT Status Codes
 pub const STATUS_SUCCESS: u32 = 0x00000000;
@@ -320,6 +348,41 @@ pub fn dispatch_control_device(
     }
 }
 
+/// Dispatches an IRP arriving at a Volume Filter Device Object (FiDO), with optional IOCTL code.
+pub fn dispatch_volume_filter_with_ioctl<F, W, R>(
+    vol: &mut VolumeFilterExtension,
+    major_function: IrpMajorFunction,
+    ioctl_code: Option<u32>,
+    starting_lba: SectorLba,
+    sector_count: u64,
+    buffer: &mut [u8],
+    base_fetcher: F,
+    disk_writer: W,
+    disk_reader: R,
+) -> DispatchAction
+where
+    F: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+    W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+    R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), CacheError>,
+{
+    if major_function == IrpMajorFunction::DeviceControl {
+        return match ioctl_code {
+            Some(code) => dispatch_volume_device_control(vol, code, Some(buffer)),
+            None => DispatchAction::PassThrough,
+        };
+    }
+    dispatch_volume_filter(
+        vol,
+        major_function,
+        starting_lba,
+        sector_count,
+        buffer,
+        base_fetcher,
+        disk_writer,
+        disk_reader,
+    )
+}
+
 /// Dispatches an IRP arriving at a Volume Filter Device Object (FiDO).
 pub fn dispatch_volume_filter<F, W, R>(
     vol: &mut VolumeFilterExtension,
@@ -466,10 +529,115 @@ where
     }
 }
 
+/// Dispatches `IRP_MJ_DEVICE_CONTROL` arriving at a Volume Filter Device Object (FiDO).
+///
+/// Intercepts `IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES` (`DEVICE_DSM_ACTION_TRIM`) so
+/// TRIM/UNMAP requests reclaim overlay blocks on `Frozen` volumes instead of discarding
+/// physical disk sectors.
+pub fn dispatch_volume_device_control(
+    vol: &mut VolumeFilterExtension,
+    ioctl_code: u32,
+    input_buffer: Option<&[u8]>,
+) -> DispatchAction {
+    if vol.state == ProtectionState::Thawed
+        || ioctl_code != IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES
+    {
+        return DispatchAction::PassThrough;
+    }
+
+    let Some(buf) = input_buffer else {
+        return DispatchAction::Complete {
+            status: STATUS_BUFFER_TOO_SMALL,
+            information: 0,
+        };
+    };
+    let Some(hdr) = read_unaligned_struct::<DeviceManageDataSetAttributes>(buf) else {
+        return DispatchAction::Complete {
+            status: STATUS_BUFFER_TOO_SMALL,
+            information: 0,
+        };
+    };
+    if hdr.action != DEVICE_DSM_ACTION_TRIM {
+        return DispatchAction::PassThrough;
+    }
+
+    let range_size = core::mem::size_of::<DeviceDataSetRange>();
+    let offset = hdr.data_set_ranges_offset as usize;
+    let length = hdr.data_set_ranges_length as usize;
+    let Some(end) = offset.checked_add(length) else {
+        return DispatchAction::Complete {
+            status: STATUS_INVALID_PARAMETER,
+            information: 0,
+        };
+    };
+    if length == 0 || length % range_size != 0 || end > buf.len() {
+        return DispatchAction::Complete {
+            status: STATUS_INVALID_PARAMETER,
+            information: 0,
+        };
+    }
+
+    let range_count = length / range_size;
+    let mut parsed_ranges = alloc::vec::Vec::with_capacity(range_count);
+    for idx in 0..range_count {
+        let start = offset + idx * range_size;
+        let Some(range) =
+            read_unaligned_struct::<DeviceDataSetRange>(&buf[start..start + range_size])
+        else {
+            return DispatchAction::Complete {
+                status: STATUS_INVALID_PARAMETER,
+                information: 0,
+            };
+        };
+        if range.starting_offset < 0 || range.length_in_bytes == 0 {
+            return DispatchAction::Complete {
+                status: STATUS_INVALID_PARAMETER,
+                information: 0,
+            };
+        }
+        let start_byte = range.starting_offset as u64;
+        if start_byte.checked_add(range.length_in_bytes).is_none() {
+            return DispatchAction::Complete {
+                status: STATUS_INVALID_PARAMETER,
+                information: 0,
+            };
+        }
+        parsed_ranges.push(range);
+    }
+
+    let mut all_passthrough = true;
+    for range in &parsed_ranges {
+        let start_byte = range.starting_offset as u64;
+        let end_byte = start_byte + range.length_in_bytes;
+        let start_lba = start_byte / (SECTOR_SIZE as u64);
+        let end_lba = end_byte.div_ceil(SECTOR_SIZE as u64);
+        let sector_count = end_lba.saturating_sub(start_lba);
+        if sector_count > 0 && vol.is_passthrough_range(start_lba, sector_count) {
+            continue;
+        }
+        all_passthrough = false;
+        let first_full_block = start_byte.div_ceil(BLOCK_SIZE as u64);
+        let end_full_block = end_byte / (BLOCK_SIZE as u64);
+        if first_full_block < end_full_block {
+            vol.overlay_cache
+                .reclaim_block_range(first_full_block, end_full_block);
+        }
+    }
+
+    if all_passthrough {
+        DispatchAction::PassThrough
+    } else {
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: 0,
+        }
+    }
+}
+
 /// Handles `TRIM` / `UNMAP` (`DeviceDsmAction_Trim`) requests on a filtered volume (Spec 11).
 ///
-/// While `Frozen`, reclaims matching overlay blocks without forwarding `TRIM` to the base disk
-/// so the frozen baseline remains intact.
+/// Uses inward 4 KB rounding so sub-4KB or unaligned TRIM ranges never wipe untrimmed
+/// sectors in boundary dirty blocks, and completes locally while `Frozen`.
 pub fn dispatch_volume_trim(
     vol: &mut VolumeFilterExtension,
     starting_lba: SectorLba,
@@ -493,10 +661,12 @@ pub fn dispatch_volume_trim(
         };
     }
 
-    let start_block = starting_lba.0 / SECTORS_PER_BLOCK;
-    let end_block = end_lba.div_ceil(SECTORS_PER_BLOCK);
-    vol.overlay_cache
-        .reclaim_block_range(start_block, end_block);
+    let start_block = starting_lba.0.div_ceil(SECTORS_PER_BLOCK);
+    let end_block = end_lba / SECTORS_PER_BLOCK;
+    if start_block < end_block {
+        vol.overlay_cache
+            .reclaim_block_range(start_block, end_block);
+    }
 
     DispatchAction::Complete {
         status: STATUS_SUCCESS,

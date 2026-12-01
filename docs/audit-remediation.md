@@ -15,7 +15,7 @@ Each remediation item must follow the standard workflow: **Spec â†’ Test (TDD) â
   - *Issue:* `allocate_block()` pops from `free_blocks` without bumping `next_free_virtual_block`, yet `write_block()` / `evict_tier1_block_to_tier2()` call `next_free_virtual_block.saturating_sub(1)` on `disk_writer` error, leaking the recycled LBA and shifting `next_free_virtual_block` onto a live block.
   - *Fix:* Track whether `allocate_block()` popped from `free_blocks` vs bumped `next_free_virtual_block` (e.g. `SwapAlloc { physical_lba, from_free_list }`) and add `rollback_alloc(alloc)` returning recycled LBAs to `free_blocks` or decrementing `next_free_virtual_block` accurately.
 
-- [ ] **A-02 (Critical/High): Wire `TRIM`/`UNMAP` into `dispatch_volume_filter` + inward 4 KB rounding**
+- [x] **A-02 (Critical/High): Wire `TRIM`/`UNMAP` into `dispatch_volume_filter` + inward 4 KB rounding** *(Resolved via `dispatch_volume_device_control` / `dispatch_volume_filter_with_ioctl` DSM parser + inward 4 KB rounding + tests)*
   - *Files:* `crates/openuwf-driver/src/dispatch.rs`, `docs/specs/11-protection-modes-and-driver-optimizations.md`
   - *Issue:* `IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES` is unreferenced in `dispatch_volume_filter`; `dispatch_volume_trim` rounds sub-4KB TRIM outward (`starting_lba / 8 .. end_lba.div_ceil(8)`), destroying untrimmed sectors in boundary 4 KB blocks.
   - *Fix:* Route `IrpMajorFunction::DeviceControl` TRIM ranges through `dispatch_volume_trim`; reclaim only fully covered blocks (`starting_lba.div_ceil(8) .. end_lba / 8`).

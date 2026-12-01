@@ -1373,3 +1373,213 @@ fn test_recycled_tier2_lba_write_and_evict_failure_preserves_swap_table() {
         .unwrap());
     assert_eq!(evicted_lba, Some(6000));
 }
+
+#[test]
+fn test_trim_inward_4k_rounding_preserves_partial_boundary_blocks() {
+    use openuwf_driver::device::VolumeFilterExtension;
+    use openuwf_driver::dispatch::{dispatch_volume_trim, DispatchAction, STATUS_SUCCESS};
+    use openuwf_driver::radix::{SectorLba, BLOCK_SIZE, SECTORS_PER_BLOCK};
+
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+    for blk in 0..3u64 {
+        vol.overlay_cache
+            .write_block(blk, &[(0xA0 + blk as u8); BLOCK_SIZE], |_, _| Ok(()))
+            .unwrap();
+    }
+    assert_eq!(vol.overlay_cache.stats(2).dirty_radix_nodes, 3);
+
+    // Sub-4KB TRIM inside block 0 [sectors 1..7) must NOT wipe block 0
+    assert_eq!(
+        dispatch_volume_trim(&mut vol, SectorLba(1), 6),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: 0
+        }
+    );
+    assert_eq!(vol.overlay_cache.stats(2).dirty_radix_nodes, 3);
+
+    // Unaligned TRIM spanning sectors [4..20) fully covers ONLY block 1 [8..16),
+    // leaving boundary dirty blocks 0 [0..8) and 2 [16..24) intact.
+    assert_eq!(
+        dispatch_volume_trim(&mut vol, SectorLba(4), 16),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: 0
+        }
+    );
+    assert_eq!(vol.overlay_cache.stats(2).dirty_radix_nodes, 2);
+    let mut out = [0u8; BLOCK_SIZE];
+    assert!(matches!(
+        vol.overlay_cache
+            .read_block(0, &mut out, |_, _| Ok(()))
+            .unwrap(),
+        openuwf_driver::cache::CacheLookup::HitRam
+    ));
+    assert_eq!(out[0], 0xA0);
+    assert!(matches!(
+        vol.overlay_cache
+            .read_block(1, &mut out, |_, _| Ok(()))
+            .unwrap(),
+        openuwf_driver::cache::CacheLookup::Miss
+    ));
+    assert!(matches!(
+        vol.overlay_cache
+            .read_block(2, &mut out, |_, _| Ok(()))
+            .unwrap(),
+        openuwf_driver::cache::CacheLookup::HitRam
+    ));
+    assert_eq!(out[0], 0xA2);
+
+    // Aligned TRIM [16..24) reclaims block 2
+    assert_eq!(
+        dispatch_volume_trim(
+            &mut vol,
+            SectorLba(2 * SECTORS_PER_BLOCK),
+            SECTORS_PER_BLOCK
+        ),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: 0
+        }
+    );
+    assert_eq!(vol.overlay_cache.stats(2).dirty_radix_nodes, 1);
+}
+
+#[test]
+fn test_volume_device_control_dsm_trim_routing_and_validation() {
+    use openuwf_driver::device::VolumeFilterExtension;
+    use openuwf_driver::dispatch::{
+        dispatch_volume_device_control, dispatch_volume_filter_with_ioctl, DeviceDataSetRange,
+        DeviceManageDataSetAttributes, DispatchAction, IrpMajorFunction, DEVICE_DSM_ACTION_TRIM,
+        IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES, STATUS_BUFFER_TOO_SMALL,
+        STATUS_INVALID_PARAMETER, STATUS_SUCCESS,
+    };
+    use openuwf_driver::radix::{SectorLba, BLOCK_SIZE};
+
+    let mut vol = VolumeFilterExtension::new(0, core::ptr::null_mut());
+    vol.overlay_cache
+        .write_block(1, &[0x11; BLOCK_SIZE], |_, _| Ok(()))
+        .unwrap();
+    vol.overlay_cache
+        .write_block(3, &[0x33; BLOCK_SIZE], |_, _| Ok(()))
+        .unwrap();
+
+    // Unrelated IOCTL passes through
+    assert_eq!(
+        dispatch_volume_device_control(&mut vol, 0x002D_0000, Some(&[])),
+        DispatchAction::PassThrough
+    );
+
+    // Short DSM buffer -> STATUS_BUFFER_TOO_SMALL
+    assert_eq!(
+        dispatch_volume_device_control(
+            &mut vol,
+            IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES,
+            Some(&[0u8; 8])
+        ),
+        DispatchAction::Complete {
+            status: STATUS_BUFFER_TOO_SMALL,
+            information: 0
+        }
+    );
+
+    // Non-TRIM DSM action passes through
+    let non_trim = DeviceManageDataSetAttributes {
+        size: core::mem::size_of::<DeviceManageDataSetAttributes>() as u32,
+        action: 0,
+        flags: 0,
+        parameter_block_offset: 0,
+        parameter_block_length: 0,
+        data_set_ranges_offset: 28,
+        data_set_ranges_length: 16,
+    };
+    let mut non_trim_buf = vec![0u8; 44];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            &non_trim as *const _ as *const u8,
+            non_trim_buf.as_mut_ptr(),
+            28,
+        );
+    }
+    assert_eq!(
+        dispatch_volume_device_control(
+            &mut vol,
+            IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES,
+            Some(&non_trim_buf)
+        ),
+        DispatchAction::PassThrough
+    );
+
+    // Out-of-bounds range offset -> STATUS_INVALID_PARAMETER
+    let bad_dsm = DeviceManageDataSetAttributes {
+        size: 28,
+        action: DEVICE_DSM_ACTION_TRIM,
+        flags: 0,
+        parameter_block_offset: 0,
+        parameter_block_length: 0,
+        data_set_ranges_offset: 128,
+        data_set_ranges_length: 16,
+    };
+    let mut bad_buf = vec![0u8; 44];
+    unsafe {
+        core::ptr::copy_nonoverlapping(&bad_dsm as *const _ as *const u8, bad_buf.as_mut_ptr(), 28);
+    }
+    assert_eq!(
+        dispatch_volume_device_control(
+            &mut vol,
+            IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES,
+            Some(&bad_buf)
+        ),
+        DispatchAction::Complete {
+            status: STATUS_INVALID_PARAMETER,
+            information: 0
+        }
+    );
+
+    // Valid DSM TRIM via dispatch_volume_filter_with_ioctl reclaims block 1 (offset 4096, len 4096)
+    // and preserves block 3.
+    let hdr = DeviceManageDataSetAttributes {
+        size: 28,
+        action: DEVICE_DSM_ACTION_TRIM,
+        flags: 0,
+        parameter_block_offset: 0,
+        parameter_block_length: 0,
+        data_set_ranges_offset: 28,
+        data_set_ranges_length: 16,
+    };
+    let range = DeviceDataSetRange {
+        starting_offset: BLOCK_SIZE as i64,
+        length_in_bytes: BLOCK_SIZE as u64,
+    };
+    let mut trim_buf = vec![0u8; 44];
+    unsafe {
+        core::ptr::copy_nonoverlapping(&hdr as *const _ as *const u8, trim_buf.as_mut_ptr(), 28);
+        core::ptr::copy_nonoverlapping(
+            &range as *const _ as *const u8,
+            trim_buf.as_mut_ptr().add(28),
+            16,
+        );
+    }
+    assert_eq!(
+        dispatch_volume_filter_with_ioctl(
+            &mut vol,
+            IrpMajorFunction::DeviceControl,
+            Some(IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES),
+            SectorLba(0),
+            0,
+            &mut trim_buf,
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+            |_, _| Ok(()),
+        ),
+        DispatchAction::Complete {
+            status: STATUS_SUCCESS,
+            information: 0
+        }
+    );
+    assert_eq!(vol.overlay_cache.stats(2).dirty_radix_nodes, 1);
+    assert_eq!(
+        vol.overlay_cache.stats(2).tier1_ram_used_bytes,
+        BLOCK_SIZE as u64
+    );
+}
