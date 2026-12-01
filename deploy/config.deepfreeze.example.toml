@@ -64,8 +64,8 @@ allowed_client_common_names = []
 
 [telemetry]
 beacon_enabled = false
-beacon_port = 9555
-multicast_group = "239.255.77.88"
+beacon_port = 9876
+multicast_group = "239.255.79.85"
 unicast_targets = []
 heartbeat_interval_seconds = 30
 max_replay_skew_seconds = 60

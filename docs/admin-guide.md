@@ -76,8 +76,8 @@ allowed_client_common_names = []
 
 [telemetry]
 beacon_enabled = false
-beacon_port = 9555
-multicast_group = "239.255.77.88"
+beacon_port = 9876
+multicast_group = "239.255.79.85"
 unicast_targets = []
 heartbeat_interval_seconds = 30
 max_replay_skew_seconds = 60
@@ -140,7 +140,7 @@ ouwfctl maintenance run --profile lab-base-dev
 ouwfctl fleet status [--json]
 
 # Discover workstations emitting UDP telemetry beacons on the LAN
-ouwfctl fleet discover [--bind 0.0.0.0:9555] [--multicast 239.255.77.88] [--listen-ms 2000]
+ouwfctl fleet discover [--bind 0.0.0.0:9876] [--multicast 239.255.79.85] [--listen-ms 2000]
 
 # Sign and send a remote fleet command (or --dry-run to print the signed envelope)
 ouwfctl fleet send --target 10.10.20.15:8443 --secret "<FLEET_KEY>" --action query [--json]

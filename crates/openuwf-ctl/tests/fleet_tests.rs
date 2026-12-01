@@ -365,3 +365,32 @@ fn test_rfc4231_hmac_sha256_vectors_empty_secret_and_psk_random_nonces() {
         }
     }
 }
+
+#[test]
+fn test_send_signed_envelope_rejects_oversized_response_line() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut req_buf = [0u8; 1024];
+        let _ = std::io::Read::read(&mut stream, &mut req_buf);
+        // Flood > 1 MiB without newline
+        let chunk = vec![b'A'; 64 * 1024];
+        for _ in 0..18 {
+            if stream.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+    });
+
+    let signed = build_and_sign_envelope(
+        RemoteFleetCommand::QueryTelemetry,
+        "ops-1",
+        b"fleet-secret",
+        1000,
+        42,
+    );
+    let res = send_signed_envelope(&addr.to_string(), &signed, 2);
+    assert!(res.is_err());
+    srv.join().unwrap();
+}

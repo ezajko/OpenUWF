@@ -68,3 +68,15 @@ fn test_heartbeat_packet_and_signed_envelope_roundtrip() {
     let env_decoded: SignedCommandEnvelope = postcard::from_bytes(&bytes).unwrap();
     assert_eq!(env, env_decoded);
 }
+
+#[test]
+fn test_telemetry_config_replay_limits_validation() {
+    let mut bad_future = TelemetryConfig::default();
+    bad_future.max_replay_skew_seconds = 30;
+    bad_future.max_future_skew_seconds = 31;
+    assert!(bad_future.validate().is_err());
+
+    let mut bad_cap = TelemetryConfig::default();
+    bad_cap.max_tracked_nonces = 0;
+    assert!(bad_cap.validate().is_err());
+}

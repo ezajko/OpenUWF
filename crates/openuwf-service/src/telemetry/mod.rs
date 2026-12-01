@@ -10,7 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
-use openuwf_protocol::config::FleetTransportMode;
+use openuwf_protocol::config::{
+    FleetTransportMode, DEFAULT_MAX_FUTURE_SKEW_SECONDS, DEFAULT_MAX_TRACKED_NONCES,
+};
 use openuwf_protocol::lockdown::LockdownState;
 use openuwf_protocol::{
     FleetHeartbeatPacket, MtlsConfig, OuwfError, RemoteCommandResult, RemoteFleetCommand,
@@ -216,26 +218,49 @@ impl UdpTelemetryBeacon {
 #[derive(Debug)]
 pub struct ReplayGuard {
     max_skew_seconds: u64,
+    max_future_skew_seconds: u64,
+    max_tracked_nonces: usize,
     seen_nonces: Mutex<std::collections::HashMap<u64, u64>>,
 }
 
 impl ReplayGuard {
     pub fn new(max_skew_seconds: u64) -> Self {
+        Self::with_limits(
+            max_skew_seconds,
+            DEFAULT_MAX_FUTURE_SKEW_SECONDS.min(max_skew_seconds),
+            DEFAULT_MAX_TRACKED_NONCES,
+        )
+    }
+
+    pub fn with_limits(
+        max_skew_seconds: u64,
+        max_future_skew_seconds: u64,
+        max_tracked_nonces: usize,
+    ) -> Self {
         Self {
             max_skew_seconds,
+            max_future_skew_seconds: max_future_skew_seconds.min(max_skew_seconds),
+            max_tracked_nonces: max_tracked_nonces.max(1),
             seen_nonces: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
     pub fn validate(&self, issued_at_utc: u64, nonce: u64, now_utc: u64) -> Result<(), OuwfError> {
-        let skew = now_utc.abs_diff(issued_at_utc);
-        if skew > self.max_skew_seconds {
+        let past_skew = now_utc.saturating_sub(issued_at_utc);
+        let future_skew = issued_at_utc.saturating_sub(now_utc);
+        if past_skew > self.max_skew_seconds || future_skew > self.max_future_skew_seconds {
             return Err(OuwfError::AuthenticationFailed);
         }
 
-        let mut nonces = self.seen_nonces.lock().unwrap();
-        nonces.retain(|_, &mut ts| now_utc.abs_diff(ts) <= self.max_skew_seconds);
-        if nonces.contains_key(&nonce) {
+        let mut nonces = self
+            .seen_nonces
+            .lock()
+            .map_err(|_| OuwfError::AuthenticationFailed)?;
+        nonces.retain(|_, &mut ts| {
+            now_utc.saturating_sub(ts) <= self.max_skew_seconds
+                && ts.saturating_sub(now_utc) <= self.max_future_skew_seconds
+        });
+        if nonces.contains_key(&nonce) || nonces.len() >= self.max_tracked_nonces {
             return Err(OuwfError::AuthenticationFailed);
         }
         nonces.insert(nonce, issued_at_utc);
@@ -318,10 +343,29 @@ impl SignatureVerifier for KeyedSha256Verifier {
     }
 }
 
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::Result<String> {
+    let mut buf = Vec::new();
+    let cap = max_bytes.saturating_add(1) as u64;
+    let n = reader.take(cap).read_until(b'\n', &mut buf)?;
+    if n > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Request line exceeds maximum allowed frame size",
+        ));
+    }
+    String::from_utf8(buf).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Request line is not valid UTF-8",
+        )
+    })
+}
+
 /// Authenticated mTLS 1.3 Remote Management Server (Spec 10).
 pub struct MtlsManagementServer {
     mtls_config: MtlsConfig,
     replay_guard: ReplayGuard,
+    max_frame_bytes: usize,
     verifier: Box<dyn SignatureVerifier>,
     backend: Arc<dyn WriteFilterBackend>,
     lockdown: Arc<Mutex<dyn LockdownCoordinator>>,
@@ -340,11 +384,31 @@ impl MtlsManagementServer {
         Self {
             mtls_config,
             replay_guard: ReplayGuard::new(max_replay_skew_seconds),
+            max_frame_bytes: MAX_PSK_FRAME_LEN,
             verifier,
             backend,
             lockdown,
             beacon,
         }
+    }
+
+    pub fn with_replay_limits(
+        mut self,
+        max_past_skew_seconds: u64,
+        max_future_skew_seconds: u64,
+        max_tracked_nonces: usize,
+    ) -> Self {
+        self.replay_guard = ReplayGuard::with_limits(
+            max_past_skew_seconds,
+            max_future_skew_seconds,
+            max_tracked_nonces,
+        );
+        self
+    }
+
+    pub fn with_max_frame_bytes(mut self, max_frame_bytes: usize) -> Self {
+        self.max_frame_bytes = max_frame_bytes.max(1024);
+        self
     }
 
     /// Validates peer mTLS certificate identity against `allowed_client_common_names` when `Mtls` is active.
@@ -449,8 +513,10 @@ impl MtlsManagementServer {
             Err(_) => return,
         };
         let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+        let Ok(line) = read_bounded_line(&mut reader, self.max_frame_bytes) else {
+            return;
+        };
+        if line.trim().is_empty() {
             return;
         }
 
@@ -615,8 +681,10 @@ impl MtlsManagementServer {
 
         let mut tls = rustls::Stream::new(&mut conn, &mut stream);
         let mut reader = BufReader::new(&mut tls);
-        let mut line = String::new();
-        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+        let Ok(line) = read_bounded_line(&mut reader, self.max_frame_bytes) else {
+            return;
+        };
+        if line.trim().is_empty() {
             return;
         }
         drop(reader);
@@ -803,6 +871,119 @@ pub fn build_rustls_server_config(cfg: &MtlsConfig) -> Result<Arc<rustls::Server
     Ok(Arc::new(server_cfg))
 }
 
+fn read_der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    if input.len() < 2 {
+        return None;
+    }
+    let tag = input[0];
+    let len_byte = input[1];
+    let (len, header_len) = if len_byte < 0x80 {
+        (len_byte as usize, 2usize)
+    } else {
+        let num_octets = (len_byte & 0x7F) as usize;
+        if num_octets == 0 || num_octets > 4 || input.len() < 2 + num_octets {
+            return None;
+        }
+        let len_octets = &input[2..2 + num_octets];
+        if len_octets[0] == 0 {
+            return None;
+        }
+        let mut val = 0usize;
+        for &b in len_octets {
+            val = (val << 8) | (b as usize);
+        }
+        if val < 0x80 {
+            return None;
+        }
+        (val, 2 + num_octets)
+    };
+    let end = header_len.checked_add(len)?;
+    if end > input.len() {
+        return None;
+    }
+    Some((tag, &input[header_len..end], &input[end..]))
+}
+
+/// Strictly parses RFC 5280 `Certificate -> TBSCertificate -> subject` RDN sequences for OID `2.5.4.3` (CN).
+///
+/// Ignores `issuer` and trailing X.509 extensions so crafted extension payloads can never spoof Subject CN.
+pub fn parse_subject_cn_from_cert_der(cert_der: &[u8]) -> Option<String> {
+    let (cert_tag, cert_seq, _) = read_der_tlv(cert_der)?;
+    if cert_tag != 0x30 {
+        return None;
+    }
+    let (tbs_tag, mut tbs, _) = read_der_tlv(cert_seq)?;
+    if tbs_tag != 0x30 {
+        return None;
+    }
+
+    // Optional explicit [0] version
+    let (first_tag, _, after_first) = read_der_tlv(tbs)?;
+    if first_tag == 0xA0 {
+        tbs = after_first;
+    }
+
+    // serialNumber (INTEGER 0x02)
+    let (serial_tag, _, after_serial) = read_der_tlv(tbs)?;
+    if serial_tag != 0x02 {
+        return None;
+    }
+    tbs = after_serial;
+
+    // signature (AlgorithmIdentifier SEQUENCE 0x30)
+    let (sig_tag, _, after_sig) = read_der_tlv(tbs)?;
+    if sig_tag != 0x30 {
+        return None;
+    }
+    tbs = after_sig;
+
+    // issuer (Name SEQUENCE 0x30) - intentionally skipped
+    let (issuer_tag, _, after_issuer) = read_der_tlv(tbs)?;
+    if issuer_tag != 0x30 {
+        return None;
+    }
+    tbs = after_issuer;
+
+    // validity (Validity SEQUENCE 0x30)
+    let (val_tag, _, after_val) = read_der_tlv(tbs)?;
+    if val_tag != 0x30 {
+        return None;
+    }
+    tbs = after_val;
+
+    // subject (Name SEQUENCE 0x30) - stop here before subjectPublicKeyInfo & extensions
+    let (subj_tag, mut subj_rem, _) = read_der_tlv(tbs)?;
+    if subj_tag != 0x30 {
+        return None;
+    }
+
+    const OID_CN: [u8; 3] = [0x55, 0x04, 0x03];
+    while !subj_rem.is_empty() {
+        let (rdn_tag, mut rdn_rem, subj_next) = read_der_tlv(subj_rem)?;
+        if rdn_tag != 0x31 {
+            return None;
+        }
+        subj_rem = subj_next;
+        while !rdn_rem.is_empty() {
+            let (atv_tag, atv_val, rdn_next) = read_der_tlv(rdn_rem)?;
+            if atv_tag != 0x30 {
+                return None;
+            }
+            rdn_rem = rdn_next;
+            let (oid_tag, oid_val, atv_rest) = read_der_tlv(atv_val)?;
+            if oid_tag == 0x06 && oid_val == OID_CN {
+                let (str_tag, str_val, _) = read_der_tlv(atv_rest)?;
+                if matches!(str_tag, 0x0C | 0x13 | 0x16 | 0x14) {
+                    if let Ok(cn) = std::str::from_utf8(str_val) {
+                        return Some(cn.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Extracts Subject Common Name (OID `2.5.4.3`) and SHA-256 fingerprint from DER X.509 cert.
 fn extract_cert_identity(cert_der: &[u8]) -> ClientCertIdentity {
     let mut hasher = Sha256::new();
@@ -813,30 +994,7 @@ fn extract_cert_identity(cert_der: &[u8]) -> ClientCertIdentity {
         fp.push_str(&format!("{b:02x}"));
     }
 
-    // Scan for OID 2.5.4.3 (06 03 55 04 03) followed by a short ASN.1 string tag (0C/13/16/1E).
-    let oid_cn = [0x06u8, 0x03, 0x55, 0x04, 0x03];
-    let mut common_name = String::new();
-    let mut idx = 0usize;
-    while idx + oid_cn.len() + 2 <= cert_der.len() {
-        if cert_der[idx..idx + oid_cn.len()] == oid_cn {
-            let val_start = idx + oid_cn.len();
-            if val_start + 2 <= cert_der.len() {
-                let tag = cert_der[val_start];
-                let len = cert_der[val_start + 1] as usize;
-                if matches!(tag, 0x0C | 0x13 | 0x16)
-                    && len < 128
-                    && val_start + 2 + len <= cert_der.len()
-                {
-                    if let Ok(cn) =
-                        std::str::from_utf8(&cert_der[val_start + 2..val_start + 2 + len])
-                    {
-                        common_name = cn.to_string();
-                    }
-                }
-            }
-        }
-        idx += 1;
-    }
+    let common_name = parse_subject_cn_from_cert_der(cert_der).unwrap_or_default();
 
     ClientCertIdentity {
         common_name,

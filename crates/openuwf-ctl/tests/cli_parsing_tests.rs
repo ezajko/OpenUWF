@@ -190,3 +190,24 @@ fn test_cli_parse_lock_commands() {
         _ => panic!("Expected lock list command"),
     }
 }
+
+#[test]
+fn test_cli_fleet_discover_defaults_match_telemetry_config() {
+    use openuwf_ctl::cli::FleetAction;
+    use openuwf_protocol::TelemetryConfig;
+
+    let telemetry_defaults = TelemetryConfig::default();
+    let cli = Cli::try_parse_from(["ouwfctl", "fleet", "discover"]).unwrap();
+    match cli.command {
+        Commands::Fleet(args) => match args.action {
+            FleetAction::Discover {
+                bind, multicast, ..
+            } => {
+                assert_eq!(bind, format!("0.0.0.0:{}", telemetry_defaults.beacon_port));
+                assert_eq!(multicast, telemetry_defaults.multicast_group);
+            }
+            other => panic!("Expected Fleet Discover, got {other:?}"),
+        },
+        _ => panic!("Expected Fleet command"),
+    }
+}

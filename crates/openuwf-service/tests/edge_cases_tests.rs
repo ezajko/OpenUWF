@@ -930,3 +930,184 @@ fn test_a06_fleet_hmac_fail_closed_psk_default_cert_and_disabled_drop() {
     stop2.store(true, Ordering::SeqCst);
     handle2.join().unwrap();
 }
+
+fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    if value.len() < 0x80 {
+        out.push(value.len() as u8);
+    } else if value.len() <= 0xFF {
+        out.push(0x81);
+        out.push(value.len() as u8);
+    } else {
+        out.push(0x82);
+        out.push((value.len() >> 8) as u8);
+        out.push((value.len() & 0xFF) as u8);
+    }
+    out.extend_from_slice(value);
+    out
+}
+
+fn der_name_with_cn(cn: Option<&str>) -> Vec<u8> {
+    let Some(name) = cn else {
+        let oid = der_tlv(0x06, &[0x55, 0x04, 0x0A]); // O (Organization), not CN
+        let val = der_tlv(0x0C, b"OpenUWF Org");
+        let mut atv_inner = Vec::new();
+        atv_inner.extend_from_slice(&oid);
+        atv_inner.extend_from_slice(&val);
+        let rdn = der_tlv(0x31, &der_tlv(0x30, &atv_inner));
+        return der_tlv(0x30, &rdn);
+    };
+    let oid = der_tlv(0x06, &[0x55, 0x04, 0x03]);
+    let val = der_tlv(0x0C, name.as_bytes());
+    let mut atv_inner = Vec::new();
+    atv_inner.extend_from_slice(&oid);
+    atv_inner.extend_from_slice(&val);
+    let rdn = der_tlv(0x31, &der_tlv(0x30, &atv_inner));
+    der_tlv(0x30, &rdn)
+}
+
+fn build_mock_x509_der(
+    include_v3_version: bool,
+    issuer_cn: Option<&str>,
+    subject_cn: Option<&str>,
+    spoof_extension_cn: Option<&str>,
+) -> Vec<u8> {
+    let mut tbs = Vec::new();
+    if include_v3_version {
+        tbs.extend_from_slice(&der_tlv(0xA0, &der_tlv(0x02, &[2])));
+    }
+    tbs.extend_from_slice(&der_tlv(0x02, &[1])); // serialNumber
+    tbs.extend_from_slice(&der_tlv(0x30, &der_tlv(0x06, &[0x2A, 0x86, 0x48]))); // signature alg
+    tbs.extend_from_slice(&der_name_with_cn(issuer_cn)); // issuer
+    let validity_inner = [
+        der_tlv(0x17, b"260101000000Z"),
+        der_tlv(0x17, b"360101000000Z"),
+    ]
+    .concat();
+    tbs.extend_from_slice(&der_tlv(0x30, &validity_inner)); // validity
+    tbs.extend_from_slice(&der_name_with_cn(subject_cn)); // subject
+    tbs.extend_from_slice(&der_tlv(0x30, &[])); // subjectPublicKeyInfo stub
+    if let Some(spoof) = spoof_extension_cn {
+        // Embed literal OID 2.5.4.3 + UTF8String(spoof) inside trailing [3] extensions
+        let mut ext_payload = vec![0x06u8, 0x03, 0x55, 0x04, 0x03, 0x0C, spoof.len() as u8];
+        ext_payload.extend_from_slice(spoof.as_bytes());
+        tbs.extend_from_slice(&der_tlv(0xA3, &ext_payload));
+    }
+    let mut cert = Vec::new();
+    cert.extend_from_slice(&der_tlv(0x30, &tbs));
+    cert.extend_from_slice(&der_tlv(0x30, &[]));
+    cert.extend_from_slice(&der_tlv(0x03, &[0x00]));
+    der_tlv(0x30, &cert)
+}
+
+#[test]
+fn test_a07_der_subject_cn_parser_ignores_issuer_and_extension_spoofing() {
+    use openuwf_service::parse_subject_cn_from_cert_der;
+
+    // 1. Trailing extension containing raw CN OID for "spoof-admin" MUST NOT overwrite Subject CN
+    let cert_spoof_ext = build_mock_x509_der(
+        true,
+        Some("ca-issuer"),
+        Some("student-kiosk"),
+        Some("spoof-admin"),
+    );
+    assert_eq!(
+        parse_subject_cn_from_cert_der(&cert_spoof_ext).as_deref(),
+        Some("student-kiosk")
+    );
+
+    // 2. Missing Subject CN MUST return None even when Issuer CN and Extension CN exist
+    let cert_no_subj_cn = build_mock_x509_der(true, Some("ca-admin"), None, Some("spoof-admin"));
+    assert_eq!(parse_subject_cn_from_cert_der(&cert_no_subj_cn), None);
+
+    // 3. v1 certificate without explicit [0] version tag also parses Subject CN cleanly
+    let cert_v1 = build_mock_x509_der(false, Some("ca"), Some("kiosk-v1"), None);
+    assert_eq!(
+        parse_subject_cn_from_cert_der(&cert_v1).as_deref(),
+        Some("kiosk-v1")
+    );
+
+    // 4. Truncated/non-DER garbage fails cleanly
+    assert_eq!(parse_subject_cn_from_cert_der(&[0x30, 0x80, 0x00]), None);
+    assert_eq!(parse_subject_cn_from_cert_der(&[]), None);
+}
+
+#[test]
+fn test_a07_replay_guard_future_skew_cap_nonce_limit_and_bounded_server_line() {
+    use openuwf_protocol::config::{MtlsConfig, TelemetryConfig};
+    use openuwf_protocol::OuwfError;
+    use openuwf_service::backend::MockWriteFilterBackend;
+    use openuwf_service::telemetry::{
+        KeyedSha256Verifier, MtlsManagementServer, ReplayGuard, UdpTelemetryBeacon,
+    };
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    // 1. Future skew strictly capped (5s) & active nonce table bounded (3)
+    let guard = ReplayGuard::with_limits(60, 5, 3);
+    let now = 1_700_000_000;
+    assert!(guard.validate(now + 5, 1, now).is_ok());
+    assert!(matches!(
+        guard.validate(now + 6, 2, now),
+        Err(OuwfError::AuthenticationFailed)
+    ));
+    assert!(guard.validate(now, 2, now).is_ok());
+    assert!(guard.validate(now, 3, now).is_ok());
+    // 4th distinct nonce within active window fails closed (max_tracked_nonces == 3)
+    assert!(matches!(
+        guard.validate(now, 4, now),
+        Err(OuwfError::AuthenticationFailed)
+    ));
+    // Once nonces expire past skew window, capacity frees cleanly
+    assert!(guard.validate(now + 61, 4, now + 61).is_ok());
+
+    // 2. Server read_bounded_line drops > max_frame_bytes line without OOM or executing
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let coord = Arc::new(Mutex::new(make_coordinator()));
+    let beacon = Arc::new(UdpTelemetryBeacon::new(
+        TelemetryConfig::default(),
+        backend.clone(),
+        coord.clone(),
+        String::from("BOUNDED"),
+        String::from("127.0.0.1"),
+        String::from("00:11:22:33:44:88"),
+    ));
+    let mut mtls = MtlsConfig::default();
+    mtls.enabled = true;
+    mtls.require_client_cert = false;
+    let server = Arc::new(
+        MtlsManagementServer::new(
+            mtls,
+            60,
+            Box::new(KeyedSha256Verifier::new(b"secret".to_vec())),
+            backend,
+            coord,
+            beacon,
+        )
+        .with_max_frame_bytes(1024),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let srv_handle = {
+        let srv = server.clone();
+        let st = stop.clone();
+        std::thread::spawn(move || srv.serve_cleartext_loopback_for_tests(listener, &st))
+    };
+
+    let mut conn = TcpStream::connect(addr).unwrap();
+    let oversized = vec![b'x'; 4096];
+    let _ = conn.write_all(&oversized);
+    let _ = conn.shutdown(std::net::Shutdown::Write);
+    let mut reply_buf = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut conn, &mut reply_buf);
+    assert!(
+        reply_buf.is_empty(),
+        "oversized TCP request must be dropped"
+    );
+
+    stop.store(true, Ordering::SeqCst);
+    srv_handle.join().unwrap();
+}

@@ -79,14 +79,22 @@ impl OpenUwfService {
         let fleet_key = std::env::var("OUWF_FLEET_KEY")
             .unwrap_or_default()
             .into_bytes();
-        let fleet_server = Arc::new(MtlsManagementServer::new(
-            config.mtls.clone(),
-            config.telemetry.max_replay_skew_seconds,
-            Box::new(KeyedSha256Verifier::new(fleet_key)),
-            backend.clone(),
-            lockdown.clone(),
-            beacon.clone(),
-        ));
+        let fleet_server = Arc::new(
+            MtlsManagementServer::new(
+                config.mtls.clone(),
+                config.telemetry.max_replay_skew_seconds,
+                Box::new(KeyedSha256Verifier::new(fleet_key)),
+                backend.clone(),
+                lockdown.clone(),
+                beacon.clone(),
+            )
+            .with_replay_limits(
+                config.telemetry.max_replay_skew_seconds,
+                config.telemetry.max_future_skew_seconds,
+                config.telemetry.max_tracked_nonces,
+            )
+            .with_max_frame_bytes(config.service.max_frame_size_bytes as usize),
+        );
         let thaw_space: Arc<dyn ThawSpaceManager> = if mock {
             Arc::new(MockThawSpaceManager::default())
         } else {

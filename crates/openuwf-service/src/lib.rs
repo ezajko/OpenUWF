@@ -22,8 +22,8 @@ pub use lockdown::{LockdownCoordinator, StandardLockdownCoordinator};
 pub use maintenance::MaintenanceRunner;
 pub use service::OpenUwfService;
 pub use telemetry::{
-    ClientCertIdentity, KeyedSha256Verifier, MtlsManagementServer, ReplayGuard, SignatureVerifier,
-    UdpTelemetryBeacon,
+    parse_subject_cn_from_cert_der, ClientCertIdentity, KeyedSha256Verifier, MtlsManagementServer,
+    ReplayGuard, SignatureVerifier, UdpTelemetryBeacon,
 };
 pub use thaw_space::{
     MockThawSpaceManager, ThawSpaceExtent, ThawSpaceManager, ThawSpaceState, Win32ThawSpaceManager,

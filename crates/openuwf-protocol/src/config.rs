@@ -545,6 +545,23 @@ impl MtlsConfig {
     }
 }
 
+/// Default IPv4 multicast group for UDP fleet discovery beacons (Spec 10).
+pub const DEFAULT_TELEMETRY_MULTICAST_GROUP: &str = "239.255.79.85";
+/// Default UDP port for fleet discovery beacons (Spec 10).
+pub const DEFAULT_TELEMETRY_BEACON_PORT: u16 = 9876;
+/// Default tolerance for incoming signed command timestamps slightly ahead of local clock.
+pub const DEFAULT_MAX_FUTURE_SKEW_SECONDS: u64 = 5;
+/// Default maximum active replay nonces retained in memory before failing closed.
+pub const DEFAULT_MAX_TRACKED_NONCES: usize = 65_536;
+
+fn default_max_future_skew_seconds() -> u64 {
+    DEFAULT_MAX_FUTURE_SKEW_SECONDS
+}
+
+fn default_max_tracked_nonces() -> usize {
+    DEFAULT_MAX_TRACKED_NONCES
+}
+
 /// Declarative configuration for UDP Fleet Discovery & Heartbeat Telemetry (Spec 10).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TelemetryConfig {
@@ -554,17 +571,23 @@ pub struct TelemetryConfig {
     pub unicast_targets: Vec<String>,
     pub heartbeat_interval_seconds: u64,
     pub max_replay_skew_seconds: u64,
+    #[serde(default = "default_max_future_skew_seconds")]
+    pub max_future_skew_seconds: u64,
+    #[serde(default = "default_max_tracked_nonces")]
+    pub max_tracked_nonces: usize,
 }
 
 impl Default for TelemetryConfig {
     fn default() -> Self {
         Self {
             beacon_enabled: false,
-            multicast_group: String::from("239.255.79.85"),
-            beacon_port: 9876,
+            multicast_group: String::from(DEFAULT_TELEMETRY_MULTICAST_GROUP),
+            beacon_port: DEFAULT_TELEMETRY_BEACON_PORT,
             unicast_targets: Vec::new(),
             heartbeat_interval_seconds: 30,
             max_replay_skew_seconds: 60,
+            max_future_skew_seconds: DEFAULT_MAX_FUTURE_SKEW_SECONDS,
+            max_tracked_nonces: DEFAULT_MAX_TRACKED_NONCES,
         }
     }
 }
@@ -591,6 +614,16 @@ impl TelemetryConfig {
         if self.max_replay_skew_seconds < 5 {
             return Err(ConfigError::InvalidValue(
                 "telemetry.max_replay_skew_seconds must be at least 5s",
+            ));
+        }
+        if self.max_future_skew_seconds > self.max_replay_skew_seconds {
+            return Err(ConfigError::InvalidValue(
+                "telemetry.max_future_skew_seconds cannot exceed max_replay_skew_seconds",
+            ));
+        }
+        if self.max_tracked_nonces == 0 {
+            return Err(ConfigError::InvalidValue(
+                "telemetry.max_tracked_nonces must be at least 1",
             ));
         }
         Ok(())

@@ -29,6 +29,8 @@ pub struct TelemetryConfig {
     pub unicast_targets: Vec<String>,       // Optional explicit console "ip:port" targets
     pub heartbeat_interval_seconds: u64,    // Default: 30 (>= 5)
     pub max_replay_skew_seconds: u64,       // Default: 60 (>= 5)
+    pub max_future_skew_seconds: u64,       // Default: 5 (<= max_replay_skew_seconds)
+    pub max_tracked_nonces: usize,          // Default: 65536 (>= 1)
 }
 ```
 
@@ -96,9 +98,10 @@ pub struct SignedCommandEnvelope {
    - Captures live state from `WriteFilterBackend` (`get_status()`, `get_overlay_telemetry()`) and `LockdownCoordinator` (`current_state()`, `active_profile()`).
    - Serializes `FleetHeartbeatPacket` to JSON and transmits over `std::net::UdpSocket` to `unicast_targets` and/or `multicast_group:beacon_port`.
 2. **`ReplayGuard`:**
-   - Rejects any `SignedCommandEnvelope` where `|now - issued_at_utc| > max_replay_skew_seconds` or `nonce` has already been observed within the active window.
+   - Rejects any `SignedCommandEnvelope` whose age exceeds `max_replay_skew_seconds` (`now_utc - issued_at_utc > max_replay_skew_seconds`), whose future clock skew exceeds `max_future_skew_seconds` (`issued_at_utc - now_utc > max_future_skew_seconds`, preventing 2x lifetime skew expansion), whose `nonce` was already seen inside the window, or when active entries reach `max_tracked_nonces` (fail-closed DoS cap without evicting active nonces).
 3. **`MtlsManagementServer`:**
-   - Validates `MtlsConfig` and client certificate identity (`ClientCertIdentity { common_name, fingerprint_sha256 }`) against `allowed_client_common_names` **only** when `transport_mode == FleetTransportMode::Mtls` and `require_client_cert` is true (`PskAead` sessions are never blocked by `MtlsConfig::default().require_client_cert == true`).
+   - Validates `MtlsConfig` and client certificate identity (`ClientCertIdentity { common_name, fingerprint_sha256 }`) extracted via strict ASN.1 DER traversal of `Certificate -> TBSCertificate -> subject` (`OID 2.5.4.3`) against `allowed_client_common_names` **only** when `transport_mode == FleetTransportMode::Mtls` and `require_client_cert` is true (`issuer` and trailing X.509 extensions are never parsed for CN).
+   - Reads newline-delimited JSON lines on TCP and mTLS streams using bounded reads capped at `max_frame_size_bytes` (`1 MiB` default) on both server (`openuwf-service`) and client (`openuwf-ctl`).
    - Verifies envelope signature via `SignatureVerifier` (`KeyedSha256Verifier` implements **RFC 2104 HMAC-SHA256** over domain-separated canonical fields `b"OUWF-CMD-HMAC-V1" || issued_at_utc || nonce || len(signer_key_id) || signer_key_id || len(postcard(command)) || postcard(command)` and **fails closed** returning `false` whenever `secret_key` / `OUWF_FLEET_KEY` is empty).
    - Dispatches validated commands to `WriteFilterBackend` / `LockdownCoordinator` and returns `RemoteCommandResult`.
 

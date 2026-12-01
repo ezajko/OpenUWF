@@ -158,11 +158,11 @@ pub enum FleetAction {
     Status,
     #[command(about = "Listen for UDP fleet discovery beacons on the network")]
     Discover {
-        #[arg(long, default_value = "0.0.0.0:9555", help = "Local UDP bind address")]
+        #[arg(long, default_value = "0.0.0.0:9876", help = "Local UDP bind address")]
         bind: String,
         #[arg(
             long,
-            default_value = "239.255.77.88",
+            default_value = "239.255.79.85",
             help = "IPv4 multicast group to join (empty to disable)"
         )]
         multicast: String,

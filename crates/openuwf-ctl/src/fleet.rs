@@ -179,6 +179,24 @@ pub fn discover_beacons(
     Ok(nodes.into_values().collect())
 }
 
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::Result<String> {
+    let mut buf = Vec::new();
+    let cap = max_bytes.saturating_add(1) as u64;
+    let n = reader.take(cap).read_until(b'\n', &mut buf)?;
+    if n > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Response line exceeds maximum allowed frame size",
+        ));
+    }
+    String::from_utf8(buf).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Response line is not valid UTF-8",
+        )
+    })
+}
+
 /// Sends a signed command envelope as newline-delimited JSON over TCP and reads `RemoteCommandResult`.
 pub fn send_signed_envelope(
     target_addr: &str,
@@ -206,9 +224,7 @@ pub fn send_signed_envelope(
         .map_err(|e| format!("Failed to flush command stream: {e}"))?;
 
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
+    let line = read_bounded_line(&mut reader, MAX_PSK_FRAME_LEN)
         .map_err(|e| format!("Failed to read response from '{target_addr}': {e}"))?;
 
     serde_json::from_str::<RemoteCommandResult>(line.trim())
@@ -464,9 +480,7 @@ pub fn send_signed_envelope_mtls(
         .map_err(|e| format!("Failed to flush mTLS stream: {e}"))?;
 
     let mut reader = BufReader::new(tls);
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
+    let line = read_bounded_line(&mut reader, MAX_PSK_FRAME_LEN)
         .map_err(|e| format!("Failed to read mTLS response from '{target_addr}': {e}"))?;
 
     serde_json::from_str::<RemoteCommandResult>(line.trim())
