@@ -10,7 +10,7 @@
 
 | Metric | Value | Scope |
 | :--- | :---: | :--- |
-| **Total Automated Tests** | **258** | **197** user-mode (`--workspace --exclude openuwf-driver`) + **61** `openuwf-driver` |
+| **Total Automated Tests** | **260** | **199** user-mode (`--workspace --exclude openuwf-driver`) + **61** `openuwf-driver` |
 | **Production Source (`crates/*/src/`)** | **12,574 LOC** | Across all 6 workspace crates |
 | **Integration Tests (`crates/*/tests/`)** | **8,042 LOC** | Excluding inline `#[cfg(test)]` modules in `src/` |
 | **`#[cfg(windows)]` Blocks** | **7** | Verified on Windows (`windows-latest` CI / VM), not executed on Linux |

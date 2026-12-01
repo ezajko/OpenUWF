@@ -83,7 +83,7 @@ fn test_e2e_ctl_fleet_send_against_service_tcp_listener() {
     let handle = {
         let srv = server.clone();
         let st = stop.clone();
-        std::thread::spawn(move || srv.serve_on_listener(listener, &st))
+        std::thread::spawn(move || srv.serve_cleartext_loopback_for_tests(listener, &st))
     };
 
     let now = current_unix_utc();
@@ -159,7 +159,7 @@ fn test_e2e_service_tcp_negative_malformed_json_eof_and_bad_sig() {
     let handle = {
         let srv = server.clone();
         let st = stop.clone();
-        std::thread::spawn(move || srv.serve_on_listener(listener, &st))
+        std::thread::spawn(move || srv.serve_cleartext_loopback_for_tests(listener, &st))
     };
 
     // 1. Immediate EOF (empty connection) -> server must not crash or exit
@@ -409,6 +409,8 @@ fn test_e2e_expired_with_session_and_full_privileged_matrix() {
 
 #[test]
 fn test_e2e_openuwf_service_spawn_telemetry_loops_and_udp_discover() {
+    use openuwf_protocol::config::FleetTransportMode;
+
     // Reserve ephemeral UDP & TCP ports
     let udp_probe = UdpSocket::bind("127.0.0.1:0").unwrap();
     let udp_addr = udp_probe.local_addr().unwrap();
@@ -419,16 +421,17 @@ fn test_e2e_openuwf_service_spawn_telemetry_loops_and_udp_discover() {
     drop(tcp_probe);
 
     let mut cfg = OpenUwfConfig::default();
+    // Even with mtls.enabled = true, FleetTransportMode::Disabled MUST NOT bind a TCP listener
     cfg.mtls.enabled = true;
+    cfg.mtls.transport_mode = FleetTransportMode::Disabled;
     cfg.mtls.listen_address = String::from("127.0.0.1");
     cfg.mtls.listen_port = tcp_port;
-    cfg.mtls.require_client_cert = false;
     cfg.telemetry.beacon_enabled = true;
     cfg.telemetry.multicast_group.clear();
     cfg.telemetry.unicast_targets = vec![udp_addr.to_string()];
     cfg.telemetry.heartbeat_interval_seconds = 1;
 
-    let svc = OpenUwfService::new(cfg, true);
+    let svc = OpenUwfService::new(cfg.clone(), true);
 
     // Spawn discovery listener before starting service loops so the first UDP beacon is captured
     let udp_str = udp_addr.to_string();
@@ -436,7 +439,12 @@ fn test_e2e_openuwf_service_spawn_telemetry_loops_and_udp_discover() {
     std::thread::sleep(Duration::from_millis(50));
 
     let loop_handles = svc.spawn_telemetry_loops();
-    assert_eq!(loop_handles.len(), 2);
+    // Disabled mode must spawn only the UDP beacon loop (1 handle), never a cleartext TCP listener
+    assert_eq!(loop_handles.len(), 1);
+    assert!(
+        TcpStream::connect(format!("127.0.0.1:{tcp_port}")).is_err(),
+        "Disabled mode must not open TCP listener"
+    );
 
     let found = discover_handle.join().unwrap().unwrap();
     assert!(
@@ -446,6 +454,20 @@ fn test_e2e_openuwf_service_spawn_telemetry_loops_and_udp_discover() {
 
     svc.stop();
     for h in loop_handles {
+        h.join().unwrap();
+    }
+
+    // PskAead mode DOES spawn both UDP beacon + TCP listener (2 handles)
+    let tcp_probe2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp_port2 = tcp_probe2.local_addr().unwrap().port();
+    drop(tcp_probe2);
+    cfg.mtls.transport_mode = FleetTransportMode::PskAead;
+    cfg.mtls.listen_port = tcp_port2;
+    let svc2 = OpenUwfService::new(cfg, true);
+    let handles2 = svc2.spawn_telemetry_loops();
+    assert_eq!(handles2.len(), 2);
+    svc2.stop();
+    for h in handles2 {
         h.join().unwrap();
     }
 }

@@ -39,9 +39,12 @@ Defined in `crates/openuwf-protocol/src/config.rs`, extended with:
 - `psk_key_path: String` (`#[serde(default = "default_psk_key_path")]`, default `r"%ProgramData%\OpenUWF\fleet.key"`).
 
 Workflow selection:
-- **`Disabled`** (standalone kiosks & AD/WinRM labs): No TCP fleet listener is opened.
-- **`PskAead`** (non-domain / Linux-administered classrooms without PKI): Uses a single 256-bit pre-shared key (`ChaCha20-Poly1305` AEAD with 12-byte nonce and AAD `version || key_id || issued_at_utc`, via the `chacha20poly1305` crate) instead of X.509 certificates, avoiding cert-expiry lockouts on frozen disks.
-- **`Mtls`** (enterprise routed fleets with MDM/ADCS PKI): Full `rustls` mutual TLS 1.3 with X.509 client certificate verification.
+- **`Disabled`** (standalone kiosks & AD/WinRM labs): No TCP fleet listener is opened in `OpenUwfService::spawn_telemetry_loops()` (even if `mtls.enabled == true`), and `MtlsManagementServer::serve_on_listener` refuses connections without opening a cleartext channel (cleartext loopback tests must invoke explicit test-only APIs).
+- **`PskAead`** (non-domain / Linux-administered classrooms without PKI): Uses a single 256-bit pre-shared key (`ChaCha20-Poly1305` AEAD via `chacha20poly1305`) with a **96-bit CSPRNG random nonce** (`getrandom`, never predictable timestamp/counter combinations) and domain-bound authenticated header/AAD:
+  - Request frame: `[u32 total_len_le][u8 version=1][u64 issued_at_utc_le][u16 key_id_len_le][key_id (<= 256B)][12B random nonce][ciphertext + 16B tag]`
+  - Request AAD: `b"OUWF-PSK-AEAD-V1-REQ" || version || key_id_len_le || signer_key_id || issued_at_utc_le`; server rejects frames whose decrypted envelope mismatches the authenticated header `signer_key_id` or `issued_at_utc`.
+  - Response frame: `[u32 total_len_le][u8 version=1][12B random nonce][ciphertext + 16B tag]` using response AAD `b"OUWF-PSK-AEAD-V1-RES" || version || key_id_len_le || signer_key_id || issued_at_utc_le`.
+- **`Mtls`** (enterprise routed fleets with MDM/ADCS PKI): Full `rustls` mutual TLS 1.3 with X.509 client certificate verification (`require_client_cert` + `allowed_client_common_names`).
 
 ---
 
@@ -95,8 +98,8 @@ pub struct SignedCommandEnvelope {
 2. **`ReplayGuard`:**
    - Rejects any `SignedCommandEnvelope` where `|now - issued_at_utc| > max_replay_skew_seconds` or `nonce` has already been observed within the active window.
 3. **`MtlsManagementServer`:**
-   - Validates `MtlsConfig` and client certificate identity (`ClientCertIdentity { common_name, fingerprint_sha256 }`) against `allowed_client_common_names` when `require_client_cert` is true.
-   - Verifies envelope signature via `SignatureVerifier` trait (abstracted so pure-Rust `rustls` + `ed25519-dalek` plug in cleanly without coupling core state logic).
+   - Validates `MtlsConfig` and client certificate identity (`ClientCertIdentity { common_name, fingerprint_sha256 }`) against `allowed_client_common_names` **only** when `transport_mode == FleetTransportMode::Mtls` and `require_client_cert` is true (`PskAead` sessions are never blocked by `MtlsConfig::default().require_client_cert == true`).
+   - Verifies envelope signature via `SignatureVerifier` (`KeyedSha256Verifier` implements **RFC 2104 HMAC-SHA256** over domain-separated canonical fields `b"OUWF-CMD-HMAC-V1" || issued_at_utc || nonce || len(signer_key_id) || signer_key_id || len(postcard(command)) || postcard(command)` and **fails closed** returning `false` whenever `secret_key` / `OUWF_FLEET_KEY` is empty).
    - Dispatches validated commands to `WriteFilterBackend` / `LockdownCoordinator` and returns `RemoteCommandResult`.
 
 ---

@@ -37,10 +37,8 @@ Each remediation item must follow the standard workflow: **Spec → Test (TDD) �
 
 ## Batch 2 — Security, Auth, Fleet Crypto & Service Lifecycle (`openuwf-protocol`, `openuwf-service`, `openuwf-ctl`)
 
-- [ ] **A-06 (Critical): `PskAead` random 96-bit nonces (`getrandom`), domain-bound AAD, HMAC-SHA256 verifier, fail-closed `OUWF_FLEET_KEY`**
-  - *Files:* `crates/openuwf-ctl/src/fleet.rs`, `crates/openuwf-service/src/telemetry/mod.rs`, `crates/openuwf-service/src/service.rs`, `crates/openuwf-protocol/src/config.rs`, `docs/specs/10-fleet-telemetry-and-remote-management.md`
-  - *Issue:* `(nanos as u32) || seq` wraps every 4.29s and collides across CLI/service restarts; `KeyedSha256Verifier` uses prefix-SHA256 and silently defaults to `b""` if `OUWF_FLEET_KEY` is unset; `MtlsConfig::default()` (`require_client_cert: true`) rejects `PskAead`; `Disabled` opens cleartext TCP listener; `PskAead` uses static AAD instead of Spec 10 AAD.
-  - *Fix:* Use 96-bit `getrandom` nonces; reject empty fleet keys / `authorize_client` only for `Mtls`; replace prefix-SHA256 with RFC 2104 HMAC-SHA256; do not bind TCP listener in `Disabled` mode (except explicit loopback test API); align AAD with Spec 10.
+- [x] **A-06 (Critical): `PskAead` random 96-bit nonces (`getrandom`), domain-bound AAD, HMAC-SHA256 verifier, fail-closed `OUWF_FLEET_KEY`** *(Resolved via `getrandom` 96-bit nonces, versioned `key_id || issued_at_utc` AAD + REQ/RES domain separation, RFC 2104 HMAC-SHA256 verified against RFC 4231 vectors, fail-closed empty key checks, `Mtls`-scoped `authorize_client`, and `Disabled` listener suppression)*
+  - *Files:* `Cargo.toml`, `crates/openuwf-ctl/{Cargo.toml,src/fleet.rs,tests/fleet_tests.rs}`, `crates/openuwf-service/{Cargo.toml,src/telemetry/mod.rs,src/service.rs,tests/*}`, `crates/openuwf-protocol/src/config.rs`, `docs/specs/10-fleet-telemetry-and-remote-management.md`
 
 - [ ] **A-07 (Critical/High): Fix `extract_cert_identity` ASN.1 Subject CN parsing, `ReplayGuard` cap, bounded `read_line`, and CLI UDP port/multicast defaults**
   - *Files:* `crates/openuwf-service/src/telemetry/mod.rs`, `crates/openuwf-ctl/src/{cli,fleet,executor}.rs`, `crates/openuwf-protocol/src/config.rs`, `deploy/config*.toml`, `docs/admin-guide.md`

@@ -105,6 +105,7 @@ fn test_mtls_empty_cn_allowlist_and_future_skew_rejected() {
 
     let mut mtls = MtlsConfig::default();
     mtls.enabled = true;
+    mtls.transport_mode = openuwf_protocol::config::FleetTransportMode::Mtls;
     mtls.require_client_cert = true;
     mtls.allowed_client_common_names.clear(); // Empty allowlist must deny all certs
 
@@ -692,7 +693,7 @@ fn test_fleet_server_tcp_loop_and_beacon_run_loop_stop_cleanly() {
     let srv_handle = {
         let srv = server.clone();
         let st = stop.clone();
-        std::thread::spawn(move || srv.serve_on_listener(listener, &st))
+        std::thread::spawn(move || srv.serve_cleartext_loopback_for_tests(listener, &st))
     };
 
     let now = SystemTime::now()
@@ -810,4 +811,122 @@ fn test_dispatcher_enforces_session_tokens_for_privileged_requests() {
         }),
         Ok(IpcResponse::Success)
     ));
+}
+
+#[test]
+fn test_a06_fleet_hmac_fail_closed_psk_default_cert_and_disabled_drop() {
+    use openuwf_ctl::fleet::{
+        build_and_sign_envelope, send_signed_envelope, send_signed_envelope_psk,
+    };
+    use openuwf_protocol::config::{FleetTransportMode, MtlsConfig, TelemetryConfig};
+    use openuwf_protocol::telemetry::{RemoteFleetCommand, SignedCommandEnvelope};
+    use openuwf_service::backend::MockWriteFilterBackend;
+    use openuwf_service::telemetry::{
+        KeyedSha256Verifier, MtlsManagementServer, SignatureVerifier, UdpTelemetryBeacon,
+    };
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // 1. Empty key verifier must fail closed even when attacker signs with empty key
+    let empty_verifier = KeyedSha256Verifier::new(Vec::new());
+    assert!(!empty_verifier.is_configured());
+    let forged_empty = build_and_sign_envelope(
+        RemoteFleetCommand::QueryTelemetry,
+        "ops-empty",
+        b"",
+        1000,
+        1,
+    );
+    assert!(!empty_verifier.verify(&forged_empty));
+
+    // 2. PskAead must work with MtlsConfig::default() (require_client_cert = true untouched!)
+    let temp_dir = std::env::temp_dir().join(format!(
+        "openuwf_a06_psk_{}_{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::create_dir_all(&temp_dir);
+    let psk_path = temp_dir.join("fleet.key");
+    let psk = [0x44u8; 32];
+    std::fs::write(&psk_path, psk).unwrap();
+
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let coord = Arc::new(Mutex::new(make_coordinator()));
+    let beacon = Arc::new(UdpTelemetryBeacon::new(
+        TelemetryConfig::default(),
+        backend.clone(),
+        coord.clone(),
+        String::from("PSK-DEFAULT-CERT"),
+        String::from("127.0.0.1"),
+        String::from("00:11:22:33:44:77"),
+    ));
+
+    let mut psk_mtls = MtlsConfig::default();
+    assert!(psk_mtls.require_client_cert); // stays true by default
+    psk_mtls.enabled = true;
+    psk_mtls.transport_mode = FleetTransportMode::PskAead;
+    psk_mtls.psk_key_path = psk_path.to_string_lossy().into_owned();
+
+    let server = Arc::new(MtlsManagementServer::new(
+        psk_mtls,
+        60,
+        Box::new(KeyedSha256Verifier::new(b"hmac-fleet-secret".to_vec())),
+        backend.clone(),
+        coord.clone(),
+        beacon.clone(),
+    ));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let handle = {
+        let srv = server.clone();
+        let st = stop.clone();
+        std::thread::spawn(move || srv.serve_on_listener(listener, &st))
+    };
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let env: SignedCommandEnvelope = build_and_sign_envelope(
+        RemoteFleetCommand::QueryTelemetry,
+        "ops-psk",
+        b"hmac-fleet-secret",
+        now,
+        10,
+    );
+    let res = send_signed_envelope_psk(&addr.to_string(), &env, &psk, 5).unwrap();
+    assert!(res.accepted);
+    assert_eq!(res.telemetry.unwrap().hostname, "PSK-DEFAULT-CERT");
+
+    stop.store(true, Ordering::SeqCst);
+    handle.join().unwrap();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    // 3. Disabled mode on serve_on_listener must refuse/drop TCP connections instead of cleartext execution
+    let mut disabled_mtls = MtlsConfig::default();
+    disabled_mtls.enabled = true;
+    disabled_mtls.transport_mode = FleetTransportMode::Disabled;
+    let disabled_server = Arc::new(MtlsManagementServer::new(
+        disabled_mtls,
+        60,
+        Box::new(KeyedSha256Verifier::new(b"hmac-fleet-secret".to_vec())),
+        backend,
+        coord,
+        beacon,
+    ));
+    let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let stop2 = Arc::new(AtomicBool::new(false));
+    let handle2 = {
+        let srv = disabled_server.clone();
+        let st = stop2.clone();
+        std::thread::spawn(move || srv.serve_on_listener(listener2, &st))
+    };
+    assert!(send_signed_envelope(&addr2.to_string(), &env, 2).is_err());
+    stop2.store(true, Ordering::SeqCst);
+    handle2.join().unwrap();
 }

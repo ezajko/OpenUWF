@@ -177,7 +177,10 @@ impl OpenUwfService {
             handles.push(std::thread::spawn(move || beacon.run_loop(&stop)));
         }
 
-        if self.config.mtls.enabled {
+        if self.config.mtls.enabled
+            && self.config.mtls.transport_mode
+                != openuwf_protocol::config::FleetTransportMode::Disabled
+        {
             let addr = format!(
                 "{}:{}",
                 self.config.mtls.listen_address, self.config.mtls.listen_port

@@ -501,6 +501,11 @@ impl Default for MtlsConfig {
 }
 
 impl MtlsConfig {
+    /// Returns `true` only when mTLS 1.3 transport is active and client certificate verification is enabled.
+    pub fn effective_require_client_cert(&self) -> bool {
+        self.enabled && self.transport_mode == FleetTransportMode::Mtls && self.require_client_cert
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.enabled {
             if self.listen_address.trim().is_empty() {

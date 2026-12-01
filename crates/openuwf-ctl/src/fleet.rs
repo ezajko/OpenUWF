@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,10 +17,76 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::RootCertStore;
 use sha2::{Digest, Sha256};
 
-const PSK_REQ_AAD: &[u8] = b"OUWF-PSK-AEAD-V1-REQ";
-const PSK_RES_AAD: &[u8] = b"OUWF-PSK-AEAD-V1-RES";
+const PSK_FRAME_VERSION: u8 = 1;
+const MAX_PSK_KEY_ID_LEN: usize = 256;
+const PSK_REQ_DOMAIN: &[u8] = b"OUWF-PSK-AEAD-V1-REQ";
+const PSK_RES_DOMAIN: &[u8] = b"OUWF-PSK-AEAD-V1-RES";
+const CMD_HMAC_DOMAIN: &[u8] = b"OUWF-CMD-HMAC-V1";
 const MAX_PSK_FRAME_LEN: usize = 1024 * 1024;
-static PSK_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Computes standard RFC 2104 HMAC-SHA256.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK_SIZE: usize = 64;
+    let mut k0 = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let digest = Sha256::digest(key);
+        k0[..32].copy_from_slice(&digest);
+    } else {
+        k0[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5Cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= k0[i];
+        opad[i] ^= k0[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer.finalize().into()
+}
+
+fn build_envelope_hmac_payload(env: &SignedCommandEnvelope) -> Vec<u8> {
+    let cmd_bytes = postcard::to_allocvec(&env.command).unwrap_or_default();
+    let mut msg = Vec::with_capacity(
+        CMD_HMAC_DOMAIN.len() + 8 + 8 + 4 + env.signer_key_id.len() + 4 + cmd_bytes.len(),
+    );
+    msg.extend_from_slice(CMD_HMAC_DOMAIN);
+    msg.extend_from_slice(&env.issued_at_utc.to_le_bytes());
+    msg.extend_from_slice(&env.nonce.to_le_bytes());
+    msg.extend_from_slice(&(env.signer_key_id.len() as u32).to_le_bytes());
+    msg.extend_from_slice(env.signer_key_id.as_bytes());
+    msg.extend_from_slice(&(cmd_bytes.len() as u32).to_le_bytes());
+    msg.extend_from_slice(&cmd_bytes);
+    msg
+}
+
+/// Builds and signs a `SignedCommandEnvelope` using RFC 2104 HMAC-SHA256, failing if `secret_key` is empty.
+pub fn try_build_and_sign_envelope(
+    command: RemoteFleetCommand,
+    signer_key_id: &str,
+    secret_key: &[u8],
+    issued_at_utc: u64,
+    nonce: u64,
+) -> Result<SignedCommandEnvelope, String> {
+    if secret_key.is_empty() {
+        return Err(String::from(
+            "Fleet signing secret cannot be empty (fail-closed)",
+        ));
+    }
+    Ok(build_and_sign_envelope(
+        command,
+        signer_key_id,
+        secret_key,
+        issued_at_utc,
+        nonce,
+    ))
+}
 
 /// Builds and signs a `SignedCommandEnvelope` matching `KeyedSha256Verifier` on `openuwf-service`.
 pub fn build_and_sign_envelope(
@@ -38,14 +103,8 @@ pub fn build_and_sign_envelope(
         signer_key_id: signer_key_id.to_string(),
         signature_hex: String::new(),
     };
-    let cmd_bytes = postcard::to_allocvec(&env.command).unwrap_or_default();
-    let mut hasher = Sha256::new();
-    hasher.update(secret_key);
-    hasher.update(env.issued_at_utc.to_le_bytes());
-    hasher.update(env.nonce.to_le_bytes());
-    hasher.update(env.signer_key_id.as_bytes());
-    hasher.update(&cmd_bytes);
-    let digest = hasher.finalize();
+    let msg = build_envelope_hmac_payload(&env);
+    let digest = hmac_sha256(secret_key, &msg);
     let mut hex = String::with_capacity(64);
     for b in digest {
         hex.push_str(&format!("{b:02x}"));
@@ -188,43 +247,78 @@ pub fn parse_psk_key(raw: &[u8]) -> Result<[u8; 32], String> {
     Ok(key)
 }
 
-fn next_psk_nonce() -> [u8; 12] {
-    let seq = PSK_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u32;
+fn random_psk_nonce() -> Result<[u8; 12], String> {
     let mut nonce = [0u8; 12];
-    nonce[..4].copy_from_slice(&nanos.to_le_bytes());
-    nonce[4..12].copy_from_slice(&seq.to_le_bytes());
-    nonce
+    getrandom::getrandom(&mut nonce).map_err(|e| format!("CSPRNG nonce generation failed: {e}"))?;
+    Ok(nonce)
 }
 
-fn write_psk_frame(
+pub fn build_psk_aad(
+    domain: &[u8],
+    version: u8,
+    signer_key_id: &str,
+    issued_at_utc: u64,
+) -> Vec<u8> {
+    let key_id_bytes = signer_key_id.as_bytes();
+    let mut aad = Vec::with_capacity(domain.len() + 1 + 2 + key_id_bytes.len() + 8);
+    aad.extend_from_slice(domain);
+    aad.push(version);
+    aad.extend_from_slice(&(key_id_bytes.len() as u16).to_le_bytes());
+    aad.extend_from_slice(key_id_bytes);
+    aad.extend_from_slice(&issued_at_utc.to_le_bytes());
+    aad
+}
+
+fn write_psk_req_frame(
     stream: &mut TcpStream,
     psk: &[u8; 32],
-    aad: &[u8],
+    envelope: &SignedCommandEnvelope,
     plaintext: &[u8],
 ) -> Result<(), String> {
+    let key_id_bytes = envelope.signer_key_id.as_bytes();
+    if key_id_bytes.len() > MAX_PSK_KEY_ID_LEN {
+        return Err(String::from("signer_key_id exceeds 256 bytes"));
+    }
+    let aad = build_psk_aad(
+        PSK_REQ_DOMAIN,
+        PSK_FRAME_VERSION,
+        &envelope.signer_key_id,
+        envelope.issued_at_utc,
+    );
     let cipher = ChaCha20Poly1305::new(psk.into());
-    let nonce_bytes = next_psk_nonce();
+    let nonce_bytes = random_psk_nonce()?;
     let nonce = Nonce::from_slice(&nonce_bytes);
     let ct = cipher
         .encrypt(
             nonce,
             Payload {
                 msg: plaintext,
-                aad,
+                aad: &aad,
             },
         )
         .map_err(|_| String::from("ChaCha20-Poly1305 encryption failed"))?;
-    let total_len = 12usize + ct.len();
+
+    let header_len = 1 + 8 + 2 + key_id_bytes.len();
+    let total_len = header_len + 12 + ct.len();
     if total_len > MAX_PSK_FRAME_LEN {
         return Err(String::from("Encrypted PSK frame exceeds maximum size"));
     }
+
     stream
         .write_all(&(total_len as u32).to_le_bytes())
         .map_err(|e| format!("Failed to write PSK frame length: {e}"))?;
+    stream
+        .write_all(&[PSK_FRAME_VERSION])
+        .map_err(|e| format!("Failed to write PSK frame version: {e}"))?;
+    stream
+        .write_all(&envelope.issued_at_utc.to_le_bytes())
+        .map_err(|e| format!("Failed to write PSK issued_at header: {e}"))?;
+    stream
+        .write_all(&(key_id_bytes.len() as u16).to_le_bytes())
+        .map_err(|e| format!("Failed to write PSK key_id length: {e}"))?;
+    stream
+        .write_all(key_id_bytes)
+        .map_err(|e| format!("Failed to write PSK key_id: {e}"))?;
     stream
         .write_all(&nonce_bytes)
         .map_err(|e| format!("Failed to write PSK nonce: {e}"))?;
@@ -236,24 +330,34 @@ fn write_psk_frame(
         .map_err(|e| format!("Failed to flush PSK stream: {e}"))
 }
 
-fn read_psk_frame(stream: &mut TcpStream, psk: &[u8; 32], aad: &[u8]) -> Result<Vec<u8>, String> {
+fn read_psk_res_frame(
+    stream: &mut TcpStream,
+    psk: &[u8; 32],
+    signer_key_id: &str,
+    issued_at_utc: u64,
+) -> Result<Vec<u8>, String> {
     let mut len_buf = [0u8; 4];
     stream
         .read_exact(&mut len_buf)
         .map_err(|e| format!("Failed to read PSK frame length: {e}"))?;
     let total_len = u32::from_le_bytes(len_buf) as usize;
-    if !(12 + 16..=MAX_PSK_FRAME_LEN).contains(&total_len) {
+    if !(1 + 12 + 16..=MAX_PSK_FRAME_LEN).contains(&total_len) {
         return Err(format!("Invalid PSK frame length: {total_len}"));
     }
     let mut frame = vec![0u8; total_len];
     stream
         .read_exact(&mut frame)
         .map_err(|e| format!("Failed to read PSK frame payload: {e}"))?;
-    let (nonce_bytes, ct) = frame.split_at(12);
+    let version = frame[0];
+    if version != PSK_FRAME_VERSION {
+        return Err(format!("Unsupported PSK frame version: {version}"));
+    }
+    let (nonce_bytes, ct) = frame[1..].split_at(12);
+    let aad = build_psk_aad(PSK_RES_DOMAIN, version, signer_key_id, issued_at_utc);
     let cipher = ChaCha20Poly1305::new(psk.into());
     let nonce = Nonce::from_slice(nonce_bytes);
     cipher
-        .decrypt(nonce, Payload { msg: ct, aad })
+        .decrypt(nonce, Payload { msg: ct, aad: &aad })
         .map_err(|_| String::from("ChaCha20-Poly1305 authentication failed"))
 }
 
@@ -276,8 +380,13 @@ pub fn send_signed_envelope_psk(
 
     let payload =
         serde_json::to_vec(envelope).map_err(|e| format!("Failed to serialize envelope: {e}"))?;
-    write_psk_frame(&mut stream, psk, PSK_REQ_AAD, &payload)?;
-    let reply_bytes = read_psk_frame(&mut stream, psk, PSK_RES_AAD)?;
+    write_psk_req_frame(&mut stream, psk, envelope, &payload)?;
+    let reply_bytes = read_psk_res_frame(
+        &mut stream,
+        psk,
+        &envelope.signer_key_id,
+        envelope.issued_at_utc,
+    )?;
     serde_json::from_slice::<RemoteCommandResult>(&reply_bytes)
         .map_err(|e| format!("Invalid RemoteCommandResult JSON: {e}"))
 }

@@ -4,7 +4,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,10 +20,49 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::RootCertStore;
 use sha2::{Digest, Sha256};
 
-const PSK_REQ_AAD: &[u8] = b"OUWF-PSK-AEAD-V1-REQ";
-const PSK_RES_AAD: &[u8] = b"OUWF-PSK-AEAD-V1-RES";
+const PSK_FRAME_VERSION: u8 = 1;
+const MAX_PSK_KEY_ID_LEN: usize = 256;
+const PSK_REQ_DOMAIN: &[u8] = b"OUWF-PSK-AEAD-V1-REQ";
+const PSK_RES_DOMAIN: &[u8] = b"OUWF-PSK-AEAD-V1-RES";
+const CMD_HMAC_DOMAIN: &[u8] = b"OUWF-CMD-HMAC-V1";
 const MAX_PSK_FRAME_LEN: usize = 1024 * 1024;
-static SERVER_PSK_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK_SIZE: usize = 64;
+    let mut k0 = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let digest = Sha256::digest(key);
+        k0[..32].copy_from_slice(&digest);
+    } else {
+        k0[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5Cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= k0[i];
+        opad[i] ^= k0[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer.finalize().into()
+}
+
+fn build_psk_aad(domain: &[u8], version: u8, signer_key_id: &str, issued_at_utc: u64) -> Vec<u8> {
+    let key_id_bytes = signer_key_id.as_bytes();
+    let mut aad = Vec::with_capacity(domain.len() + 1 + 2 + key_id_bytes.len() + 8);
+    aad.extend_from_slice(domain);
+    aad.push(version);
+    aad.extend_from_slice(&(key_id_bytes.len() as u16).to_le_bytes());
+    aad.extend_from_slice(key_id_bytes);
+    aad.extend_from_slice(&issued_at_utc.to_le_bytes());
+    aad
+}
 
 use crate::backend::WriteFilterBackend;
 use crate::lockdown::LockdownCoordinator;
@@ -216,7 +255,9 @@ pub trait SignatureVerifier: Send + Sync {
     fn verify(&self, envelope: &SignedCommandEnvelope) -> bool;
 }
 
-/// Keyed SHA-256 signature verifier (`SHA256(shared_key || issued_at || nonce || postcard(command))`).
+/// RFC 2104 HMAC-SHA256 signature verifier over domain-separated canonical envelope fields.
+///
+/// Fails closed whenever `secret_key` is empty (`OUWF_FLEET_KEY` unset or blank).
 pub struct KeyedSha256Verifier {
     secret_key: Vec<u8>,
 }
@@ -226,19 +267,28 @@ impl KeyedSha256Verifier {
         Self { secret_key }
     }
 
+    pub fn is_configured(&self) -> bool {
+        !self.secret_key.is_empty()
+    }
+
     pub fn sign(&self, envelope: &mut SignedCommandEnvelope) {
         envelope.signature_hex = self.compute_hex(envelope);
     }
 
     fn compute_hex(&self, envelope: &SignedCommandEnvelope) -> String {
         let cmd_bytes = postcard::to_allocvec(&envelope.command).unwrap_or_default();
-        let mut hasher = Sha256::new();
-        hasher.update(&self.secret_key);
-        hasher.update(envelope.issued_at_utc.to_le_bytes());
-        hasher.update(envelope.nonce.to_le_bytes());
-        hasher.update(envelope.signer_key_id.as_bytes());
-        hasher.update(&cmd_bytes);
-        let digest = hasher.finalize();
+        let mut msg = Vec::with_capacity(
+            CMD_HMAC_DOMAIN.len() + 8 + 8 + 4 + envelope.signer_key_id.len() + 4 + cmd_bytes.len(),
+        );
+        msg.extend_from_slice(CMD_HMAC_DOMAIN);
+        msg.extend_from_slice(&envelope.issued_at_utc.to_le_bytes());
+        msg.extend_from_slice(&envelope.nonce.to_le_bytes());
+        msg.extend_from_slice(&(envelope.signer_key_id.len() as u32).to_le_bytes());
+        msg.extend_from_slice(envelope.signer_key_id.as_bytes());
+        msg.extend_from_slice(&(cmd_bytes.len() as u32).to_le_bytes());
+        msg.extend_from_slice(&cmd_bytes);
+
+        let digest = hmac_sha256(&self.secret_key, &msg);
         let mut hex = String::with_capacity(64);
         for b in digest {
             hex.push_str(&format!("{b:02x}"));
@@ -249,6 +299,9 @@ impl KeyedSha256Verifier {
 
 impl SignatureVerifier for KeyedSha256Verifier {
     fn verify(&self, envelope: &SignedCommandEnvelope) -> bool {
+        if self.secret_key.is_empty() {
+            return false;
+        }
         let expected = self.compute_hex(envelope);
         if expected.len() != envelope.signature_hex.len() {
             return false;
@@ -294,9 +347,11 @@ impl MtlsManagementServer {
         }
     }
 
-    /// Validates peer mTLS certificate identity against `allowed_client_common_names`.
+    /// Validates peer mTLS certificate identity against `allowed_client_common_names` when `Mtls` is active.
     pub fn authorize_client(&self, client: Option<&ClientCertIdentity>) -> Result<(), OuwfError> {
-        if !self.mtls_config.require_client_cert {
+        if self.mtls_config.transport_mode != FleetTransportMode::Mtls
+            || !self.mtls_config.require_client_cert
+        {
             return Ok(());
         }
         let cert = client.ok_or(OuwfError::AuthenticationFailed)?;
@@ -437,20 +492,41 @@ impl MtlsManagementServer {
             return;
         }
         let total_len = u32::from_le_bytes(len_buf) as usize;
-        if !(12 + 16..=MAX_PSK_FRAME_LEN).contains(&total_len) {
+        if !(1 + 8 + 2 + 12 + 16..=MAX_PSK_FRAME_LEN).contains(&total_len) {
             return;
         }
         let mut frame = vec![0u8; total_len];
         if stream.read_exact(&mut frame).is_err() {
             return;
         }
-        let (nonce_bytes, ct) = frame.split_at(12);
+
+        let version = frame[0];
+        if version != PSK_FRAME_VERSION {
+            return;
+        }
+        let Ok(issued_arr): Result<[u8; 8], _> = frame[1..9].try_into() else {
+            return;
+        };
+        let hdr_issued_at_utc = u64::from_le_bytes(issued_arr);
+        let Ok(key_len_arr): Result<[u8; 2], _> = frame[9..11].try_into() else {
+            return;
+        };
+        let key_id_len = u16::from_le_bytes(key_len_arr) as usize;
+        let header_end = 11 + key_id_len;
+        if key_id_len > MAX_PSK_KEY_ID_LEN || header_end + 12 + 16 > frame.len() {
+            return;
+        }
+        let Ok(hdr_key_id) = std::str::from_utf8(&frame[11..header_end]) else {
+            return;
+        };
+        let (nonce_bytes, ct) = frame[header_end..].split_at(12);
+        let req_aad = build_psk_aad(PSK_REQ_DOMAIN, version, hdr_key_id, hdr_issued_at_utc);
         let cipher = ChaCha20Poly1305::new(psk.into());
         let Ok(plaintext) = cipher.decrypt(
             Nonce::from_slice(nonce_bytes),
             Payload {
                 msg: ct,
-                aad: PSK_REQ_AAD,
+                aad: &req_aad,
             },
         ) else {
             return;
@@ -462,14 +538,26 @@ impl MtlsManagementServer {
             .as_secs();
 
         let result = match serde_json::from_slice::<SignedCommandEnvelope>(&plaintext) {
-            Ok(env) => match self.handle_envelope(None, &env, now_utc) {
-                Ok(res) => res,
-                Err(err) => RemoteCommandResult {
-                    accepted: false,
-                    message: err.to_string(),
-                    telemetry: None,
-                },
-            },
+            Ok(env) => {
+                if env.signer_key_id != hdr_key_id || env.issued_at_utc != hdr_issued_at_utc {
+                    RemoteCommandResult {
+                        accepted: false,
+                        message: String::from(
+                            "Authenticated header mismatch against SignedCommandEnvelope",
+                        ),
+                        telemetry: None,
+                    }
+                } else {
+                    match self.handle_envelope(None, &env, now_utc) {
+                        Ok(res) => res,
+                        Err(err) => RemoteCommandResult {
+                            accepted: false,
+                            message: err.to_string(),
+                            telemetry: None,
+                        },
+                    }
+                }
+            }
             Err(err) => RemoteCommandResult {
                 accepted: false,
                 message: format!("Invalid SignedCommandEnvelope JSON: {err}"),
@@ -478,24 +566,22 @@ impl MtlsManagementServer {
         };
 
         if let Ok(out_plain) = serde_json::to_vec(&result) {
-            let seq = SERVER_PSK_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos() as u32;
             let mut res_nonce = [0u8; 12];
-            res_nonce[..4].copy_from_slice(&nanos.to_le_bytes());
-            res_nonce[4..12].copy_from_slice(&seq.to_le_bytes());
+            if getrandom::getrandom(&mut res_nonce).is_err() {
+                return;
+            }
+            let res_aad = build_psk_aad(PSK_RES_DOMAIN, version, hdr_key_id, hdr_issued_at_utc);
             if let Ok(res_ct) = cipher.encrypt(
                 Nonce::from_slice(&res_nonce),
                 Payload {
                     msg: &out_plain,
-                    aad: PSK_RES_AAD,
+                    aad: &res_aad,
                 },
             ) {
-                let res_len = 12usize + res_ct.len();
+                let res_len = 1 + 12usize + res_ct.len();
                 if res_len <= MAX_PSK_FRAME_LEN {
                     let _ = stream.write_all(&(res_len as u32).to_le_bytes());
+                    let _ = stream.write_all(&[PSK_FRAME_VERSION]);
                     let _ = stream.write_all(&res_nonce);
                     let _ = stream.write_all(&res_ct);
                     let _ = stream.flush();
@@ -585,7 +671,10 @@ impl MtlsManagementServer {
                 Ok((stream, _peer)) => {
                     let _ = stream.set_nonblocking(false);
                     match self.mtls_config.transport_mode {
-                        FleetTransportMode::Disabled => self.handle_tcp_stream(stream),
+                        FleetTransportMode::Disabled => {
+                            // Fail-closed: refuse connections when transport_mode is Disabled.
+                            drop(stream);
+                        }
                         FleetTransportMode::PskAead => {
                             if let Some(ref key) = psk_key {
                                 self.handle_psk_aead_stream(stream, key);
@@ -597,6 +686,28 @@ impl MtlsManagementServer {
                             }
                         }
                     }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Explicit loopback-only cleartext test server for verifying signed JSON wire framing
+    /// without TLS/AEAD transport encryption. Never invoked by production `spawn_telemetry_loops`.
+    pub fn serve_cleartext_loopback_for_tests(
+        &self,
+        listener: TcpListener,
+        stop_signal: &AtomicBool,
+    ) {
+        let _ = listener.set_nonblocking(true);
+        while !stop_signal.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((stream, _peer)) => {
+                    let _ = stream.set_nonblocking(false);
+                    self.handle_tcp_stream(stream);
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(50));

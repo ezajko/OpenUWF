@@ -95,6 +95,7 @@ fn test_replay_guard_rejects_skew_and_duplicate_nonces() {
 fn test_mtls_management_server_auth_and_dispatch() {
     let mut mtls = MtlsConfig::default();
     mtls.enabled = true;
+    mtls.transport_mode = openuwf_protocol::config::FleetTransportMode::Mtls;
     mtls.require_client_cert = true;
     mtls.allowed_client_common_names = vec![String::from("console.university.edu")];
 
