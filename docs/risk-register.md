@@ -1,7 +1,8 @@
 # OpenUWF — Test Baseline & Risk Register
 
 **Author:** Ernedin Zajko `<ezajko@root.ba>`  
-**Baseline Commit:** `d3f8159` (`trunk`)
+**Baseline Commit:** `6d1b64e` (`trunk`)  
+**Remediation Tracker:** [Adversarial Review & Remediation Register](audit-remediation.md)
 
 ---
 
