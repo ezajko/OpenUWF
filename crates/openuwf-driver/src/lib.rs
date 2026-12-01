@@ -33,7 +33,7 @@ pub use minifilter::{MinifilterDecision, MinifilterExclusionTable};
 pub use radix::RadixTree;
 pub use radix::{
     calculate_block_extents, BlockExtent, CacheSlot, RadixError, SectorLba, SlotLocation,
-    BLOCK_SIZE, MAX_INDEXED_BLOCKS, SECTORS_PER_BLOCK, SECTOR_SIZE,
+    BLOCK_SIZE, MAX_EXTENT_SECTORS, MAX_INDEXED_BLOCKS, SECTORS_PER_BLOCK, SECTOR_SIZE,
 };
 pub use sharded_map::{KernelExSpinLock, OverlayPoolMetrics, ShardedOverlayMap};
 

@@ -13,6 +13,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 pub const BLOCK_SIZE: usize = 4096;
 pub const SECTOR_SIZE: usize = 512;
 pub const SECTORS_PER_BLOCK: u64 = (BLOCK_SIZE / SECTOR_SIZE) as u64; // 8 sectors per 4 KB block
+/// Maximum sector span permitted per single extent split (64 MiB = 16,384 4 KB blocks).
+pub const MAX_EXTENT_SECTORS: u64 = 131_072;
 
 /// Full 64-bit sparse address space supported by Arctic ART.
 pub const MAX_INDEXED_BLOCKS: u64 = u64::MAX;
@@ -79,7 +81,7 @@ pub fn calculate_block_extents(
     starting_lba: SectorLba,
     sector_count: u64,
 ) -> alloc::vec::Vec<BlockExtent> {
-    if sector_count == 0 {
+    if sector_count == 0 || sector_count > MAX_EXTENT_SECTORS {
         return alloc::vec::Vec::new();
     }
 

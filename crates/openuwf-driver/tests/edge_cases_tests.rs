@@ -186,10 +186,17 @@ fn test_minifilter_edge_cases() {
 
 #[test]
 fn test_calculate_block_extents_overflow_returns_empty() {
-    use openuwf_driver::radix::{calculate_block_extents, SectorLba};
+    use openuwf_driver::radix::{calculate_block_extents, SectorLba, MAX_EXTENT_SECTORS};
 
     assert!(calculate_block_extents(SectorLba(u64::MAX / 512), 100).is_empty());
     assert!(calculate_block_extents(SectorLba(0), u64::MAX).is_empty());
+    // Non-overflowing huge sector_count that would previously attempt multi-GB Vec::with_capacity
+    assert!(calculate_block_extents(SectorLba(0), u64::MAX / 512).is_empty());
+    assert!(calculate_block_extents(SectorLba(0), 1u64 << 40).is_empty());
+    assert!(calculate_block_extents(SectorLba(0), MAX_EXTENT_SECTORS + 1).is_empty());
+    // Exact MAX_EXTENT_SECTORS bound succeeds
+    let max_exts = calculate_block_extents(SectorLba(0), MAX_EXTENT_SECTORS);
+    assert_eq!(max_exts.len(), (MAX_EXTENT_SECTORS as usize * 512) / 4096);
 }
 
 #[test]

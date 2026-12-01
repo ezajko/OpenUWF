@@ -53,8 +53,8 @@ Each remediation item must follow the standard workflow: **Spec → Test (TDD) �
 
 ## Batch 3 — Build, CI, Fuzzing, PowerShell & Windows UI Compile Fixes
 
-- [ ] **A-10 (Critical): Fix `fuzz_ipc_framing.rs` compile failure, `fuzz_block_extents.rs` allocation abort, and add `cargo clippy` to CI**
-  - *Files:* `fuzz/fuzz_targets/{fuzz_ipc_framing,fuzz_block_extents}.rs`, `fuzz/Cargo.toml`, `.github/workflows/ci.yml`
+- [x] **A-10 (Critical): Fix `fuzz_ipc_framing.rs` compile failure, `fuzz_block_extents.rs` allocation abort, and add `cargo clippy` to CI** *(Resolved: rewrote `fuzz_ipc_framing.rs` against `decode_header`/`decode_payload`/`OUWF_IPC_FRAME_HEADER_SIZE`, bounded `calculate_block_extents` by `MAX_EXTENT_SECTORS = 131_072` (64 MiB) + updated `fuzz_block_extents.rs` to test both unbounded OOM safety and bounded splitting, added `cargo clippy` steps for user-mode workspace and `openuwf-driver` in `.github/workflows/ci.yml`, and verified with regression tests)*
+  - *Files:* `fuzz/fuzz_targets/{fuzz_ipc_framing,fuzz_block_extents}.rs`, `fuzz/Cargo.toml`, `.github/workflows/ci.yml`, `crates/openuwf-driver/src/{radix,lib}.rs`, `docs/specs/05-driver-ram-overlay-poc.md`
 
 - [ ] **A-11 (Critical): Fix `openuwf-ui/src/window.rs` `winsafe 0.0.29` compile errors under `#[cfg(windows)]` + `ActiveTab::ClassroomExam` rename**
   - *Files:* `crates/openuwf-ui/src/{window,state,main,config}.rs`, `docs/specs/04-win32-ui-winsafe.md`

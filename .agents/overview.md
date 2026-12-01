@@ -303,6 +303,13 @@
 - **Trade-off vs `argon2` crate:** Avoids adding external/native crate dependencies outside the offline `Cargo.lock` while maintaining OWASP-recommended 600,000-iteration salted key derivation and FIPS/NIST SP 800-132 compatibility; `PassphraseVerifier` scheme prefix permits adding `argon2id$` later without breaking config migration.
 - **Citations:** RFC 8018 §5.2 (`PBKDF2`), RFC 7914 §11 test vectors, NIST SP 800-132, OWASP Password Storage Cheat Sheet.
 
+---
+
+### ADR-017: Bounded Extent Splits (`MAX_EXTENT_SECTORS`) & CI Clippy/Fuzz Parity (A-10)
+- **Date:** 2026-12-01 | **Status:** Accepted
+- **Decision:** Bound single `calculate_block_extents` splits in `openuwf_driver::radix` to `MAX_EXTENT_SECTORS = 131_072` (64 MiB / 16,384 4 KB blocks max, matching safe kernel Non-Paged Pool bounds well above typical Windows storage SRB `MaximumTransferLength`), returning an empty `Vec` for non-overflowing huge counts instead of attempting multi-GB `Vec::with_capacity` allocations; update `fuzz_ipc_framing.rs` to use `decode_header`/`decode_payload` and wire `cargo clippy -- -D warnings` into `.github/workflows/ci.yml`.
+- **Rationale:** Prevents libFuzzer OOM aborts in `fuzz_block_extents.rs` and Ring 0 Non-Paged Pool exhaustion from oversized sector counts while aligning `fuzz_ipc_framing.rs` with the actual `openuwf-protocol` API.
+
 
 
 

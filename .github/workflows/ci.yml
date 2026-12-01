@@ -27,6 +27,12 @@ jobs:
       - name: Check no_std protocol crate
         run: cargo check -p openuwf-protocol --no-default-features
 
+      - name: Run Clippy lints (user-mode workspace)
+        run: cargo clippy --workspace --exclude openuwf-driver --all-targets -- -D warnings
+
+      - name: Run Clippy lints (driver crate)
+        run: cargo clippy -p openuwf-driver --all-targets -- -D warnings
+
       - name: Run user-mode workspace tests
         run: cargo test --workspace --exclude openuwf-driver
 
