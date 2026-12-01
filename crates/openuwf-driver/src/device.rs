@@ -137,7 +137,7 @@ impl VolumeFilterExtension {
                 ProtectionState::Thawed
             };
             self.thaw_reboots_remaining = sb.thaw_reboots_remaining;
-            self.next_boot_protected = sb.is_active != 0;
+            self.next_boot_protected = sb.is_active != 0 || sb.thaw_reboots_remaining == 1;
             self.boot_superblock = Some(sb);
         }
     }
@@ -457,7 +457,7 @@ impl ControlDeviceExtension {
 
         self.is_active = sb.is_active != 0;
         self.thaw_reboots_remaining = sb.thaw_reboots_remaining;
-        self.next_boot_active = sb.thaw_reboots_remaining <= 1;
+        self.next_boot_active = sb.is_active != 0 || sb.thaw_reboots_remaining == 1;
 
         for vol in &mut self.volumes {
             vol.load_superblock(*sb);

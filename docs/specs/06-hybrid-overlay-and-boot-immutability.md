@@ -239,6 +239,7 @@ pub struct OuwfSwapConfigReq {
 2. **Boot-Phase Discovery & 4K-Aligned Dual-Slot Superblock:**
    - Disk I/O must **not** be issued during `DriverEntry` or `AddDevice` (prior to `IRP_MN_START_DEVICE`). Boot-critical parameters (`next_enabled`, `thaw_reboots_remaining`, swap extent layout) are read from `HKLM\SYSTEM\CurrentControlSet\Services\openuwf\Parameters` at `SERVICE_BOOT_START`, and any raw superblock I/O executes post-`IRP_MN_START_DEVICE` using **sector-aligned (4096-byte for 4Kn)** A/B dual-slot CRC32 blocks outside the Tier 2 spillover data range.
    - `OuwfBootSuperblock::transition_reboot` increments `generation` only when `thaw_reboots_remaining > 0`. On checksum failure, fail-safe logs an error and boots safely rather than locking into an unrecoverable Frozen loop.
+   - `ControlDeviceExtension::update_superblock` and `VolumeFilterExtension::load_superblock` compute `next_boot_active = (sb.is_active != 0) || (sb.thaw_reboots_remaining == 1)` so permanently thawed superblocks (`is_active == 0 && thaw_reboots_remaining == 0`) do not erroneously report `next_boot_active == true`.
 3. **Tier 2 Swap Extents & `IOCTL_OUWF_SET_SWAP_EXTENTS`:**
    - Canonical IOCTL name is `IOCTL_OUWF_SET_SWAP_EXTENTS` (`0x807`) (superseding `ADD_SWAP_EXTENTS` typo in §2.1).
    - `FSCTL_GET_RETRIEVAL_POINTERS` yields **volume-relative LCNs**, converted to volume byte offsets (`StartingOffset`) for `LowerDeviceObject` in the volume stack. Hardcoded `[OuwfSwapExtentDescriptor; 16]` is replaced by a variable-length extent buffer.

@@ -339,26 +339,15 @@ impl OverlayCache {
             return Err(CacheError::InvalidExtent);
         }
 
-        let mut existing_buf = [0u8; BLOCK_SIZE];
-        if let Some(lookup) = self.map.lookup_copy(block_index, &mut existing_buf) {
+        if self.map.update_existing_partial(
+            block_index,
+            offset,
+            data,
+            &mut disk_reader,
+            &mut disk_writer,
+        )? {
             self.total_writes += 1;
-            match lookup {
-                Err(()) => {
-                    existing_buf[offset..offset + data.len()].copy_from_slice(data);
-                    let _ = self
-                        .map
-                        .upsert_ram_or_disk(block_index, &existing_buf, |_, _| {
-                            Ok::<(), CacheError>(())
-                        });
-                    return Ok(());
-                }
-                Ok(physical_lba) => {
-                    disk_reader(physical_lba, &mut existing_buf)?;
-                    existing_buf[offset..offset + data.len()].copy_from_slice(data);
-                    disk_writer(physical_lba, &existing_buf)?;
-                    return Ok(());
-                }
-            }
+            return Ok(());
         }
 
         // Read base data from physical volume (write_block increments total_writes)

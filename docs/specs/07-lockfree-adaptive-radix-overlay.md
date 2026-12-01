@@ -223,5 +223,7 @@ To maintain stability and adhere to our incremental delivery methodology:
    - Fixed 4 KB `Tier1` block buffers and index entries are allocated from a pre-initialized **`LOOKASIDE_LIST_EX`** (`ExInitializeLookasideListEx`, tag `'FWUO'`), avoiding `ntoskrnl` global pool lock contention and enforcing strict capacity bounds across both data blocks and index metadata.
 3. **No Unguarded Kernel SIMD:**
    - Remove `_mm_cmpeq_epi8` in Ring 0 to prevent x64 FPU/XMM state corruption.
-4. **Unified Tier 1 + Tier 2 Accounting:**
+4. **Unified Tier 1 + Tier 2 Accounting & Partial Write Atomicity:**
    - `OverlayCache` metrics track both Tier 1 RAM bytes, index metadata bytes, and Tier 2 disk swap blocks under a unified capacity budget.
+   - Partial 4 KB block overwrites of already-cached entries execute under a single exclusive shard lock via `ShardedOverlayMap::update_existing_partial`, mutating Tier 1 RAM in-place or performing read-modify-write on Tier 2 physical LBAs directly so concurrent Tier 1->Tier 2 evictions or sibling partial writes cannot silently drop updates.
+   - Full rollback (`ShardedOverlayMap::clear()`) acquires all shard exclusive locks in canonical ascending shard order across both map clearing and `DirtyRegionBitmap::clear()` while `insert()` marks dirty bits inside the shard exclusive lock, eliminating bitmap/shard torn visibility.

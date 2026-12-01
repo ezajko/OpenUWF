@@ -360,12 +360,60 @@ impl ShardedOverlayMap {
         }
     }
 
+    /// Atomically applies a partial slice update to an existing cached block under a single
+    /// exclusive shard `EX_SPIN_LOCK`, preventing Tier 1->Tier 2 eviction TOCTOU races.
+    ///
+    /// Returns `Ok(true)` if the block existed and was updated (in RAM or on Tier 2 swap),
+    /// or `Ok(false)` if the block is not currently cached.
+    pub fn update_existing_partial<R, W, E>(
+        &self,
+        block_index: u64,
+        offset: usize,
+        data: &[u8],
+        mut disk_reader: R,
+        mut disk_writer: W,
+    ) -> Result<bool, E>
+    where
+        R: FnMut(u64, &mut [u8; BLOCK_SIZE]) -> Result<(), E>,
+        W: FnMut(u64, &[u8; BLOCK_SIZE]) -> Result<(), E>,
+    {
+        let shard = self.shard_for(block_index);
+        let _guard = shard.lock.lock_exclusive();
+        // SAFETY:
+        // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap` owned by `shard`.
+        // 2. Alignment: `BTreeMap` is properly aligned.
+        // 3. Thread Synchronization: `shard.lock` is held in exclusive mode via RAII guard.
+        // 4. Memory Ownership: Mutable borrow of `existing` ends before `_guard` drops.
+        unsafe {
+            let map = &mut *shard.entries.get();
+            if let Some(existing) = map.get_mut(&block_index) {
+                match &mut existing.location {
+                    SlotLocation::Tier1Ram(ram) => {
+                        ram[offset..offset + data.len()].copy_from_slice(data);
+                        existing.is_dirty = true;
+                    }
+                    SlotLocation::Tier2Disk { physical_lba } => {
+                        let lba = *physical_lba;
+                        let mut buf = [0u8; BLOCK_SIZE];
+                        disk_reader(lba, &mut buf)?;
+                        buf[offset..offset + data.len()].copy_from_slice(data);
+                        disk_writer(lba, &buf)?;
+                        existing.is_dirty = true;
+                    }
+                }
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+    }
+
     /// Inserts a newly allocated `CacheSlot` under exclusive `EX_SPIN_LOCK`.
     pub fn insert(&self, block_index: u64, slot: CacheSlot) {
-        self.dirty_bitmap.mark_block_dirty(block_index);
         let shard = self.shard_for(block_index);
         let inserted = {
             let _guard = shard.lock.lock_exclusive();
+            self.dirty_bitmap.mark_block_dirty(block_index);
             // SAFETY:
             // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
             // 2. Alignment: `BTreeMap` is properly aligned.
@@ -497,19 +545,23 @@ impl ShardedOverlayMap {
 
     /// Discards all entries across all shards (instant reboot-to-restore rollback).
     pub fn clear(&self) {
+        let mut guards = Vec::with_capacity(self.shards.len());
         for shard in &self.shards {
-            let _guard = shard.lock.lock_exclusive();
+            let guard = shard.lock.lock_exclusive();
             // SAFETY:
             // 1. Pointer Validity: `shard.entries.get()` points to a live `BTreeMap`.
             // 2. Alignment: `BTreeMap` is properly aligned.
-            // 3. Thread Synchronization: Exclusive lock held per shard via RAII guard.
-            // 4. Memory Ownership: Clears and drops all `CacheSlot` entries cleanly.
+            // 3. Thread Synchronization: All exclusive shard guards are acquired in canonical index order
+            //    and held across both map clearing and `dirty_bitmap.clear()`.
+            // 4. Memory Ownership: Clears and drops all `CacheSlot` entries cleanly before unlocking.
             unsafe {
                 (*shard.entries.get()).clear();
             }
+            guards.push(guard);
         }
         self.dirty_bitmap.clear();
-        self.total_entries.store(0, Ordering::Relaxed);
-        self.metadata_bytes.store(0, Ordering::Relaxed);
+        self.total_entries.store(0, Ordering::Release);
+        self.metadata_bytes.store(0, Ordering::Release);
+        drop(guards);
     }
 }

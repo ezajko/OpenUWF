@@ -81,7 +81,7 @@ Validation invariants (`ThawSpaceConfig::validate()`):
   - `clear(&self)`: zeroes all `AtomicU64` words with `Ordering::Release` on `rollback()`.
 - **Fast-path in `dispatch_volume_filter` (`IrpMajorFunction::Read`):**
   - After computing `extents`, if `vol.overlay_cache.is_block_range_clean(first_block, last_block)` is `true`, immediately return `DispatchAction::PassThrough` without acquiring any `ShardedOverlayMap` spinlock.
-  - Because `mark_block_dirty` runs before/alongside `write_block` insertion and `clear()` runs only on full `rollback()`, false positives (modular aliasing) safely fall through to `ShardedOverlayMap::lookup_copy`, while false negatives are impossible.
+  - Because `mark_block_dirty` executes inside `ShardedOverlayMap::insert`'s exclusive shard lock and `ShardedOverlayMap::clear()` acquires all shard exclusive locks in canonical ascending index order across both shard clearing and `dirty_bitmap.clear()`, false positives (modular aliasing) safely fall through to `ShardedOverlayMap::lookup_copy`, while lost dirty bits / false negatives under concurrent `clear()` + `insert()` are impossible.
 
 ### 3.2 `TRIM` / `UNMAP` Reclamation & Tier 2 Swap Recycling (`crates/openuwf-driver/src/cache.rs`, `dispatch.rs`)
 - `SwapExtentTable` maintains a `free_blocks: Vec<u64>` LIFO pool alongside `next_free_virtual_block`:

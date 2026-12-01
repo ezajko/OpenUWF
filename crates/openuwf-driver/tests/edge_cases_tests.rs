@@ -1807,3 +1807,251 @@ fn test_concurrent_shared_volume_reads_without_mut() {
     assert_eq!(shared_vol.total_read_ops.load(Ordering::Relaxed), 200);
     assert!(shared_vol.overlay_cache.cache_hits() > 0);
 }
+
+#[test]
+fn test_update_superblock_permanent_thaw_vs_last_reboot() {
+    use openuwf_driver::device::{ControlDeviceExtension, VolumeFilterExtension};
+    use openuwf_protocol::ioctl::OuwfBootSuperblock;
+
+    fn make_sb(is_active: u32, thaw_reboots_remaining: u32) -> OuwfBootSuperblock {
+        let mut sb = OuwfBootSuperblock {
+            is_active,
+            thaw_reboots_remaining,
+            ..Default::default()
+        };
+        sb.update_checksum();
+        sb
+    }
+
+    let mut cdo = ControlDeviceExtension::new();
+    cdo.register_volume(VolumeFilterExtension::new(0, core::ptr::null_mut()));
+
+    // Case 1: Armed (is_active = 1, thaw_reboots_remaining = 0) -> next boot active
+    assert_eq!(cdo.update_superblock(&make_sb(1, 0)).status_code, 0);
+    assert!(cdo.is_active);
+    assert!(cdo.next_boot_active);
+    assert!(cdo.volumes[0].next_boot_protected);
+
+    // Case 2: Permanently thawed (is_active = 0, thaw_reboots_remaining = 0) -> next boot NOT active
+    assert_eq!(cdo.update_superblock(&make_sb(0, 0)).status_code, 0);
+    assert!(!cdo.is_active);
+    assert!(!cdo.next_boot_active);
+    assert!(!cdo.volumes[0].next_boot_protected);
+
+    // Case 3: Last thawed reboot (is_active = 0, thaw_reboots_remaining = 1) -> next boot re-arms
+    assert_eq!(cdo.update_superblock(&make_sb(0, 1)).status_code, 0);
+    assert!(!cdo.is_active);
+    assert!(cdo.next_boot_active);
+    assert!(cdo.volumes[0].next_boot_protected);
+
+    // Case 4: Multi-reboot thaw (is_active = 0, thaw_reboots_remaining = 2) -> next boot remains thawed
+    assert_eq!(cdo.update_superblock(&make_sb(0, 2)).status_code, 0);
+    assert!(!cdo.is_active);
+    assert!(!cdo.next_boot_active);
+    assert!(!cdo.volumes[0].next_boot_protected);
+}
+
+#[test]
+fn test_sharded_map_concurrent_clear_and_insert_no_lost_dirty_bits() {
+    use openuwf_driver::radix::{CacheSlot, BLOCK_SIZE};
+    use openuwf_driver::sharded_map::ShardedOverlayMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let map = Arc::new(ShardedOverlayMap::new(16));
+
+    for _round in 0..20 {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::new();
+        for tid in 0..4u64 {
+            let m = map.clone();
+            let s = stop.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut i = 0u64;
+                while !s.load(Ordering::Relaxed) {
+                    // Spread across all 16 shards and multiple 256-block bitmap regions
+                    let blk = (tid * 1024) + ((i % 32) * 256);
+                    m.insert(blk, CacheSlot::new_ram(&[0x3Cu8; BLOCK_SIZE]));
+                    i += 1;
+                }
+            }));
+        }
+
+        let clear_map = map.clone();
+        let clear_stop = stop.clone();
+        let clearer = std::thread::spawn(move || {
+            for _ in 0..10 {
+                clear_map.clear();
+                std::thread::yield_now();
+            }
+            clear_stop.store(true, Ordering::Relaxed);
+        });
+
+        clearer.join().unwrap();
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let mut tmp = [0u8; BLOCK_SIZE];
+        for tid in 0..4u64 {
+            for r in 0..32u64 {
+                let blk = (tid * 1024) + (r * 256);
+                if map.lookup_copy(blk, &mut tmp).is_some() {
+                    assert!(
+                        !map.is_block_range_clean(blk, blk),
+                        "dirty bitmap missing bit for live block {blk} after concurrent clear+insert"
+                    );
+                }
+            }
+        }
+        map.clear();
+    }
+}
+
+#[test]
+fn test_sharded_map_update_existing_partial_concurrent_and_tier2_eviction() {
+    use openuwf_driver::cache::{CacheError, OverlayCache};
+    use openuwf_driver::radix::{CacheSlot, SectorLba, BLOCK_SIZE};
+    use openuwf_driver::sharded_map::ShardedOverlayMap;
+    use openuwf_protocol::ioctl::{
+        OuwfSwapConfigReq, OuwfSwapExtentDescriptor, OUWF_PROTOCOL_MAGIC,
+    };
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    // Part A: Concurrent non-overlapping partial updates + concurrent Tier 1 -> Tier 2 eviction
+    // must never drop either partial write.
+    let map = Arc::new(ShardedOverlayMap::new(8));
+    map.insert(42, CacheSlot::new_ram(&[0x11u8; BLOCK_SIZE]));
+    let swap_store: Arc<Mutex<HashMap<u64, [u8; BLOCK_SIZE]>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+
+    let m_left = map.clone();
+    let s_left = swap_store.clone();
+    let t_left = std::thread::spawn(move || {
+        for pass in 0..20u8 {
+            let half = [0xA0u8.wrapping_add(pass); 2048];
+            let updated = m_left
+                .update_existing_partial(
+                    42,
+                    0,
+                    &half,
+                    |lba, dst| {
+                        let guard = s_left.lock().unwrap();
+                        *dst = *guard.get(&lba).unwrap();
+                        Ok::<(), ()>(())
+                    },
+                    |lba, src| {
+                        s_left.lock().unwrap().insert(lba, *src);
+                        Ok::<(), ()>(())
+                    },
+                )
+                .unwrap();
+            assert!(updated);
+        }
+    });
+
+    let m_right = map.clone();
+    let s_right = swap_store.clone();
+    let t_right = std::thread::spawn(move || {
+        for pass in 0..20u8 {
+            let half = [0xC0u8.wrapping_add(pass); 2048];
+            let updated = m_right
+                .update_existing_partial(
+                    42,
+                    2048,
+                    &half,
+                    |lba, dst| {
+                        let guard = s_right.lock().unwrap();
+                        *dst = *guard.get(&lba).unwrap();
+                        Ok::<(), ()>(())
+                    },
+                    |lba, src| {
+                        s_right.lock().unwrap().insert(lba, *src);
+                        Ok::<(), ()>(())
+                    },
+                )
+                .unwrap();
+            assert!(updated);
+        }
+    });
+
+    let m_evict = map.clone();
+    let s_evict = swap_store.clone();
+    let t_evict = std::thread::spawn(move || {
+        let _ = m_evict.evict_one_tier1_to_tier2(|_, data| {
+            s_evict.lock().unwrap().insert(9000, *data);
+            Ok::<u64, ()>(9000)
+        });
+    });
+
+    t_left.join().unwrap();
+    t_right.join().unwrap();
+    t_evict.join().unwrap();
+
+    let mut verify = [0u8; BLOCK_SIZE];
+    match map.lookup_copy(42, &mut verify).unwrap() {
+        Err(()) => {}
+        Ok(lba) => {
+            verify = *swap_store.lock().unwrap().get(&lba).unwrap();
+        }
+    }
+    assert_eq!(&verify[0..2048], &[0xA0u8.wrapping_add(19); 2048]);
+    assert_eq!(&verify[2048..4096], &[0xC0u8.wrapping_add(19); 2048]);
+
+    // Part B: Tier 2 partial write error in OverlayCache::write_partial propagates DiskIoFailed cleanly
+    // Note: Virtual block 0 of swap is reserved for the Boot Superblock, so provide 2 blocks (8 KB).
+    let mut cache = OverlayCache::new(0, (2 * BLOCK_SIZE) as u64, 80, 92);
+    let mut extents = [OuwfSwapExtentDescriptor::default(); 16];
+    extents[0] = OuwfSwapExtentDescriptor {
+        virtual_block_start: 0,
+        physical_lba: 5000,
+        block_count: 2,
+    };
+    cache.configure_swap(&OuwfSwapConfigReq {
+        magic: OUWF_PROTOCOL_MAGIC,
+        extent_count: 1,
+        total_swap_bytes: (2 * BLOCK_SIZE) as u64,
+        extents,
+    });
+    let tier2_disk: std::cell::RefCell<HashMap<u64, [u8; BLOCK_SIZE]>> =
+        std::cell::RefCell::new(HashMap::new());
+    cache
+        .write_block(0, &[0x33u8; BLOCK_SIZE], |lba, buf| {
+            tier2_disk.borrow_mut().insert(lba, *buf);
+            Ok(())
+        })
+        .unwrap();
+    let err = cache.write_partial(
+        0,
+        0,
+        &[0x77u8; 512],
+        |_, _| Ok(()),
+        |_lba, _buf| Err(CacheError::DiskIoFailed),
+        |lba, buf| {
+            *buf = *tier2_disk.borrow().get(&lba).unwrap();
+            Ok(())
+        },
+    );
+    assert_eq!(err, Err(CacheError::DiskIoFailed));
+    cache
+        .write_sectors(
+            SectorLba(0),
+            1,
+            &[0x88u8; 512],
+            |_, _| Ok(()),
+            |lba, buf| {
+                tier2_disk.borrow_mut().insert(lba, *buf);
+                Ok(())
+            },
+            |lba, buf| {
+                *buf = *tier2_disk.borrow().get(&lba).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+    let borrowed = tier2_disk.borrow();
+    let stored = borrowed.get(&5008).unwrap();
+    assert_eq!(&stored[0..512], &[0x88u8; 512]);
+    assert_eq!(&stored[512..BLOCK_SIZE], &[0x33u8; BLOCK_SIZE - 512]);
+}
