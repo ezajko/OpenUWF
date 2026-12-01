@@ -1111,3 +1111,76 @@ fn test_a07_replay_guard_future_skew_cap_nonce_limit_and_bounded_server_line() {
     stop.store(true, Ordering::SeqCst);
     srv_handle.join().unwrap();
 }
+
+#[test]
+fn test_a08_coordinator_release_token_config_traversal_and_auto_mount_false() {
+    use openuwf_protocol::config::{OpenUwfConfig, ProtectionMode, ThawSpaceConfig};
+    use openuwf_service::{OpenUwfService, ProfileRepository, ThawSpaceState};
+    use std::fs;
+
+    // 1. Coordinator release(auth_token) validates token when break_glass_secret is configured
+    let mut coord = make_coordinator();
+    let mut profile = LockdownProfile::default();
+    profile.session.break_glass_secret = Some(String::from("proctor-release-pin"));
+    coord.apply_profile(profile).unwrap();
+
+    assert!(matches!(
+        coord.release(None),
+        Err(LockdownError::Unauthorized)
+    ));
+    assert!(matches!(
+        coord.release(Some("wrong-pin")),
+        Err(LockdownError::Unauthorized)
+    ));
+    assert!(coord.current_state().is_locked());
+    assert!(!coord.violations().is_empty());
+    assert!(coord.release(Some("proctor-release-pin")).is_ok());
+    assert_eq!(coord.current_state(), LockdownState::Unlocked);
+
+    // 2. ProfileRepository::load_profile rejects path traversal, external files, and symlinks
+    let temp_dir = std::env::temp_dir().join(format!(
+        "openuwf_a08_profiles_{}_{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = fs::create_dir_all(&temp_dir);
+    let valid_prof = LockdownProfile::default();
+    let prof_toml = toml::to_string_pretty(&valid_prof).unwrap();
+    let valid_path = temp_dir.join("valid-exam.toml");
+    fs::write(&valid_path, &prof_toml).unwrap();
+
+    let outside_path = temp_dir.with_file_name(format!("outside_{}.toml", std::process::id()));
+    fs::write(&outside_path, &prof_toml).unwrap();
+
+    let dir_str = temp_dir.to_string_lossy().to_string();
+    assert!(ProfileRepository::load_profile(&dir_str, "valid-exam").is_ok());
+    assert!(ProfileRepository::load_profile(&dir_str, outside_path.to_str().unwrap()).is_err());
+    assert!(ProfileRepository::load_profile(&dir_str, "../escape").is_err());
+    assert!(ProfileRepository::load_profile(&dir_str, "sub/valid-exam").is_err());
+    assert!(ProfileRepository::load_profile(&dir_str, r"..\escape").is_err());
+    assert!(ProfileRepository::load_profile(&dir_str, "C:escape").is_err());
+
+    #[cfg(unix)]
+    {
+        let sym_profile = temp_dir.join("symlinked.toml");
+        std::os::unix::fs::symlink(&outside_path, &sym_profile).unwrap();
+        assert!(ProfileRepository::load_profile(&dir_str, "symlinked").is_err());
+    }
+
+    let _ = fs::remove_file(&outside_path);
+    let _ = fs::remove_dir_all(&temp_dir);
+
+    // 3. prepare_thaw_space with auto_mount == false provisions VHDX without attaching
+    let mut cfg = OpenUwfConfig::default();
+    cfg.protection_mode = ProtectionMode::DeepFreeze;
+    cfg.thaw_space = ThawSpaceConfig {
+        enabled: true,
+        drive_letter: 'T',
+        vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
+        size_mb: 1024,
+        auto_mount: false,
+    };
+    let svc = OpenUwfService::new(cfg, true);
+    let state = svc.prepare_thaw_space().unwrap();
+    assert!(matches!(state, ThawSpaceState::Detached { .. }));
+}

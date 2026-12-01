@@ -124,6 +124,9 @@ impl OpenUwfService {
         }
         self.config.thaw_space.validate()?;
         self.thaw_space.provision(&self.config.thaw_space)?;
+        if !self.config.thaw_space.auto_mount {
+            return self.thaw_space.status(&self.config.thaw_space);
+        }
         let extents = self.thaw_space.attach(&self.config.thaw_space)?;
 
         let expanded_vhdx = expand_system_path(&self.config.thaw_space.vhdx_path);

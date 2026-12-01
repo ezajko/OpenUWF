@@ -366,3 +366,34 @@ fn test_network_policy_block_blacklisted_validation() {
     net.blocked_hosts.push(String::from("chatgpt.com"));
     assert!(net.validate().is_ok());
 }
+
+#[test]
+fn test_session_policy_rejects_placeholder_and_empty_break_glass_secret() {
+    use openuwf_protocol::lockdown::SessionPolicy;
+
+    for bad in [
+        "",
+        "   ",
+        "replace_with_sha256_hex_digest",
+        "REPLACE_WITH_SHA256_HEX_DIGEST",
+        "changeme",
+        "<sha256-hex>",
+    ] {
+        let mut sess = SessionPolicy::default();
+        sess.break_glass_secret = Some(String::from(bad));
+        assert!(
+            sess.validate().is_err(),
+            "placeholder secret '{bad}' must be rejected"
+        );
+    }
+
+    for raw in [
+        include_str!("../../../deploy/profiles/academic-exam.toml"),
+        include_str!("../../../deploy/profiles/default-lab.toml"),
+        include_str!("../../../deploy/profiles/public-kiosk.toml"),
+    ] {
+        let prof: LockdownProfile = toml::from_str(raw).unwrap();
+        assert!(prof.session.break_glass_secret.is_none());
+        prof.validate().unwrap();
+    }
+}

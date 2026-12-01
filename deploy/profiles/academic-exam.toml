@@ -84,4 +84,6 @@ warning_milestones_minutes = [15, 5, 1]
 break_glass_auth = "ProctorPin"
 post_session_action = "RebootAndRestore"
 tick_interval_seconds = 5
-break_glass_secret = "replace_with_sha256_hex_digest"
+# Optional: configure a SHA-256 hex digest to enable break-glass unlock (`echo -n "<secret>" | sha256sum`).
+# Omitted by default so break-glass remains disabled out of the box.
+# break_glass_secret = ""

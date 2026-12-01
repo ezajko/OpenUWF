@@ -144,28 +144,80 @@ impl ProfileRepository {
         Ok(entries)
     }
 
-    /// Loads a `LockdownProfile` by exact file path or by `<name>.toml` inside `profiles_dir`.
+    /// Loads a `LockdownProfile` strictly from `<profiles_dir>/<name>.toml`, rejecting path traversal and symlinks.
     pub fn load_profile(
         profiles_dir: &str,
         name_or_path: &str,
     ) -> Result<LockdownProfile, OuwfError> {
-        let direct = Path::new(name_or_path);
-        let target_path = if direct.is_file() {
-            direct.to_path_buf()
-        } else {
-            let dir = PathBuf::from(expand_system_path(profiles_dir));
-            let file_name = if name_or_path.ends_with(".toml") {
-                name_or_path.to_string()
-            } else {
-                format!("{name_or_path}.toml")
-            };
-            dir.join(file_name)
-        };
+        let trimmed = name_or_path.trim();
+        if trimmed.is_empty()
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains(':')
+            || trimmed.contains('\0')
+            || trimmed.contains("..")
+        {
+            return Err(OuwfError::IpcTransport(format!(
+                "Invalid profile identifier (path traversal rejected): '{}'",
+                name_or_path
+            )));
+        }
+        let mut comps = Path::new(trimmed).components();
+        match (comps.next(), comps.next()) {
+            (Some(std::path::Component::Normal(_)), None) => {}
+            _ => {
+                return Err(OuwfError::IpcTransport(format!(
+                    "Invalid profile name '{}'",
+                    name_or_path
+                )));
+            }
+        }
 
-        let raw = fs::read_to_string(&target_path).map_err(|e| {
+        let dir = PathBuf::from(expand_system_path(profiles_dir));
+        let canon_dir = fs::canonicalize(&dir).map_err(|e| {
+            OuwfError::IpcTransport(format!(
+                "Failed to resolve profiles directory '{}': {}",
+                dir.display(),
+                e
+            ))
+        })?;
+        let file_name = if trimmed.ends_with(".toml") {
+            trimmed.to_string()
+        } else {
+            format!("{trimmed}.toml")
+        };
+        let target_path = dir.join(file_name);
+        let sym_meta = fs::symlink_metadata(&target_path).map_err(|e| {
+            OuwfError::IpcTransport(format!(
+                "Failed to inspect lockdown profile '{}': {}",
+                target_path.display(),
+                e
+            ))
+        })?;
+        if sym_meta.file_type().is_symlink() {
+            return Err(OuwfError::IpcTransport(format!(
+                "Symlink profile targets are not permitted: '{}'",
+                target_path.display()
+            )));
+        }
+        let canon_target = fs::canonicalize(&target_path).map_err(|e| {
+            OuwfError::IpcTransport(format!(
+                "Failed to canonicalize lockdown profile '{}': {}",
+                target_path.display(),
+                e
+            ))
+        })?;
+        if !canon_target.starts_with(&canon_dir) {
+            return Err(OuwfError::IpcTransport(format!(
+                "Profile '{}' resolves outside profiles_dir",
+                name_or_path
+            )));
+        }
+
+        let raw = fs::read_to_string(&canon_target).map_err(|e| {
             OuwfError::IpcTransport(format!(
                 "Failed to read lockdown profile '{}': {}",
-                target_path.display(),
+                canon_target.display(),
                 e
             ))
         })?;
@@ -173,7 +225,7 @@ impl ProfileRepository {
         let profile: LockdownProfile = toml::from_str(&raw).map_err(|e| {
             OuwfError::IpcTransport(format!(
                 "Failed to parse lockdown profile '{}': {}",
-                target_path.display(),
+                canon_target.display(),
                 e
             ))
         })?;

@@ -63,6 +63,11 @@ impl StandardLockdownCoordinator {
 
     /// Constant-time verification of a break-glass secret against a configured secret or SHA-256 hex digest.
     fn verify_break_glass_secret(configured: &str, candidate: &str) -> bool {
+        if openuwf_protocol::lockdown::session::is_placeholder_break_glass_secret(configured)
+            || candidate.trim().is_empty()
+        {
+            return false;
+        }
         let candidate_hash: [u8; 32] = Sha256::digest(candidate.as_bytes()).into();
         let expected_hash: [u8; 32] =
             if configured.len() == 64 && configured.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -226,9 +231,39 @@ impl LockdownCoordinator for StandardLockdownCoordinator {
         Ok(())
     }
 
-    fn release(&mut self, _auth_token: Option<&str>) -> Result<(), LockdownError> {
+    fn release(&mut self, auth_token: Option<&str>) -> Result<(), LockdownError> {
         let already_terminated = match &self.state {
-            LockdownState::Locked { .. } | LockdownState::BreakGlass { .. } => false,
+            LockdownState::Locked { .. } => {
+                let configured_secret = self
+                    .profile
+                    .as_ref()
+                    .and_then(|p| p.session.break_glass_secret.as_deref());
+                match configured_secret {
+                    Some(expected) => {
+                        let valid = auth_token
+                            .is_some_and(|tok| Self::verify_break_glass_secret(expected, tok));
+                        if !valid {
+                            self.violations.lock().unwrap().push(SessionViolation {
+                                timestamp_utc: Self::current_timestamp(),
+                                subdomain: String::from("Session"),
+                                target: String::from("ReleaseLockdown"),
+                                action_taken: String::from("REJECT"),
+                                details: String::from(
+                                    "Invalid or missing authorization token for profile release",
+                                ),
+                            });
+                            return Err(LockdownError::Unauthorized);
+                        }
+                    }
+                    None => {
+                        if auth_token.is_some() {
+                            return Err(LockdownError::Unauthorized);
+                        }
+                    }
+                }
+                false
+            }
+            LockdownState::BreakGlass { .. } => false,
             LockdownState::Terminating { .. } => true,
             _ => {
                 return Err(LockdownError::IllegalStateTransition {

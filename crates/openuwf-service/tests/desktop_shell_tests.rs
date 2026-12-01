@@ -122,3 +122,22 @@ fn test_desktop_shell_apply_and_clear_lifecycle() {
     assert!(!engine.query_status().is_active);
     assert!(!engine.is_hotkey_intercepted(VK_LWIN, false, false, false));
 }
+
+#[test]
+fn test_desktop_shell_blocks_ctrl_shift_esc_for_task_manager() {
+    let mut engine = Win32DesktopShellEngine::new();
+    let mut policy = DesktopPolicy::default();
+    policy.suppress_system_hotkeys = false;
+    policy.disable_task_manager = true;
+    engine.apply_policy(&policy).unwrap();
+
+    // Ctrl+Shift+Esc must be intercepted whenever disable_task_manager is true even if general hotkeys aren't suppressed
+    assert!(engine.is_hotkey_intercepted_full(VK_ESCAPE, false, true, true, false));
+    // Solo Escape remains allowed
+    assert!(!engine.is_hotkey_intercepted_full(VK_ESCAPE, false, false, false, false));
+
+    // When both disable_task_manager and suppress_system_hotkeys are false, Ctrl+Shift+Esc passes
+    policy.disable_task_manager = false;
+    engine.apply_policy(&policy).unwrap();
+    assert!(!engine.is_hotkey_intercepted_full(VK_ESCAPE, false, true, true, false));
+}

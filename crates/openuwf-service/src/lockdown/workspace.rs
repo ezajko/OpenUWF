@@ -51,17 +51,33 @@ impl DefaultWorkspaceManager {
         Ok(PathBuf::from(expanded))
     }
 
-    /// Calculates total size of all files within a directory tree.
+    fn reject_if_symlink(path: &Path) -> std::io::Result<fs::Metadata> {
+        let meta = fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "Symlink traversal refused inside workspace: '{}'",
+                    path.display()
+                ),
+            ));
+        }
+        Ok(meta)
+    }
+
+    /// Calculates total size of all files within a directory tree without following symlinks.
     pub fn calculate_dir_size(dir: &Path) -> std::io::Result<u64> {
+        let meta = Self::reject_if_symlink(dir)?;
         let mut total = 0u64;
-        if dir.is_dir() {
+        if meta.is_dir() {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
                 let path = entry.path();
-                if path.is_dir() {
+                let child_meta = Self::reject_if_symlink(&path)?;
+                if child_meta.is_dir() {
                     total += Self::calculate_dir_size(&path)?;
-                } else if path.is_file() {
-                    total += entry.metadata()?.len();
+                } else if child_meta.is_file() {
+                    total += child_meta.len();
                 }
             }
         }
@@ -76,13 +92,13 @@ impl DefaultWorkspaceManager {
 
         let mut hasher = Sha256::new();
         for file in files {
-            if let Ok(contents) = fs::read(&file) {
-                // Include relative path and file contents
-                if let Ok(rel) = file.strip_prefix(dir) {
-                    hasher.update(rel.to_string_lossy().as_bytes());
-                }
-                hasher.update(&contents);
+            Self::reject_if_symlink(&file)?;
+            let contents = fs::read(&file)?;
+            // Include relative path and file contents
+            if let Ok(rel) = file.strip_prefix(dir) {
+                hasher.update(rel.to_string_lossy().as_bytes());
             }
+            hasher.update(&contents);
         }
 
         let result = hasher.finalize();
@@ -90,13 +106,15 @@ impl DefaultWorkspaceManager {
     }
 
     fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
-        if dir.is_dir() {
+        let meta = Self::reject_if_symlink(dir)?;
+        if meta.is_dir() {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
                 let path = entry.path();
-                if path.is_dir() {
+                let child_meta = Self::reject_if_symlink(&path)?;
+                if child_meta.is_dir() {
                     Self::collect_files(&path, files)?;
-                } else if path.is_file() {
+                } else if child_meta.is_file() {
                     files.push(path);
                 }
             }
@@ -105,21 +123,25 @@ impl DefaultWorkspaceManager {
     }
 
     fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-        if src.is_dir() {
+        let src_meta = Self::reject_if_symlink(src)?;
+        if src_meta.is_dir() {
             fs::create_dir_all(dst)?;
+            Self::reject_if_symlink(dst)?;
             for entry in fs::read_dir(src)? {
                 let entry = entry?;
                 let src_path = entry.path();
+                let child_meta = Self::reject_if_symlink(&src_path)?;
                 let dst_path = dst.join(entry.file_name());
-                if src_path.is_dir() {
+                if child_meta.is_dir() {
                     Self::copy_recursive(&src_path, &dst_path)?;
-                } else {
+                } else if child_meta.is_file() {
                     fs::copy(&src_path, &dst_path)?;
                 }
             }
-        } else if src.is_file() {
+        } else if src_meta.is_file() {
             if let Some(parent) = dst.parent() {
                 fs::create_dir_all(parent)?;
+                Self::reject_if_symlink(parent)?;
             }
             fs::copy(src, dst)?;
         }
@@ -139,7 +161,7 @@ impl WorkspaceManager for DefaultWorkspaceManager {
 
         let scratchpad_path = self.resolve_scratchpad_path(policy)?;
 
-        // Ensure clean directory exists
+        // Ensure clean non-symlink directory exists
         fs::create_dir_all(&scratchpad_path).map_err(|e| {
             LockdownError::WorkspaceError(format!(
                 "Failed to create scratchpad directory '{}': {}",
@@ -147,6 +169,8 @@ impl WorkspaceManager for DefaultWorkspaceManager {
                 e
             ))
         })?;
+        Self::reject_if_symlink(&scratchpad_path)
+            .map_err(|e| LockdownError::WorkspaceError(e.to_string()))?;
 
         // Ingress / Seeding if configured
         if let Some(ref seed_source) = policy.seed_archive_source {
@@ -216,14 +240,24 @@ impl WorkspaceManager for DefaultWorkspaceManager {
         }
 
         let scratchpad_path = self.resolve_scratchpad_path(policy)?;
-        if scratchpad_path.exists() {
-            fs::remove_dir_all(&scratchpad_path).map_err(|e| {
-                LockdownError::WorkspaceError(format!(
-                    "Failed to purge scratchpad directory '{}': {}",
-                    scratchpad_path.display(),
-                    e
-                ))
-            })?;
+        if let Ok(meta) = fs::symlink_metadata(&scratchpad_path) {
+            if meta.file_type().is_symlink() {
+                fs::remove_file(&scratchpad_path).map_err(|e| {
+                    LockdownError::WorkspaceError(format!(
+                        "Failed to remove symlink scratchpad '{}': {}",
+                        scratchpad_path.display(),
+                        e
+                    ))
+                })?;
+            } else {
+                fs::remove_dir_all(&scratchpad_path).map_err(|e| {
+                    LockdownError::WorkspaceError(format!(
+                        "Failed to purge scratchpad directory '{}': {}",
+                        scratchpad_path.display(),
+                        e
+                    ))
+                })?;
+            }
         }
 
         Ok(())

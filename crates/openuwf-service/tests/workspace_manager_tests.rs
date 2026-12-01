@@ -156,3 +156,32 @@ fn test_workspace_disabled_skips_operations() {
 
     assert!(mgr.purge_scratchpad(&policy).is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn test_workspace_manager_refuses_symlinks() {
+    let temp_root = create_temp_test_dir("workspace_symlink");
+    let secret_outside = temp_root.with_file_name("outside_secret.txt");
+    fs::write(&secret_outside, b"HOST_SECRET_DO_NOT_EXFILTRATE").unwrap();
+
+    let mgr = DefaultWorkspaceManager::with_root_override(temp_root.clone());
+    let policy = WorkspacePolicy {
+        enabled: true,
+        scratchpad_path_template: String::from(r"%SystemDrive%\TestingWorkspace"),
+        seed_archive_source: None,
+        submission_endpoint: None,
+        purge_on_exit: true,
+        max_scratchpad_bytes: 10 * 1024 * 1024,
+    };
+    mgr.initialize_scratchpad(&policy).unwrap();
+
+    let link_path = temp_root.join("exfil_link.txt");
+    std::os::unix::fs::symlink(&secret_outside, &link_path).unwrap();
+
+    // Sizing and packaging must refuse symlink traversal cleanly
+    assert!(DefaultWorkspaceManager::calculate_dir_size(&temp_root).is_err());
+    assert!(mgr.package_and_submit(&policy).is_err());
+
+    let _ = fs::remove_dir_all(&temp_root);
+    let _ = fs::remove_file(&secret_outside);
+}

@@ -294,7 +294,7 @@ suppress_reboot_notifications = true   # Enforces AU NoAutoUpdate/NoAutoReboot
 duration_minutes = 90
 warning_milestones_minutes = [15, 5, 1]
 post_session_action = "RebootAndRestore"  # RebootAndRestore | MaintainCurrentState | RemainLocked
-break_glass_secret = "replace_with_sha256_hex_digest"
+# break_glass_secret = "<64-char sha256 hex digest>"  # Optional; omitted = disabled
 ```
 
 ---

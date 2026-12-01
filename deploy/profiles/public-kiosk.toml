@@ -80,4 +80,6 @@ warning_milestones_minutes = []
 break_glass_auth = "AdminPassphrase"
 post_session_action = "RebootAndRestore"
 tick_interval_seconds = 10
-break_glass_secret = "replace_with_sha256_hex_digest"
+# Optional: configure a SHA-256 hex digest to enable break-glass unlock (`echo -n "<secret>" | sha256sum`).
+# Omitted by default so break-glass remains disabled out of the box.
+# break_glass_secret = ""

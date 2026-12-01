@@ -63,8 +63,8 @@ Validation invariants (`ThawSpaceConfig::validate()`):
   - `status(&self, cfg: &ThawSpaceConfig) -> Result<ThawSpaceState, OuwfError>`
 - `OpenUwfService::prepare_thaw_space(&self)`:
   1. Validates `thaw_space` when `ProtectionMode::DeepFreeze` and `thaw_space.enabled`.
-  2. Provisions and attaches the Fixed `.vhdx` on `cfg.drive_letter`.
-  3. If the `.vhdx` backing file resides on a protected volume (e.g. `C:`), registers every returned `ThawSpaceExtent` via `WriteFilterBackend::add_passthrough_extent(host_drive, ext.starting_lba, ext.sector_count)` (`IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT`) so `T:` writes survive reboots without saturating `C:`'s CoW overlay.
+  2. Provisions the Fixed `.vhdx` via `ThawSpaceManager::provision`. If `cfg.auto_mount == false`, stops after provisioning and returns `status(&cfg)` (`ThawSpaceState::Detached`); only when `cfg.auto_mount == true` proceeds to attach and register passthrough extents:
+  3. Attaches the Fixed `.vhdx` on `cfg.drive_letter`. If the `.vhdx` backing file resides on a protected volume (e.g. `C:`), registers every returned `ThawSpaceExtent` via `WriteFilterBackend::add_passthrough_extent(host_drive, ext.starting_lba, ext.sector_count)` (`IOCTL_OUWF_ADD_PASSTHROUGH_EXTENT`) so `T:` writes survive reboots without saturating `C:`'s CoW overlay.
   4. Ensures `cfg.drive_letter` (`T:`) itself remains unprotected (`unprotect_volume`).
 - CLI (`ouwfctl thawspace <status|init|attach|detach>`): displays `ThawSpaceConfig` and validates readiness in both text and `--json` modes.
 

@@ -13,7 +13,7 @@ use openuwf_protocol::lockdown::{NetworkPolicy, TrafficFilterMode, TransportProt
 
 use super::traits::NetworkContainmentEngine;
 
-/// Well-known public DNS-over-HTTPS (DoH) and DNS-over-TLS (DoT) resolver IPs.
+/// Well-known IPv4 public DNS-over-HTTPS (DoH) and DNS-over-TLS/QUIC (DoT/DoQ) resolver IPs.
 pub const DOH_DOT_PUBLIC_RESOLVERS_V4: &[Ipv4Addr] = &[
     Ipv4Addr::new(1, 1, 1, 1),
     Ipv4Addr::new(1, 0, 0, 1),
@@ -21,6 +21,16 @@ pub const DOH_DOT_PUBLIC_RESOLVERS_V4: &[Ipv4Addr] = &[
     Ipv4Addr::new(8, 8, 4, 4),
     Ipv4Addr::new(9, 9, 9, 9),
     Ipv4Addr::new(149, 112, 112, 112),
+];
+
+/// Well-known IPv6 public DoH / DoT / DoQ resolver IPs.
+pub const DOH_DOT_PUBLIC_RESOLVERS_V6: &[Ipv6Addr] = &[
+    Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
+    Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1001),
+    Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888),
+    Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8844),
+    Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x00fe),
+    Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x0009),
 ];
 
 /// Standard lateral peer-to-peer discovery ports to drop for LAN isolation.
@@ -166,30 +176,35 @@ impl WfpNetworkContainmentEngine {
             weight: policy.wfp_sublayer_weight.saturating_add(100),
         });
 
-        // 2. Anti-Bypass Shield: Drop DoH/DoT Resolvers
+        // 2. Anti-Bypass Shield: Drop DoH/DoT/DoQ (TCP & UDP QUIC on 443/853) across IPv4 & IPv6
         if policy.block_doh_dot {
             for &resolver in DOH_DOT_PUBLIC_RESOLVERS_V4 {
-                compiled.push(CompiledFilterRule {
-                    id: self.allocate_rule_id(),
-                    name: format!("Block-DoH-{}", resolver),
-                    action: FilterAction::Block,
-                    protocol: TransportProtocol::Tcp,
-                    remote_ip: Some(IpAddr::V4(resolver)),
-                    remote_subnet_mask: Some(32),
-                    remote_port: Some(443),
-                    weight: policy.wfp_sublayer_weight.saturating_add(90),
-                });
-
-                compiled.push(CompiledFilterRule {
-                    id: self.allocate_rule_id(),
-                    name: format!("Block-DoT-{}", resolver),
-                    action: FilterAction::Block,
-                    protocol: TransportProtocol::Tcp,
-                    remote_ip: Some(IpAddr::V4(resolver)),
-                    remote_subnet_mask: Some(32),
-                    remote_port: Some(853),
-                    weight: policy.wfp_sublayer_weight.saturating_add(90),
-                });
+                for (prefix, port) in [("Block-DoH", 443), ("Block-DoT", 853)] {
+                    compiled.push(CompiledFilterRule {
+                        id: self.allocate_rule_id(),
+                        name: format!("{prefix}-{resolver}"),
+                        action: FilterAction::Block,
+                        protocol: TransportProtocol::All,
+                        remote_ip: Some(IpAddr::V4(resolver)),
+                        remote_subnet_mask: Some(32),
+                        remote_port: Some(port),
+                        weight: policy.wfp_sublayer_weight.saturating_add(90),
+                    });
+                }
+            }
+            for &resolver in DOH_DOT_PUBLIC_RESOLVERS_V6 {
+                for (prefix, port) in [("Block-DoH-V6", 443), ("Block-DoT-V6", 853)] {
+                    compiled.push(CompiledFilterRule {
+                        id: self.allocate_rule_id(),
+                        name: format!("{prefix}-{resolver}"),
+                        action: FilterAction::Block,
+                        protocol: TransportProtocol::All,
+                        remote_ip: Some(IpAddr::V6(resolver)),
+                        remote_subnet_mask: Some(128),
+                        remote_port: Some(port),
+                        weight: policy.wfp_sublayer_weight.saturating_add(90),
+                    });
+                }
             }
         }
 
@@ -225,69 +240,100 @@ impl WfpNetworkContainmentEngine {
             }
         }
 
-        // 5. Allowed Subnet Whitelisting
+        // 5. Allowed Subnet Whitelisting (strict CIDR validation, never silent skip)
+        let mut parsed_allowed_subnets = Vec::with_capacity(policy.allowed_subnets.len());
         for subnet_str in &policy.allowed_subnets {
-            if let Some((ip, mask)) = Self::parse_cidr(subnet_str) {
-                compiled.push(CompiledFilterRule {
-                    id: self.allocate_rule_id(),
-                    name: format!("Permit-Subnet-{}", subnet_str),
-                    action: FilterAction::Permit,
-                    protocol: TransportProtocol::All,
-                    remote_ip: Some(ip),
-                    remote_subnet_mask: Some(mask),
-                    remote_port: None,
-                    weight: policy.wfp_sublayer_weight.saturating_add(50),
-                });
-            }
-        }
-
-        // 6. Allowed Port Rules
-        for port_rule in &policy.allowed_port_rules {
+            let (ip, mask) = Self::parse_cidr(subnet_str).ok_or_else(|| {
+                LockdownError::InvalidProfile(format!(
+                    "Invalid CIDR in allowed_subnets: '{subnet_str}'"
+                ))
+            })?;
+            parsed_allowed_subnets.push((subnet_str.as_str(), ip, mask));
             compiled.push(CompiledFilterRule {
                 id: self.allocate_rule_id(),
-                name: format!("Permit-Port-{}-{}", port_rule.port, port_rule.description),
+                name: format!("Permit-Subnet-{}", subnet_str),
                 action: FilterAction::Permit,
-                protocol: port_rule.protocol,
-                remote_ip: None,
-                remote_subnet_mask: None,
-                remote_port: Some(port_rule.port),
-                weight: policy.wfp_sublayer_weight.saturating_add(40),
+                protocol: TransportProtocol::All,
+                remote_ip: Some(ip),
+                remote_subnet_mask: Some(mask),
+                remote_port: None,
+                weight: policy.wfp_sublayer_weight.saturating_add(50),
             });
         }
 
-        // 7. Internal DNS Servers Whitelisting
-        for dns_str in &policy.internal_dns_servers {
-            if let Ok(ip) = dns_str.parse::<IpAddr>() {
+        // 6. Allowed Port Rules
+        // In strict whitelist mode, NEVER emit wildcard remote_ip = None permit rules that bypass
+        // IP/subnet whitelisting; scope permitted ports strictly to whitelisted subnets.
+        for port_rule in &policy.allowed_port_rules {
+            if policy.mode == TrafficFilterMode::BlockAllExceptWhitelist {
+                for (subnet_str, ip, mask) in &parsed_allowed_subnets {
+                    compiled.push(CompiledFilterRule {
+                        id: self.allocate_rule_id(),
+                        name: format!(
+                            "Permit-Port-{}-{}-Subnet-{}",
+                            port_rule.port, port_rule.description, subnet_str
+                        ),
+                        action: FilterAction::Permit,
+                        protocol: port_rule.protocol,
+                        remote_ip: Some(*ip),
+                        remote_subnet_mask: Some(*mask),
+                        remote_port: Some(port_rule.port),
+                        weight: policy.wfp_sublayer_weight.saturating_add(40),
+                    });
+                }
+            } else {
                 compiled.push(CompiledFilterRule {
                     id: self.allocate_rule_id(),
-                    name: format!("Permit-InternalDNS-{}", dns_str),
+                    name: format!("Permit-Port-{}-{}", port_rule.port, port_rule.description),
                     action: FilterAction::Permit,
-                    protocol: TransportProtocol::All,
-                    remote_ip: Some(ip),
-                    remote_subnet_mask: match ip {
-                        IpAddr::V4(_) => Some(32),
-                        IpAddr::V6(_) => Some(128),
-                    },
-                    remote_port: Some(53),
-                    weight: policy.wfp_sublayer_weight.saturating_add(70),
+                    protocol: port_rule.protocol,
+                    remote_ip: None,
+                    remote_subnet_mask: None,
+                    remote_port: Some(port_rule.port),
+                    weight: policy.wfp_sublayer_weight.saturating_add(40),
                 });
             }
         }
 
-        // 7b. Blocked Subnet Rules
+        // 7. Internal DNS Servers Whitelisting (strict IP validation)
+        for dns_str in &policy.internal_dns_servers {
+            let ip = dns_str.parse::<IpAddr>().map_err(|_| {
+                LockdownError::InvalidProfile(format!(
+                    "Invalid IP address in internal_dns_servers: '{dns_str}'"
+                ))
+            })?;
+            compiled.push(CompiledFilterRule {
+                id: self.allocate_rule_id(),
+                name: format!("Permit-InternalDNS-{}", dns_str),
+                action: FilterAction::Permit,
+                protocol: TransportProtocol::All,
+                remote_ip: Some(ip),
+                remote_subnet_mask: match ip {
+                    IpAddr::V4(_) => Some(32),
+                    IpAddr::V6(_) => Some(128),
+                },
+                remote_port: Some(53),
+                weight: policy.wfp_sublayer_weight.saturating_add(70),
+            });
+        }
+
+        // 7b. Blocked Subnet Rules (strict CIDR validation, never fail-open on typos)
         for subnet_str in &policy.blocked_subnets {
-            if let Some((ip, mask)) = Self::parse_cidr(subnet_str) {
-                compiled.push(CompiledFilterRule {
-                    id: self.allocate_rule_id(),
-                    name: format!("Block-Subnet-{}", subnet_str),
-                    action: FilterAction::Block,
-                    protocol: TransportProtocol::All,
-                    remote_ip: Some(ip),
-                    remote_subnet_mask: Some(mask),
-                    remote_port: None,
-                    weight: policy.wfp_sublayer_weight.saturating_add(60),
-                });
-            }
+            let (ip, mask) = Self::parse_cidr(subnet_str).ok_or_else(|| {
+                LockdownError::InvalidProfile(format!(
+                    "Invalid CIDR in blocked_subnets: '{subnet_str}'"
+                ))
+            })?;
+            compiled.push(CompiledFilterRule {
+                id: self.allocate_rule_id(),
+                name: format!("Block-Subnet-{}", subnet_str),
+                action: FilterAction::Block,
+                protocol: TransportProtocol::All,
+                remote_ip: Some(ip),
+                remote_subnet_mask: Some(mask),
+                remote_port: None,
+                weight: policy.wfp_sublayer_weight.saturating_add(60),
+            });
         }
 
         // 7c. Blocked Port Rules
@@ -333,15 +379,22 @@ impl WfpNetworkContainmentEngine {
             ..Default::default()
         };
 
+        fn strip_scheme(raw: &str) -> &str {
+            if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("https://") {
+                &raw[8..]
+            } else if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("http://") {
+                &raw[7..]
+            } else {
+                raw
+            }
+        }
+
         let extract_domain = |raw: &str| -> Option<String> {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 return None;
             }
-            let without_scheme = trimmed
-                .strip_prefix("https://")
-                .or_else(|| trimmed.strip_prefix("http://"))
-                .unwrap_or(trimmed);
+            let without_scheme = strip_scheme(trimmed);
             let host_port = without_scheme.split('/').next().unwrap_or("");
             let host = host_port.split(':').next().unwrap_or("").trim();
             if host.is_empty() {
@@ -360,10 +413,7 @@ impl WfpNetworkContainmentEngine {
                     }
                     plan.browser_url_blocklist.push(trimmed.to_string());
                     // NRPT operates on DNS domain suffixes (only entries without URL paths)
-                    let no_scheme = trimmed
-                        .strip_prefix("https://")
-                        .or_else(|| trimmed.strip_prefix("http://"))
-                        .unwrap_or(trimmed);
+                    let no_scheme = strip_scheme(trimmed);
                     if !no_scheme.contains('/') {
                         if let Some(domain) = extract_domain(trimmed) {
                             let suffix = if domain.starts_with('.') {

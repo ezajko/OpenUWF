@@ -15,6 +15,7 @@ use super::traits::DesktopShellEngine;
 
 // Win32 Virtual Key Codes
 pub const VK_TAB: u32 = 0x09;
+pub const VK_SHIFT: u32 = 0x10;
 pub const VK_ESCAPE: u32 = 0x1B;
 pub const VK_SPACE: u32 = 0x20;
 pub const VK_SNAPSHOT: u32 = 0x2C; // Print Screen
@@ -92,11 +93,32 @@ impl Win32DesktopShellEngine {
         is_ctrl_down: bool,
         is_win_down: bool,
     ) -> bool {
+        self.is_hotkey_intercepted_full(vk_code, is_alt_down, is_ctrl_down, false, is_win_down)
+    }
+
+    /// Evaluates low-level keystroke interception including Shift modifier (`Ctrl+Shift+Esc`).
+    pub fn is_hotkey_intercepted_full(
+        &self,
+        vk_code: u32,
+        is_alt_down: bool,
+        is_ctrl_down: bool,
+        is_shift_down: bool,
+        is_win_down: bool,
+    ) -> bool {
         let policy_guard = self.policy.lock().unwrap();
         let policy = match &*policy_guard {
             Some(p) => p,
             None => return false,
         };
+
+        // Ctrl + Shift + Esc (Direct Task Manager launch) blocked whenever hotkeys OR task manager are restricted
+        if vk_code == VK_ESCAPE
+            && is_ctrl_down
+            && is_shift_down
+            && (policy.suppress_system_hotkeys || policy.disable_task_manager)
+        {
+            return true;
+        }
 
         if !policy.suppress_system_hotkeys {
             return false;

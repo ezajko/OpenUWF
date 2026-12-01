@@ -284,3 +284,94 @@ fn test_wfp_host_policy_normalization_dedup_and_allow_all() {
     assert!(empty_plan.browser_url_blocklist.is_empty());
     assert!(!empty_plan.disable_browser_doh);
 }
+
+#[test]
+fn test_a08_wfp_whitelist_port_scoping_ipv6_quic_doh_and_strict_cidr() {
+    use openuwf_protocol::error::LockdownError;
+    use openuwf_service::lockdown::wfp::DOH_DOT_PUBLIC_RESOLVERS_V6;
+
+    let engine = WfpNetworkContainmentEngine::new();
+    let policy = NetworkPolicy {
+        mode: TrafficFilterMode::BlockAllExceptWhitelist,
+        allowed_hosts: vec![String::from("lms.university.edu")],
+        allowed_subnets: vec![String::from("10.20.0.0/16")],
+        allowed_port_rules: vec![PortRule {
+            protocol: TransportProtocol::Tcp,
+            port: 443,
+            description: String::from("HTTPS"),
+        }],
+        block_doh_dot: true,
+        isolate_lan: true,
+        block_vpn: true,
+        internal_dns_servers: vec![String::from("10.20.0.2")],
+        ..Default::default()
+    };
+
+    let rules = engine.compile_rules(&policy).unwrap();
+
+    // 1. Strict whitelist MUST NOT emit any wildcard remote_ip = None Permit rules (closes 443 bypass)
+    assert!(
+        !rules
+            .iter()
+            .any(|r| r.action == FilterAction::Permit && r.remote_ip.is_none()),
+        "BlockAllExceptWhitelist must never emit wildcard Permit rules without remote_ip"
+    );
+    assert!(rules.iter().any(|r| {
+        r.action == FilterAction::Permit
+            && r.remote_port == Some(443)
+            && r.remote_ip == Some(IpAddr::V4(Ipv4Addr::new(10, 20, 0, 0)))
+    }));
+
+    // 2. DoH/DoT/DoQ rules cover TransportProtocol::All (TCP + UDP/QUIC) and IPv6 resolvers
+    assert!(rules.iter().any(|r| {
+        r.action == FilterAction::Block
+            && r.remote_port == Some(443)
+            && r.protocol == TransportProtocol::All
+            && r.remote_ip == Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)))
+    }));
+    for &v6 in DOH_DOT_PUBLIC_RESOLVERS_V6 {
+        assert!(rules.iter().any(|r| {
+            r.action == FilterAction::Block
+                && r.remote_port == Some(443)
+                && r.protocol == TransportProtocol::All
+                && r.remote_ip == Some(IpAddr::V6(v6))
+        }));
+    }
+
+    // 3. Invalid CIDRs / internal DNS IPs must fail closed (InvalidProfile), never silently skip
+    let mut bad_allowed = policy.clone();
+    bad_allowed.allowed_subnets = vec![String::from("10.0.0.999/24")];
+    assert!(matches!(
+        engine.compile_rules(&bad_allowed),
+        Err(LockdownError::InvalidProfile(_))
+    ));
+
+    let bad_blocked = NetworkPolicy {
+        mode: TrafficFilterMode::BlockBlacklisted,
+        blocked_subnets: vec![String::from("not-a-cidr")],
+        ..Default::default()
+    };
+    assert!(matches!(
+        engine.compile_rules(&bad_blocked),
+        Err(LockdownError::InvalidProfile(_))
+    ));
+
+    let mut bad_dns = policy.clone();
+    bad_dns.internal_dns_servers = vec![String::from("bad-ip")];
+    assert!(matches!(
+        engine.compile_rules(&bad_dns),
+        Err(LockdownError::InvalidProfile(_))
+    ));
+
+    // 4. Case-insensitive HTTPS scheme stripping for NRPT blocked suffixes
+    let upper_scheme = NetworkPolicy {
+        mode: TrafficFilterMode::BlockBlacklisted,
+        blocked_hosts: vec![String::from("HTTPS://CHEAT.EXAMPLE.COM")],
+        ..Default::default()
+    };
+    let host_plan = WfpNetworkContainmentEngine::compile_host_policies(&upper_scheme);
+    assert_eq!(
+        host_plan.nrpt_blocked_suffixes,
+        vec![String::from(".cheat.example.com")]
+    );
+}
