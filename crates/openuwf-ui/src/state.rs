@@ -93,15 +93,34 @@ impl UiController {
         }
     }
 
+    fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, UiState>, OuwfError> {
+        self.state
+            .lock()
+            .map_err(|_| OuwfError::IpcTransport(String::from("UI state mutex poisoned")))
+    }
+
+    fn lock_session_with_error(&self, message: Option<String>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.lock();
+            if let Some(msg) = message {
+                state.set_error(msg);
+            }
+        }
+    }
+
+    fn record_error_message(&self, message: String) {
+        if let Ok(mut state) = self.state.lock() {
+            state.set_error(message);
+        }
+    }
+
     pub fn login(
         &self,
         passphrase: &str,
         transport: &mut dyn IpcTransport,
     ) -> Result<(), OuwfError> {
         if passphrase.is_empty() {
-            let mut state = self.state.lock().unwrap();
-            state.lock();
-            state.set_error(String::from("Passphrase cannot be empty"));
+            self.lock_session_with_error(Some(String::from("Passphrase cannot be empty")));
             return Err(OuwfError::AuthenticationFailed);
         }
 
@@ -113,30 +132,23 @@ impl UiController {
                     iterations,
                 }) => (challenge_nonce, salt, iterations),
                 Ok(IpcResponse::Error { message, .. }) => {
-                    let mut state = self.state.lock().unwrap();
-                    state.lock();
-                    state.set_error(message);
+                    self.lock_session_with_error(Some(message));
                     return Err(OuwfError::AuthenticationFailed);
                 }
                 Ok(_) => {
-                    let mut state = self.state.lock().unwrap();
-                    state.lock();
+                    self.lock_session_with_error(None);
                     return Err(OuwfError::AuthenticationFailed);
                 }
                 Err(e) => {
-                    let mut state = self.state.lock().unwrap();
-                    state.lock();
-                    state.set_error(e.to_string());
+                    self.lock_session_with_error(Some(e.to_string()));
                     return Err(e);
                 }
             };
 
         if iterations < MIN_PBKDF2_ITERATIONS {
-            let mut state = self.state.lock().unwrap();
-            state.lock();
-            state.set_error(String::from(
+            self.lock_session_with_error(Some(String::from(
                 "Service returned insecure PBKDF2 iteration count",
-            ));
+            )));
             return Err(OuwfError::AuthenticationFailed);
         }
 
@@ -146,25 +158,20 @@ impl UiController {
             response_mac,
         }) {
             Ok(IpcResponse::Authenticated { session_token, .. }) => {
-                let mut state = self.state.lock().unwrap();
+                let mut state = self.lock_state()?;
                 state.unlock(session_token);
                 Ok(())
             }
             Ok(IpcResponse::Error { message, .. }) => {
-                let mut state = self.state.lock().unwrap();
-                state.lock();
-                state.set_error(message);
+                self.lock_session_with_error(Some(message));
                 Err(OuwfError::AuthenticationFailed)
             }
             Ok(_) => {
-                let mut state = self.state.lock().unwrap();
-                state.lock();
+                self.lock_session_with_error(None);
                 Err(OuwfError::AuthenticationFailed)
             }
             Err(e) => {
-                let mut state = self.state.lock().unwrap();
-                state.lock();
-                state.set_error(e.to_string());
+                self.lock_session_with_error(Some(e.to_string()));
                 Err(e)
             }
         }
@@ -176,13 +183,12 @@ impl UiController {
     ) -> Result<FilterStatusDto, OuwfError> {
         match transport.transact(&IpcRequest::GetStatus)? {
             IpcResponse::Status(status) => {
-                let mut state = self.state.lock().unwrap();
+                let mut state = self.lock_state()?;
                 state.status = Some(status.clone());
                 Ok(status)
             }
             IpcResponse::Error { message, .. } => {
-                let mut state = self.state.lock().unwrap();
-                state.set_error(message.clone());
+                self.record_error_message(message.clone());
                 Err(OuwfError::IpcTransport(message))
             }
             _ => Err(OuwfError::IpcTransport("Invalid response".into())),
@@ -195,28 +201,27 @@ impl UiController {
     ) -> Result<OverlayTelemetryDto, OuwfError> {
         match transport.transact(&IpcRequest::GetOverlayTelemetry)? {
             IpcResponse::OverlayTelemetry(telemetry) => {
-                let mut state = self.state.lock().unwrap();
+                let mut state = self.lock_state()?;
                 state.telemetry = Some(telemetry.clone());
                 Ok(telemetry)
             }
             IpcResponse::Error { message, .. } => {
-                let mut state = self.state.lock().unwrap();
-                state.set_error(message.clone());
+                self.record_error_message(message.clone());
                 Err(OuwfError::IpcTransport(message))
             }
             _ => Err(OuwfError::IpcTransport("Invalid response".into())),
         }
     }
 
-    fn wrap_privileged(&self, req: IpcRequest) -> IpcRequest {
-        let token = self.state.lock().unwrap().session_token;
-        match token {
+    fn wrap_privileged(&self, req: IpcRequest) -> Result<IpcRequest, OuwfError> {
+        let token = self.lock_state()?.session_token;
+        Ok(match token {
             Some(session_token) if req.is_privileged() => IpcRequest::WithSession {
                 session_token,
                 request: Box::new(req),
             },
             _ => req,
-        }
+        })
     }
 
     pub fn set_protection(
@@ -225,15 +230,14 @@ impl UiController {
         immediate: bool,
         transport: &mut dyn IpcTransport,
     ) -> Result<(), OuwfError> {
-        let req = self.wrap_privileged(IpcRequest::SetProtection { enable, immediate });
+        let req = self.wrap_privileged(IpcRequest::SetProtection { enable, immediate })?;
         match transport.transact(&req)? {
             IpcResponse::Success => {
                 self.refresh_status(transport)?;
                 Ok(())
             }
             IpcResponse::Error { message, .. } => {
-                let mut state = self.state.lock().unwrap();
-                state.set_error(message.clone());
+                self.record_error_message(message.clone());
                 Err(OuwfError::IpcTransport(message))
             }
             _ => Err(OuwfError::IpcTransport("Invalid response".into())),
@@ -245,15 +249,14 @@ impl UiController {
         count: u32,
         transport: &mut dyn IpcTransport,
     ) -> Result<(), OuwfError> {
-        let req = self.wrap_privileged(IpcRequest::ThawForReboots { count });
+        let req = self.wrap_privileged(IpcRequest::ThawForReboots { count })?;
         match transport.transact(&req)? {
             IpcResponse::Success => {
                 self.refresh_status(transport)?;
                 Ok(())
             }
             IpcResponse::Error { message, .. } => {
-                let mut state = self.state.lock().unwrap();
-                state.set_error(message.clone());
+                self.record_error_message(message.clone());
                 Err(OuwfError::IpcTransport(message))
             }
             _ => Err(OuwfError::IpcTransport("Invalid response".into())),
@@ -267,12 +270,11 @@ impl UiController {
     ) -> Result<(), OuwfError> {
         let req = self.wrap_privileged(IpcRequest::CommitFile {
             file_path: path.to_string(),
-        });
+        })?;
         match transport.transact(&req)? {
             IpcResponse::Success => Ok(()),
             IpcResponse::Error { message, .. } => {
-                let mut state = self.state.lock().unwrap();
-                state.set_error(message.clone());
+                self.record_error_message(message.clone());
                 Err(OuwfError::IpcTransport(message))
             }
             _ => Err(OuwfError::IpcTransport("Invalid response".into())),

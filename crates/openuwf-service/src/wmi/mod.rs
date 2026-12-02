@@ -227,7 +227,11 @@ impl OpenUwfWmiDispatcher {
                     for part in key.split(',') {
                         let part = part.trim();
                         if let Some(val) = part.strip_prefix("CurrentSession=") {
-                            sess = val.trim().parse::<bool>().ok();
+                            let parsed = val
+                                .trim()
+                                .parse::<bool>()
+                                .map_err(|_| WBEM_E_INVALID_PARAMETER)?;
+                            sess = Some(parsed);
                         } else if let Some(val) = part.strip_prefix("DriveLetter=") {
                             drive = val.trim().trim_matches('"').to_ascii_uppercase();
                         }
@@ -309,6 +313,11 @@ impl OpenUwfWmiDispatcher {
                             let _ = self.backend.remove_exclusion(&path);
                         }
                     }
+                    if let Ok(status) = self.backend.get_status() {
+                        for vol in status.volumes.into_iter().filter(|v| v.is_protected) {
+                            let _ = self.backend.unprotect_volume(vol.drive_letter);
+                        }
+                    }
                     let defaults = openuwf_protocol::OverlayConfig::default();
                     self.backend
                         .set_overlay_thresholds(
@@ -349,7 +358,9 @@ impl OpenUwfWmiDispatcher {
                         Some(WmiValue::String(s)) => s,
                         _ => return Err(WBEM_E_INVALID_PARAMETER),
                     };
-                    self.backend.commit_file(path).map_err(|_| WBEM_E_FAILED)?;
+                    self.backend
+                        .commit_file_deletion(path)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "AddExclusion" => {
@@ -423,22 +434,13 @@ impl OpenUwfWmiDispatcher {
                         Some(WmiValue::String(s)) => s,
                         _ => return Err(WBEM_E_INVALID_PARAMETER),
                     };
-
-                    let profile = if let Ok(p) = toml::from_str::<LockdownProfile>(payload) {
-                        p
-                    } else {
-                        let mut p = LockdownProfile::default();
-                        p.name = payload.clone();
-                        p
-                    };
-
-                    if let Some(ref coord) = self.lockdown {
-                        coord
-                            .lock()
-                            .map_err(|_| WBEM_E_FAILED)?
-                            .apply_profile(profile)
-                            .map_err(|_| WBEM_E_FAILED)?;
-                    }
+                    let profile = self.parse_lockdown_payload(payload)?;
+                    let coord = self.lockdown.as_ref().ok_or(WBEM_E_FAILED)?;
+                    coord
+                        .lock()
+                        .map_err(|_| WBEM_E_FAILED)?
+                        .apply_profile(profile)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "ReleaseLockdown" => {
@@ -446,13 +448,12 @@ impl OpenUwfWmiDispatcher {
                         Some(WmiValue::String(s)) => Some(s.as_str()),
                         _ => None,
                     };
-                    if let Some(ref coord) = self.lockdown {
-                        coord
-                            .lock()
-                            .map_err(|_| WBEM_E_FAILED)?
-                            .release(token)
-                            .map_err(|_| WBEM_E_FAILED)?;
-                    }
+                    let coord = self.lockdown.as_ref().ok_or(WBEM_E_FAILED)?;
+                    coord
+                        .lock()
+                        .map_err(|_| WBEM_E_FAILED)?
+                        .release(token)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "BreakGlass" => {
@@ -460,13 +461,12 @@ impl OpenUwfWmiDispatcher {
                         Some(WmiValue::String(s)) => s,
                         _ => return Err(WBEM_E_INVALID_PARAMETER),
                     };
-                    if let Some(ref coord) = self.lockdown {
-                        coord
-                            .lock()
-                            .map_err(|_| WBEM_E_FAILED)?
-                            .break_glass(secret)
-                            .map_err(|_| WBEM_E_FAILED)?;
-                    }
+                    let coord = self.lockdown.as_ref().ok_or(WBEM_E_FAILED)?;
+                    coord
+                        .lock()
+                        .map_err(|_| WBEM_E_FAILED)?
+                        .break_glass(secret)
+                        .map_err(|_| WBEM_E_FAILED)?;
                     Ok(WmiMethodResult::success())
                 }
                 "CheckReadiness" => {
@@ -474,14 +474,7 @@ impl OpenUwfWmiDispatcher {
                         Some(WmiValue::String(s)) => s,
                         _ => return Err(WBEM_E_INVALID_PARAMETER),
                     };
-
-                    let profile = if let Ok(p) = toml::from_str::<LockdownProfile>(payload) {
-                        p
-                    } else {
-                        let mut p = LockdownProfile::default();
-                        p.name = payload.clone();
-                        p
-                    };
+                    let profile = self.parse_lockdown_payload(payload)?;
 
                     let report = if let Some(ref coord) = self.lockdown {
                         coord
@@ -510,11 +503,43 @@ impl OpenUwfWmiDispatcher {
         }
     }
 
+    fn parse_lockdown_payload(&self, payload: &str) -> Result<LockdownProfile, u32> {
+        let trimmed = payload.trim();
+        if trimmed.is_empty() {
+            return Err(WBEM_E_INVALID_PARAMETER);
+        }
+        if trimmed.starts_with('{') {
+            return serde_json::from_str::<LockdownProfile>(trimmed)
+                .map_err(|_| WBEM_E_INVALID_PARAMETER);
+        }
+        if trimmed.contains('=') || trimmed.contains('\n') || trimmed.starts_with('[') {
+            return toml::from_str::<LockdownProfile>(trimmed)
+                .map_err(|_| WBEM_E_INVALID_PARAMETER);
+        }
+        if let Ok(repo_profile) = crate::config_store::ProfileRepository::load_profile(
+            &self.config.service.profiles_dir,
+            trimmed,
+        ) {
+            return Ok(repo_profile);
+        }
+        Ok(LockdownProfile {
+            name: trimmed.to_string(),
+            ..LockdownProfile::default()
+        })
+    }
+
     fn extract_drive_letter(&self, params: &HashMap<String, WmiValue>) -> Result<char, u32> {
         match params.get("DriveLetter") {
             Some(WmiValue::String(s)) => {
-                let c = s.chars().next().ok_or(WBEM_E_INVALID_PARAMETER)?;
-                if !c.is_ascii_alphabetic() {
+                let trimmed = s.trim();
+                let mut chars = trimmed.chars();
+                let c = chars.next().ok_or(WBEM_E_INVALID_PARAMETER)?;
+                let valid_rest = match chars.next() {
+                    None => true,
+                    Some(':') => chars.next().is_none(),
+                    _ => false,
+                };
+                if !valid_rest || !c.is_ascii_alphabetic() {
                     return Err(WBEM_E_INVALID_PARAMETER);
                 }
                 Ok(c.to_ascii_uppercase())

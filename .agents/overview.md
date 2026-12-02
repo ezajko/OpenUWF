@@ -330,6 +330,13 @@
 - **Decision:** Reconcile Specs 01, 02, 04, 06, 08, 09, and 10 with the verified host/mock Rust codebase (exact struct fields, defaults, discriminants, IOCTL layouts, IPC/WMI/lockdown/fleet contracts) and label unimplemented Windows/WDK FFI integrations explicitly as `[Deferred: Batch 5 / R-03]` or `[Deferred: Batch 5 / R-04]` (with remaining WMI cleanups tracked under `A-15`).
 - **Rationale:** Satisfies Specification Invariant #4 ("Ground Truth Principle") by eliminating stale design drafts (`ExamConfig`, `SetExamMode`, `IpcResponse::LockdownApplied`, 4K A/B superblock claims) from normative specs.
 
+---
+
+### ADR-021: Zero User-Mode Panic Unwraps & WMI Dispatcher Parity Cleanup (A-15)
+- **Date:** 2026-12-02 | **Status:** Accepted
+- **Decision:** Eliminate all 99 production `.unwrap()` calls across `openuwf-service` (`dispatcher.rs`, `backend/mod.rs`, `lockdown/*.rs`) and `openuwf-ui` (`state.rs`) using typed mutex/RwLock error mappers (`lock_state`, `read_guard`/`write_guard`, `lock_checked`) for `Result`-returning security paths and `lock_unpoisoned` for non-fallible status/telemetry accessors, confirming zero `.unwrap()` / `.expect()` across all 4 user-mode crates (`openuwf-protocol`, `openuwf-service`, `openuwf-ctl`, `openuwf-ui`). Simultaneously close remaining `OpenUwfWmiDispatcher` contract gaps in `docs/specs/08-decoupled-wmi-provider.md`, `backend/mod.rs`, and `wmi/mod.rs`: unprotect all volumes in `UWF_Filter.ResetSettings`, dispatch `UWF_Volume.CommitFileDeletion` via `WriteFilterBackend::commit_file_deletion`, fail closed with `WBEM_E_FAILED` when `OpenUWF_Lockdown` methods lack an attached coordinator, parse JSON/TOML/`ProfileRepository`/named profile payloads cleanly while rejecting malformed JSON/TOML, and enforce strict boolean `CurrentSession=` and `"X"` / `"X:"` `DriveLetter` parsing.
+- **Rationale:** Eliminates lock-poisoning crash vectors in privileged Session 0 service and Session 1 UI controllers and brings `OpenUwfWmiDispatcher` into full parity with `mof/openuwf.mof` and Spec 08 prior to Batch 5 Windows/WDK integration.
+
 
 
 

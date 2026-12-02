@@ -1,7 +1,7 @@
 # OpenUWF — Test Baseline & Risk Register
 
 **Author:** Ernedin Zajko `<ezajko@root.ba>`  
-**Baseline Commit:** `dd7d1a1` (`trunk`, synchronized for `A-14`)  
+**Baseline Commit:** `1e9356c` (`trunk`, synchronized for `A-15`)  
 **Remediation Tracker:** [Adversarial Review & Remediation Register](audit-remediation.md)
 
 ---
@@ -10,17 +10,17 @@
 
 | Metric | Value | Scope |
 | :--- | :---: | :--- |
-| **Total Automated Tests** | **274** | **213** user-mode (`--workspace --exclude openuwf-driver`) + **61** `openuwf-driver` |
-| **Production Source (`crates/*/src/`)** | **16,227 LOC** | Across all 6 workspace crates (`15,710` excluding inline `#[cfg(test)]`) |
-| **Integration Tests (`crates/*/tests/`)** | **12,096 LOC** | Excluding inline `#[cfg(test)]` modules in `src/` |
+| **Total Automated Tests** | **278** | **217** user-mode (`--workspace --exclude openuwf-driver`) + **61** `openuwf-driver` |
+| **Production Source (`crates/*/src/`)** | **16,313 LOC** | Across all 6 workspace crates (`0` `.unwrap()` / `.expect()` across the 4 user-mode crates) |
+| **Integration Tests (`crates/*/tests/`)** | **12,316 LOC** | Excluding inline `#[cfg(test)]` modules in `src/` |
 | **`#[cfg(windows)]` Blocks** | **10** | Across Rust source files (plus 2 `[target.'cfg(windows)'.dependencies]` Cargo blocks); compile-checked on `windows-latest` CI |
 | **Line/Branch Coverage Tooling** | Configured in CI | `cargo-llvm-cov` + `fuzz/` targets in `.github/workflows/ci.yml` |
 
 ### Test Categories
 - **Protocol & Config Contracts (`openuwf-protocol`):** `#[no_std]` compilation, `ctl_code` bitmasking, IEEE 802.3 CRC32 vectors, `OuwfBootSuperblock` tampering/transition, 16-byte IPC framing & trailing-byte rejection, `WithSession` + salted PBKDF2-HMAC-SHA256 `RequestAuthChallenge`/`AuthChallenge`/`AuthResponse` roundtrips (RFC 7914 vectors), `OpenUwfConfig` and `LockdownProfile` validation boundaries.
 - **Kernel Logic & Concurrency (`openuwf-driver`):** `ShardedOverlayMap` RAII spinlock panic safety + generation-CAS lock-free I/O, `OverlayCache` Tier 1/Tier 2 spillover and swap-slot rollback on I/O failure, inward 4 KB `TRIM`/`UNMAP` reclamation, bounds/power/shared-read dispatch, legacy `RadixTree` ART baseline tests, `MinifilterExclusionTable`, and `ControlDeviceExtension`/`VolumeFilterExtension` dispatch.
-- **Service & Policy Engines (`openuwf-service`):** `IpcDispatcher` PBKDF2-HMAC-SHA256 challenge-response lockout/fail-closed verifier/`allow_elevated_admin_bypass` enforcement, `OpenUwfWmiDispatcher`, `StandardLockdownCoordinator` (apply, tick, break-glass, token-checked `release()`, mid-sequence rollback), `WfpNetworkContainmentEngine` (IPv4/IPv6 + QUIC DoH/DoT, CIDR scoping), `PnpPeripheralControlEngine`, `ProcessSentinel`, `DefaultWorkspaceManager` (symlink rejection), `ProfileRepository` (traversal jail), `OverlayWatchdog`, `UdpTelemetryBeacon`, and `MtlsManagementServer`.
-- **CLI, UI & Cross-Crate E2E (`openuwf-ctl`, `openuwf-ui`, `openuwf-service`):** CLI parsing, exit codes, `UiState` lock/re-login cleanup, `ApplicationWindow` (`winsafe` 0.0.29 config checks + `ActiveTab::WorkstationLockdown`), PowerShell/INF invariants, shipped `deploy/` TOML validation, loopback UDP discovery, loopback TCP `PskAead` (`ChaCha20-Poly1305`) & `Mtls` (`rustls` 1.3 + DER CN allowlist) command dispatch, binary IPC wire-framing with `WithSession`, and `OpenUwfService::spawn_telemetry_loops()`.
+- **Service & Policy Engines (`openuwf-service`):** `IpcDispatcher` PBKDF2-HMAC-SHA256 challenge-response lockout/fail-closed verifier/`allow_elevated_admin_bypass` enforcement, `OpenUwfWmiDispatcher` (`CommitFileDeletion`, `ResetSettings` volume unprotection, JSON/TOML/`ProfileRepository` payload parsing, fail-closed lockdown checks, strict `CurrentSession=`/`DriveLetter` keys), `StandardLockdownCoordinator` (apply, tick, break-glass, token-checked `release()`, mid-sequence rollback), `WfpNetworkContainmentEngine` (IPv4/IPv6 + QUIC DoH/DoT, CIDR scoping), `PnpPeripheralControlEngine`, `ProcessSentinel`, `DefaultWorkspaceManager` (symlink rejection), `ProfileRepository` (traversal jail), `OverlayWatchdog`, `UdpTelemetryBeacon`, `MtlsManagementServer`, and lock-poisoning fail-closed tests.
+- **CLI, UI & Cross-Crate E2E (`openuwf-ctl`, `openuwf-ui`, `openuwf-service`):** CLI parsing, exit codes, `UiState` lock/re-login cleanup and poisoned-mutex fail-closed error handling, `ApplicationWindow` (`winsafe` 0.0.29 config checks + `ActiveTab::WorkstationLockdown`), PowerShell/INF invariants, shipped `deploy/` TOML validation, loopback UDP discovery, loopback TCP `PskAead` (`ChaCha20-Poly1305`) & `Mtls` (`rustls` 1.3 + DER CN allowlist) command dispatch, binary IPC wire-framing with `WithSession`, and `OpenUwfService::spawn_telemetry_loops()`.
 
 ---
 

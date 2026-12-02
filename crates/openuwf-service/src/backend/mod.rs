@@ -16,6 +16,9 @@ pub trait WriteFilterBackend: Send + Sync {
     fn protect_volume(&self, drive_letter: char) -> Result<(), OuwfError>;
     fn unprotect_volume(&self, drive_letter: char) -> Result<(), OuwfError>;
     fn commit_file(&self, path: &str) -> Result<(), OuwfError>;
+    fn commit_file_deletion(&self, path: &str) -> Result<(), OuwfError> {
+        self.commit_file(path)
+    }
     fn add_exclusion(&self, path: &str) -> Result<(), OuwfError>;
     fn remove_exclusion(&self, path: &str) -> Result<(), OuwfError>;
     fn get_exclusions(&self) -> Result<Vec<String>, OuwfError>;
@@ -40,8 +43,25 @@ pub struct MockWriteFilterBackend {
     pub thaw_reboots_remaining: RwLock<u32>,
     pub protected_volumes: RwLock<HashMap<char, VolumeStatusDto>>,
     pub exclusions: RwLock<HashSet<String>>,
+    pub committed_deletions: RwLock<Vec<String>>,
     pub passthrough_extents: RwLock<Vec<(char, u64, u64)>>,
     pub overlay_telemetry: RwLock<OverlayTelemetryDto>,
+}
+
+impl MockWriteFilterBackend {
+    fn read_guard<'a, T>(
+        lock: &'a RwLock<T>,
+    ) -> Result<std::sync::RwLockReadGuard<'a, T>, OuwfError> {
+        lock.read()
+            .map_err(|_| OuwfError::IpcTransport(String::from("Mock backend lock poisoned")))
+    }
+
+    fn write_guard<'a, T>(
+        lock: &'a RwLock<T>,
+    ) -> Result<std::sync::RwLockWriteGuard<'a, T>, OuwfError> {
+        lock.write()
+            .map_err(|_| OuwfError::IpcTransport(String::from("Mock backend lock poisoned")))
+    }
 }
 
 impl Default for MockWriteFilterBackend {
@@ -63,6 +83,7 @@ impl Default for MockWriteFilterBackend {
             thaw_reboots_remaining: RwLock::new(0),
             protected_volumes: RwLock::new(volumes),
             exclusions: RwLock::new(HashSet::new()),
+            committed_deletions: RwLock::new(Vec::new()),
             passthrough_extents: RwLock::new(Vec::new()),
             overlay_telemetry: RwLock::new(OverlayTelemetryDto {
                 overlay_type: 2,
@@ -80,13 +101,10 @@ impl Default for MockWriteFilterBackend {
 
 impl WriteFilterBackend for MockWriteFilterBackend {
     fn get_status(&self) -> Result<FilterStatusDto, OuwfError> {
-        let is_curr = *self.is_currently_protected.read().unwrap();
-        let is_next = *self.is_next_boot_protected.read().unwrap();
-        let thaws = *self.thaw_reboots_remaining.read().unwrap();
-        let vols = self
-            .protected_volumes
-            .read()
-            .unwrap()
+        let is_curr = *Self::read_guard(&self.is_currently_protected)?;
+        let is_next = *Self::read_guard(&self.is_next_boot_protected)?;
+        let thaws = *Self::read_guard(&self.thaw_reboots_remaining)?;
+        let vols = Self::read_guard(&self.protected_volumes)?
             .values()
             .cloned()
             .collect();
@@ -102,25 +120,21 @@ impl WriteFilterBackend for MockWriteFilterBackend {
     }
 
     fn set_protection(&self, enable: bool, immediate: bool) -> Result<(), OuwfError> {
-        *self.is_next_boot_protected.write().unwrap() = enable;
+        *Self::write_guard(&self.is_next_boot_protected)? = enable;
         if immediate {
-            *self.is_currently_protected.write().unwrap() = enable;
+            *Self::write_guard(&self.is_currently_protected)? = enable;
         }
         Ok(())
     }
 
     fn thaw_for_reboots(&self, count: u32) -> Result<(), OuwfError> {
-        *self.thaw_reboots_remaining.write().unwrap() = count;
-        if count > 0 {
-            *self.is_next_boot_protected.write().unwrap() = false;
-        } else {
-            *self.is_next_boot_protected.write().unwrap() = true;
-        }
+        *Self::write_guard(&self.thaw_reboots_remaining)? = count;
+        *Self::write_guard(&self.is_next_boot_protected)? = count == 0;
         Ok(())
     }
 
     fn get_overlay_telemetry(&self) -> Result<OverlayTelemetryDto, OuwfError> {
-        Ok(self.overlay_telemetry.read().unwrap().clone())
+        Ok(Self::read_guard(&self.overlay_telemetry)?.clone())
     }
 
     fn protect_volume(&self, drive_letter: char) -> Result<(), OuwfError> {
@@ -128,7 +142,7 @@ impl WriteFilterBackend for MockWriteFilterBackend {
         if !drive.is_ascii_alphabetic() {
             return Err(OuwfError::InvalidVolume(drive_letter));
         }
-        let mut vols = self.protected_volumes.write().unwrap();
+        let mut vols = Self::write_guard(&self.protected_volumes)?;
         vols.insert(
             drive,
             VolumeStatusDto {
@@ -143,7 +157,7 @@ impl WriteFilterBackend for MockWriteFilterBackend {
 
     fn unprotect_volume(&self, drive_letter: char) -> Result<(), OuwfError> {
         let drive = drive_letter.to_ascii_uppercase();
-        let mut vols = self.protected_volumes.write().unwrap();
+        let mut vols = Self::write_guard(&self.protected_volumes)?;
         if let Some(vol) = vols.get_mut(&drive) {
             vol.is_protected = false;
             Ok(())
@@ -159,22 +173,33 @@ impl WriteFilterBackend for MockWriteFilterBackend {
         Ok(())
     }
 
+    fn commit_file_deletion(&self, path: &str) -> Result<(), OuwfError> {
+        if path.is_empty() {
+            return Err(OuwfError::IoctlFailed { status: 0xC000000D });
+        }
+        Self::write_guard(&self.committed_deletions)?.push(path.to_string());
+        Ok(())
+    }
+
     fn add_exclusion(&self, path: &str) -> Result<(), OuwfError> {
-        self.exclusions.write().unwrap().insert(path.to_string());
+        Self::write_guard(&self.exclusions)?.insert(path.to_string());
         Ok(())
     }
 
     fn remove_exclusion(&self, path: &str) -> Result<(), OuwfError> {
-        self.exclusions.write().unwrap().remove(path);
+        Self::write_guard(&self.exclusions)?.remove(path);
         Ok(())
     }
 
     fn get_exclusions(&self) -> Result<Vec<String>, OuwfError> {
-        Ok(self.exclusions.read().unwrap().iter().cloned().collect())
+        Ok(Self::read_guard(&self.exclusions)?
+            .iter()
+            .cloned()
+            .collect())
     }
 
     fn set_overlay_thresholds(&self, warning: u8, critical: u8) -> Result<(), OuwfError> {
-        let mut t = self.overlay_telemetry.write().unwrap();
+        let mut t = Self::write_guard(&self.overlay_telemetry)?;
         t.warning_threshold_percent = warning;
         t.critical_threshold_percent = critical;
         Ok(())
@@ -186,7 +211,7 @@ impl WriteFilterBackend for MockWriteFilterBackend {
         starting_lba: u64,
         sector_count: u64,
     ) -> Result<(), OuwfError> {
-        self.passthrough_extents.write().unwrap().push((
+        Self::write_guard(&self.passthrough_extents)?.push((
             drive_letter.to_ascii_uppercase(),
             starting_lba,
             sector_count,
@@ -195,7 +220,10 @@ impl WriteFilterBackend for MockWriteFilterBackend {
     }
 
     fn get_passthrough_extents(&self) -> Vec<(char, u64, u64)> {
-        self.passthrough_extents.read().unwrap().clone()
+        self.passthrough_extents
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
     }
 }
 

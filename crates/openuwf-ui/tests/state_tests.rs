@@ -320,3 +320,47 @@ fn test_a11_application_window_validates_config_and_workstation_lockdown_tab() {
     state.switch_tab(ActiveTab::WorkstationLockdown);
     assert_eq!(state.active_tab as u8, 3);
 }
+
+#[test]
+fn test_ui_controller_poisoned_state_returns_error_instead_of_panicking() {
+    use std::sync::Arc;
+
+    let controller = Arc::new(UiController::new(UiConfig::default()));
+    let controller_clone = Arc::clone(&controller);
+    let _ = std::thread::spawn(move || {
+        let _guard = controller_clone.state.lock().unwrap();
+        panic!("intentional UI state poison");
+    })
+    .join();
+
+    let mut auth_t = MockTransport::new(vec![
+        Ok(IpcResponse::AuthChallenge {
+            challenge_nonce: [0x71; 32],
+            salt: [0x72; 16],
+            iterations: openuwf_protocol::MIN_PBKDF2_ITERATIONS,
+        }),
+        Ok(IpcResponse::Authenticated {
+            session_token: [0x73; 32],
+            ttl_seconds: 60,
+        }),
+    ]);
+    assert!(controller.login("admin", &mut auth_t).is_err());
+
+    let status_dto = FilterStatusDto {
+        backend_type: String::from("Mock"),
+        is_currently_protected: true,
+        is_next_boot_protected: true,
+        thaw_reboots_remaining: 0,
+        uptime_seconds: 10,
+        volumes: Vec::new(),
+    };
+    let mut status_t = MockTransport::new(vec![Ok(IpcResponse::Status(status_dto))]);
+    assert!(controller.refresh_status(&mut status_t).is_err());
+
+    let mut prot_t = MockTransport::new(vec![Ok(IpcResponse::Success)]);
+    assert!(controller.set_protection(true, false, &mut prot_t).is_err());
+    assert!(controller.thaw_for_reboots(1, &mut prot_t).is_err());
+    assert!(controller
+        .commit_file(r"C:\Temp\a.txt", &mut prot_t)
+        .is_err());
+}

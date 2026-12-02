@@ -3,11 +3,12 @@
 //! Author: Ernedin Zajko <ezajko@root.ba>
 //! Target: root\openuwf CIM compatibility verification
 
-use openuwf_protocol::OpenUwfConfig;
+use openuwf_protocol::{LockdownProfile, OpenUwfConfig};
 use openuwf_service::backend::{MockWriteFilterBackend, WriteFilterBackend};
+use openuwf_service::lockdown::MockNetworkEngine;
 use openuwf_service::wmi::{
-    OpenUwfWmiDispatcher, WmiInstance, WmiValue, WBEM_E_INVALID_CLASS, WBEM_E_INVALID_METHOD,
-    WBEM_E_INVALID_PARAMETER, WBEM_E_NOT_FOUND, WBEM_S_NO_ERROR,
+    OpenUwfWmiDispatcher, WmiInstance, WmiValue, WBEM_E_FAILED, WBEM_E_INVALID_CLASS,
+    WBEM_E_INVALID_METHOD, WBEM_E_INVALID_PARAMETER, WBEM_E_NOT_FOUND, WBEM_S_NO_ERROR,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -358,6 +359,7 @@ fn test_wmi_volume_composite_key_and_missing_drive_param() {
 fn test_wmi_filter_reset_settings_clears_exclusions_and_thresholds() {
     let (dispatcher, backend) = setup_test_dispatcher();
 
+    backend.protect_volume('D').unwrap();
     backend.add_exclusion(r"C:\Temp\test.log").unwrap();
     backend.set_overlay_thresholds(60, 75).unwrap();
 
@@ -369,4 +371,178 @@ fn test_wmi_filter_reset_settings_clears_exclusions_and_thresholds() {
     let telemetry = backend.get_overlay_telemetry().unwrap();
     assert_eq!(telemetry.warning_threshold_percent, 80);
     assert_eq!(telemetry.critical_threshold_percent, 92);
+    let status = backend.get_status().unwrap();
+    assert!(status.volumes.iter().all(|v| !v.is_protected));
+}
+
+#[test]
+fn test_wmi_commit_file_deletion_and_strict_volume_validation() {
+    let (dispatcher, backend) = setup_test_dispatcher();
+
+    // Valid deletion commit records target path via backend
+    let mut del_params = HashMap::new();
+    del_params.insert(
+        String::from("FileName"),
+        WmiValue::String(String::from(r"C:\Temp\stale.bin")),
+    );
+    let res = dispatcher
+        .execute_method("UWF_Volume", "CommitFileDeletion", &del_params)
+        .unwrap();
+    assert_eq!(res.return_value, WBEM_S_NO_ERROR);
+    assert_eq!(
+        backend.committed_deletions.read().unwrap().as_slice(),
+        &[String::from(r"C:\Temp\stale.bin")]
+    );
+
+    // Missing FileName must fail with WBEM_E_INVALID_PARAMETER; empty FileName must fail backend check (WBEM_E_FAILED)
+    assert_eq!(
+        dispatcher
+            .execute_method("UWF_Volume", "CommitFileDeletion", &HashMap::new())
+            .unwrap_err(),
+        WBEM_E_INVALID_PARAMETER
+    );
+    let mut empty_del = HashMap::new();
+    empty_del.insert(String::from("FileName"), WmiValue::String(String::new()));
+    assert_eq!(
+        dispatcher
+            .execute_method("UWF_Volume", "CommitFileDeletion", &empty_del)
+            .unwrap_err(),
+        WBEM_E_FAILED
+    );
+
+    // Non-boolean CurrentSession key must fail with WBEM_E_INVALID_PARAMETER
+    assert_eq!(
+        dispatcher
+            .get_instance("UWF_Volume", r#"CurrentSession=maybe,DriveLetter="C:""#)
+            .unwrap_err(),
+        WBEM_E_INVALID_PARAMETER
+    );
+
+    // Multi-char or malformed DriveLetter must fail with WBEM_E_INVALID_PARAMETER
+    for bad in ["CD", "C:extra", "1:"] {
+        let mut bad_params = HashMap::new();
+        bad_params.insert(
+            String::from("DriveLetter"),
+            WmiValue::String(bad.to_string()),
+        );
+        assert_eq!(
+            dispatcher
+                .execute_method("UWF_Volume", "Protect", &bad_params)
+                .unwrap_err(),
+            WBEM_E_INVALID_PARAMETER
+        );
+    }
+}
+
+#[test]
+fn test_wmi_lockdown_fail_closed_and_payload_parsing() {
+    use openuwf_service::lockdown::{
+        DefaultWorkspaceManager, MockDesktopShell, MockEnvironmentGuard, MockPeripheralEngine,
+        MockProcessSentinel, MockUpdateEngine, StandardLockdownCoordinator,
+    };
+    use std::sync::Mutex;
+
+    // 1. Without coordinator attached, state-changing methods must fail closed (WBEM_E_FAILED)
+    let (bare_dispatcher, _) = setup_test_dispatcher();
+    let mut apply_params = HashMap::new();
+    apply_params.insert(
+        String::from("ProfilePayload"),
+        WmiValue::String(String::from("exam-profile")),
+    );
+    assert_eq!(
+        bare_dispatcher
+            .execute_method("OpenUWF_Lockdown", "ApplyProfile", &apply_params)
+            .unwrap_err(),
+        WBEM_E_FAILED
+    );
+    assert_eq!(
+        bare_dispatcher
+            .execute_method("OpenUWF_Lockdown", "ReleaseLockdown", &HashMap::new())
+            .unwrap_err(),
+        WBEM_E_FAILED
+    );
+    let mut bg_params = HashMap::new();
+    bg_params.insert(
+        String::from("Secret"),
+        WmiValue::String(String::from("emergency")),
+    );
+    assert_eq!(
+        bare_dispatcher
+            .execute_method("OpenUWF_Lockdown", "BreakGlass", &bg_params)
+            .unwrap_err(),
+        WBEM_E_FAILED
+    );
+
+    // 2. With coordinator attached, verify JSON parsing and malformed TOML/JSON rejection
+    let coordinator = Arc::new(Mutex::new(StandardLockdownCoordinator::new(
+        Box::new(MockNetworkEngine::default()),
+        Box::new(MockPeripheralEngine::default()),
+        Box::new(MockProcessSentinel::default()),
+        Box::new(MockDesktopShell::default()),
+        Box::new(MockEnvironmentGuard::default()),
+        Box::new(DefaultWorkspaceManager::default()),
+        Box::new(MockUpdateEngine::default()),
+        Box::new(openuwf_service::lockdown::MockPreFlightChecker::default()),
+    )));
+    let (dispatcher, _) = setup_test_dispatcher();
+    let dispatcher = dispatcher.with_lockdown(coordinator);
+
+    for invalid_payload in ["", "   ", "{not valid json", "name = ["] {
+        let mut p = HashMap::new();
+        p.insert(
+            String::from("ProfilePayload"),
+            WmiValue::String(invalid_payload.to_string()),
+        );
+        assert_eq!(
+            dispatcher
+                .execute_method("OpenUWF_Lockdown", "ApplyProfile", &p)
+                .unwrap_err(),
+            WBEM_E_INVALID_PARAMETER
+        );
+    }
+
+    let mut profile = LockdownProfile::default();
+    profile.name = String::from("json-profile");
+    let json_payload = serde_json::to_string(&profile).unwrap();
+    let mut json_params = HashMap::new();
+    json_params.insert(
+        String::from("ProfilePayload"),
+        WmiValue::String(json_payload),
+    );
+    let res = dispatcher
+        .execute_method("OpenUWF_Lockdown", "ApplyProfile", &json_params)
+        .unwrap();
+    assert_eq!(res.return_value, WBEM_S_NO_ERROR);
+    let instances = dispatcher.enumerate_instances("OpenUWF_Lockdown").unwrap();
+    match &instances[0] {
+        WmiInstance::Lockdown(l) => {
+            assert_eq!(l.state, "LOCKED");
+            assert_eq!(l.active_profile, "json-profile");
+        }
+        _ => panic!("Expected WmiInstance::Lockdown"),
+    }
+}
+
+#[test]
+fn test_poisoned_locks_fail_closed_without_panicking() {
+    use openuwf_protocol::lockdown::NetworkPolicy;
+    use openuwf_service::lockdown::NetworkContainmentEngine;
+
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let backend_clone = Arc::clone(&backend);
+    let _ = std::thread::spawn(move || {
+        let _guard = backend_clone.protected_volumes.write().unwrap();
+        panic!("intentional poison for RwLock test");
+    })
+    .join();
+    assert!(backend.get_status().is_err());
+
+    let mut net = MockNetworkEngine::default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = net.applied_policy.lock().unwrap();
+        panic!("intentional poison for Mutex test");
+    }));
+    assert!(res.is_err());
+    assert!(net.apply_policy(&NetworkPolicy::default()).is_err());
+    assert!(net.clear_policy().is_err());
 }

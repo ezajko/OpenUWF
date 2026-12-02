@@ -100,8 +100,8 @@ impl ProcessSentinel {
 
     /// Queries the live operational status of the Process Sentinel.
     pub fn query_status(&self) -> ProcessSentinelStatus {
-        let policy_guard = self.policy.lock().unwrap();
-        let terminated = self.terminated_records.lock().unwrap();
+        let policy_guard = super::lock_unpoisoned(&self.policy);
+        let terminated = super::lock_unpoisoned(&self.terminated_records);
 
         match &*policy_guard {
             Some(p) => ProcessSentinelStatus {
@@ -132,7 +132,7 @@ impl ProcessSentinel {
             }
         }
 
-        let policy_guard = self.policy.lock().unwrap();
+        let policy_guard = super::lock_unpoisoned(&self.policy);
         let policy = match &*policy_guard {
             Some(p) => p,
             None => return true, // Inactive sentinel permits all non-critical processes
@@ -207,7 +207,7 @@ impl ProcessSentinel {
         running_processes: &[&str],
         current_time_ms: u64,
     ) -> Option<String> {
-        let policy_guard = self.policy.lock().unwrap();
+        let policy_guard = super::lock_unpoisoned(&self.policy);
         let policy = policy_guard.as_ref()?;
 
         if !policy.auto_respawn_kiosk {
@@ -221,7 +221,7 @@ impl ProcessSentinel {
             .iter()
             .any(|&p| p.to_lowercase() == target_lower);
 
-        let mut last_exit = self.last_kiosk_exit_time_ms.lock().unwrap();
+        let mut last_exit = super::lock_unpoisoned(&self.last_kiosk_exit_time_ms);
 
         if is_running {
             *last_exit = None;
@@ -249,12 +249,12 @@ impl ProcessSentinel {
 
     /// Retrieves all security violations recorded by the process sentinel.
     pub fn violations(&self) -> Vec<SessionViolation> {
-        self.violations.lock().unwrap().clone()
+        super::lock_unpoisoned(&self.violations).clone()
     }
 
     /// Retrieves all recorded process terminations.
     pub fn terminated_records(&self) -> Vec<ProcessEvaluationRecord> {
-        self.terminated_records.lock().unwrap().clone()
+        super::lock_unpoisoned(&self.terminated_records).clone()
     }
 
     fn record_termination(
@@ -265,7 +265,7 @@ impl ProcessSentinel {
         action: &str,
         details: String,
     ) {
-        self.violations.lock().unwrap().push(SessionViolation {
+        super::lock_unpoisoned(&self.violations).push(SessionViolation {
             timestamp_utc: Self::current_timestamp(),
             subdomain: String::from("Execution"),
             target: process_name.to_string(),
@@ -273,16 +273,13 @@ impl ProcessSentinel {
             details: details.clone(),
         });
 
-        self.terminated_records
-            .lock()
-            .unwrap()
-            .push(ProcessEvaluationRecord {
-                process_name: process_name.to_string(),
-                executable_path: executable_path.map(|p| p.to_string()),
-                sha256_hash: sha256_hash.map(|h| h.to_string()),
-                is_permitted: false,
-                termination_reason: Some(details),
-            });
+        super::lock_unpoisoned(&self.terminated_records).push(ProcessEvaluationRecord {
+            process_name: process_name.to_string(),
+            executable_path: executable_path.map(|p| p.to_string()),
+            sha256_hash: sha256_hash.map(|h| h.to_string()),
+            is_permitted: false,
+            termination_reason: Some(details),
+        });
     }
 
     fn binary_matches(
@@ -333,14 +330,14 @@ impl ProcessSentinelEngine for ProcessSentinel {
             .validate()
             .map_err(|e| LockdownError::InvalidProfile(e.to_string()))?;
 
-        *self.policy.lock().unwrap() = Some(policy.clone());
-        *self.last_kiosk_exit_time_ms.lock().unwrap() = None;
+        *super::lock_checked(&self.policy, "Execution")? = Some(policy.clone());
+        *super::lock_checked(&self.last_kiosk_exit_time_ms, "Execution")? = None;
         Ok(())
     }
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
-        *self.policy.lock().unwrap() = None;
-        *self.last_kiosk_exit_time_ms.lock().unwrap() = None;
+        *super::lock_checked(&self.policy, "Execution")? = None;
+        *super::lock_checked(&self.last_kiosk_exit_time_ms, "Execution")? = None;
         Ok(())
     }
 }

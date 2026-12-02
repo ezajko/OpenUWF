@@ -65,8 +65,8 @@ impl Win32DesktopShellEngine {
 
     /// Queries live operational status.
     pub fn query_status(&self) -> DesktopShellStatus {
-        let policy_guard = self.policy.lock().unwrap();
-        let clip_count = *self.clipboard_clear_count.lock().unwrap();
+        let policy_guard = super::lock_unpoisoned(&self.policy);
+        let clip_count = *super::lock_unpoisoned(&self.clipboard_clear_count);
 
         match &*policy_guard {
             Some(p) => DesktopShellStatus {
@@ -105,7 +105,7 @@ impl Win32DesktopShellEngine {
         is_shift_down: bool,
         is_win_down: bool,
     ) -> bool {
-        let policy_guard = self.policy.lock().unwrap();
+        let policy_guard = super::lock_unpoisoned(&self.policy);
         let policy = match &*policy_guard {
             Some(p) => p,
             None => return false,
@@ -164,7 +164,7 @@ impl Win32DesktopShellEngine {
         username: &str,
         timestamp: u64,
     ) -> Option<String> {
-        let policy_guard = self.policy.lock().unwrap();
+        let policy_guard = super::lock_unpoisoned(&self.policy);
         let policy = policy_guard.as_ref()?;
 
         if !policy.enable_watermark {
@@ -183,14 +183,14 @@ impl Win32DesktopShellEngine {
     /// Notifies the engine of an application focus loss event.
     /// Returns true if the clipboard was cleared.
     pub fn notify_focus_loss(&self) -> bool {
-        let policy_guard = self.policy.lock().unwrap();
+        let policy_guard = super::lock_unpoisoned(&self.policy);
         let policy = match &*policy_guard {
             Some(p) => p,
             None => return false,
         };
 
         if policy.clear_clipboard_on_focus_loss {
-            let mut count = self.clipboard_clear_count.lock().unwrap();
+            let mut count = super::lock_unpoisoned(&self.clipboard_clear_count);
             *count += 1;
             true
         } else {
@@ -200,7 +200,7 @@ impl Win32DesktopShellEngine {
 
     /// Returns the target Windows Display Affinity mode code.
     pub fn display_affinity_mode(&self) -> u32 {
-        let policy_guard = self.policy.lock().unwrap();
+        let policy_guard = super::lock_unpoisoned(&self.policy);
         match &*policy_guard {
             Some(p) if p.enable_display_affinity => WDA_MONITOR,
             _ => WDA_NONE,
@@ -214,12 +214,12 @@ impl DesktopShellEngine for Win32DesktopShellEngine {
             .validate()
             .map_err(|e| LockdownError::InvalidProfile(e.to_string()))?;
 
-        *self.policy.lock().unwrap() = Some(policy.clone());
+        *super::lock_checked(&self.policy, "Desktop")? = Some(policy.clone());
         Ok(())
     }
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
-        *self.policy.lock().unwrap() = None;
+        *super::lock_checked(&self.policy, "Desktop")? = None;
         Ok(())
     }
 }

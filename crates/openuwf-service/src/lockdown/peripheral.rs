@@ -88,9 +88,9 @@ impl PnpPeripheralControlEngine {
 
     /// Queries live peripheral engine status.
     pub fn query_status(&self) -> PeripheralEngineStatus {
-        let policy_guard = self.policy.lock().unwrap();
-        let devices = self.connected_devices.lock().unwrap();
-        let monitors = self.connected_monitors.lock().unwrap();
+        let policy_guard = super::lock_unpoisoned(&self.policy);
+        let devices = super::lock_unpoisoned(&self.connected_devices);
+        let monitors = super::lock_unpoisoned(&self.connected_monitors);
 
         let (is_active, block_usb_storage, display_policy) = match &*policy_guard {
             Some(p) => (true, p.block_usb_storage, p.display_policy),
@@ -118,7 +118,7 @@ impl PnpPeripheralControlEngine {
     /// Records or updates an attached PnP device, evaluating policy adherence.
     pub fn attach_device(&self, device: PnpDeviceInfo) -> bool {
         let is_allowed = {
-            let policy_guard = self.policy.lock().unwrap();
+            let policy_guard = super::lock_unpoisoned(&self.policy);
             match &*policy_guard {
                 Some(p) => p.is_device_permitted(&device.device_id, device.usb_class),
                 None => true,
@@ -126,7 +126,7 @@ impl PnpPeripheralControlEngine {
         };
 
         if !is_allowed {
-            self.violations.lock().unwrap().push(SessionViolation {
+            super::lock_unpoisoned(&self.violations).push(SessionViolation {
                 timestamp_utc: Self::current_timestamp(),
                 subdomain: String::from("Peripherals"),
                 target: device.device_id.clone(),
@@ -138,7 +138,7 @@ impl PnpPeripheralControlEngine {
             });
         }
 
-        let mut devices = self.connected_devices.lock().unwrap();
+        let mut devices = super::lock_unpoisoned(&self.connected_devices);
         devices.retain(|d| d.device_id != device.device_id);
         devices.push(device);
 
@@ -147,15 +147,12 @@ impl PnpPeripheralControlEngine {
 
     /// Removes a detached PnP device from tracking.
     pub fn detach_device(&self, device_id: &str) {
-        self.connected_devices
-            .lock()
-            .unwrap()
-            .retain(|d| d.device_id != device_id);
+        super::lock_unpoisoned(&self.connected_devices).retain(|d| d.device_id != device_id);
     }
 
     /// Registers a display monitor and validates topology against display policy.
     pub fn register_monitor(&self, monitor: DisplayMonitorInfo) -> Result<bool, LockdownError> {
-        let policy_guard = self.policy.lock().unwrap();
+        let policy_guard = super::lock_checked(&self.policy, "Peripherals")?;
         let is_capture = Self::is_suspicious_capture_card(&monitor.device_name);
 
         let mut monitor_entry = monitor;
@@ -163,12 +160,12 @@ impl PnpPeripheralControlEngine {
             monitor_entry.is_capture_device = true;
         }
 
-        let mut monitors = self.connected_monitors.lock().unwrap();
+        let mut monitors = super::lock_checked(&self.connected_monitors, "Peripherals")?;
         monitors.retain(|m| m.device_name != monitor_entry.device_name);
 
         if let Some(p) = &*policy_guard {
             if is_capture {
-                self.violations.lock().unwrap().push(SessionViolation {
+                super::lock_unpoisoned(&self.violations).push(SessionViolation {
                     timestamp_utc: Self::current_timestamp(),
                     subdomain: String::from("Peripherals"),
                     target: monitor_entry.device_name.clone(),
@@ -182,7 +179,7 @@ impl PnpPeripheralControlEngine {
                 && !monitors.is_empty()
             {
                 let count = monitors.len() + 1;
-                self.violations.lock().unwrap().push(SessionViolation {
+                super::lock_unpoisoned(&self.violations).push(SessionViolation {
                     timestamp_utc: Self::current_timestamp(),
                     subdomain: String::from("Peripherals"),
                     target: format!("MonitorsCount:{}", count),
@@ -202,12 +199,12 @@ impl PnpPeripheralControlEngine {
 
     /// Clears tracked display monitors.
     pub fn clear_monitors(&self) {
-        self.connected_monitors.lock().unwrap().clear();
+        super::lock_unpoisoned(&self.connected_monitors).clear();
     }
 
     /// Retrieves all security violations recorded by the peripheral engine.
     pub fn violations(&self) -> Vec<SessionViolation> {
-        self.violations.lock().unwrap().clone()
+        super::lock_unpoisoned(&self.violations).clone()
     }
 
     fn is_suspicious_capture_card(device_name: &str) -> bool {
@@ -225,10 +222,10 @@ impl PeripheralControlEngine for PnpPeripheralControlEngine {
             .map_err(|e| LockdownError::InvalidProfile(e.to_string()))?;
 
         // 1. Evaluate already connected devices against the new policy
-        let devices = self.connected_devices.lock().unwrap();
+        let devices = super::lock_checked(&self.connected_devices, "Peripherals")?;
         for dev in devices.iter() {
             if !policy.is_device_permitted(&dev.device_id, dev.usb_class) {
-                self.violations.lock().unwrap().push(SessionViolation {
+                super::lock_unpoisoned(&self.violations).push(SessionViolation {
                     timestamp_utc: Self::current_timestamp(),
                     subdomain: String::from("Peripherals"),
                     target: dev.device_id.clone(),
@@ -242,11 +239,11 @@ impl PeripheralControlEngine for PnpPeripheralControlEngine {
         }
 
         // 2. Evaluate already connected monitors
-        let monitors = self.connected_monitors.lock().unwrap();
+        let monitors = super::lock_checked(&self.connected_monitors, "Peripherals")?;
         if policy.display_policy == DisplayTopologyPolicy::EnforceSingleDisplay
             && monitors.len() > 1
         {
-            self.violations.lock().unwrap().push(SessionViolation {
+            super::lock_unpoisoned(&self.violations).push(SessionViolation {
                 timestamp_utc: Self::current_timestamp(),
                 subdomain: String::from("Peripherals"),
                 target: format!("Monitors:{}", monitors.len()),
@@ -258,12 +255,12 @@ impl PeripheralControlEngine for PnpPeripheralControlEngine {
             });
         }
 
-        *self.policy.lock().unwrap() = Some(policy.clone());
+        *super::lock_checked(&self.policy, "Peripherals")? = Some(policy.clone());
         Ok(())
     }
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
-        *self.policy.lock().unwrap() = None;
+        *super::lock_checked(&self.policy, "Peripherals")? = None;
         Ok(())
     }
 }

@@ -25,12 +25,12 @@ impl NetworkContainmentEngine for MockNetworkEngine {
                 String::from("Simulated WFP failure"),
             ));
         }
-        *self.applied_policy.lock().unwrap() = Some(policy.clone());
+        *super::lock_checked(&self.applied_policy, "NetworkContainment")? = Some(policy.clone());
         Ok(())
     }
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = None;
+        *super::lock_checked(&self.applied_policy, "NetworkContainment")? = None;
         Ok(())
     }
 }
@@ -42,12 +42,12 @@ pub struct MockPeripheralEngine {
 
 impl PeripheralControlEngine for MockPeripheralEngine {
     fn apply_policy(&mut self, policy: &PeripheralPolicy) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = Some(policy.clone());
+        *super::lock_checked(&self.applied_policy, "Peripherals")? = Some(policy.clone());
         Ok(())
     }
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = None;
+        *super::lock_checked(&self.applied_policy, "Peripherals")? = None;
         Ok(())
     }
 }
@@ -59,12 +59,12 @@ pub struct MockProcessSentinel {
 
 impl ProcessSentinelEngine for MockProcessSentinel {
     fn apply_policy(&mut self, policy: &ExecutionPolicy) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = Some(policy.clone());
+        *super::lock_checked(&self.applied_policy, "Execution")? = Some(policy.clone());
         Ok(())
     }
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = None;
+        *super::lock_checked(&self.applied_policy, "Execution")? = None;
         Ok(())
     }
 }
@@ -76,12 +76,12 @@ pub struct MockDesktopShell {
 
 impl DesktopShellEngine for MockDesktopShell {
     fn apply_policy(&mut self, policy: &DesktopPolicy) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = Some(policy.clone());
+        *super::lock_checked(&self.applied_policy, "Desktop")? = Some(policy.clone());
         Ok(())
     }
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = None;
+        *super::lock_checked(&self.applied_policy, "Desktop")? = None;
         Ok(())
     }
 }
@@ -93,12 +93,12 @@ pub struct MockEnvironmentGuard {
 
 impl EnvironmentGuardEngine for MockEnvironmentGuard {
     fn apply_policy(&mut self, policy: &EnvironmentPolicy) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = Some(policy.clone());
+        *super::lock_checked(&self.applied_policy, "Environment")? = Some(policy.clone());
         Ok(())
     }
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = None;
+        *super::lock_checked(&self.applied_policy, "Environment")? = None;
         Ok(())
     }
 }
@@ -132,12 +132,12 @@ pub struct MockUpdateEngine {
 
 impl UpdateContainmentEngine for MockUpdateEngine {
     fn apply_policy(&mut self, policy: &UpdatePolicy) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = Some(policy.clone());
+        *super::lock_checked(&self.applied_policy, "Updates")? = Some(policy.clone());
         Ok(())
     }
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
-        *self.applied_policy.lock().unwrap() = None;
+        *super::lock_checked(&self.applied_policy, "Updates")? = None;
         Ok(())
     }
 }

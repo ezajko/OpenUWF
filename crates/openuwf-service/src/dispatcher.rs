@@ -80,7 +80,9 @@ impl IpcDispatcher {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut tokens = self.active_tokens.lock().unwrap();
+        let Ok(mut tokens) = self.active_tokens.lock() else {
+            return false;
+        };
         tokens.retain(|(_, expiry)| *expiry > now);
         tokens.iter().any(|(stored, _)| Self::ct_eq(stored, token))
     }
@@ -303,7 +305,10 @@ impl IpcDispatcher {
         getrandom::getrandom(&mut challenge_nonce).map_err(|_| OuwfError::AuthenticationFailed)?;
 
         let expiry = now.saturating_add(self.auth_config.challenge_ttl_seconds);
-        let mut challenges = self.active_challenges.lock().unwrap();
+        let mut challenges = self
+            .active_challenges
+            .lock()
+            .map_err(|_| OuwfError::AuthenticationFailed)?;
         challenges.retain(|(_, exp)| *exp > now);
         if challenges.len() >= MAX_ACTIVE_CHALLENGES {
             challenges.remove(0);
@@ -324,7 +329,10 @@ impl IpcDispatcher {
     ) -> Result<IpcResponse, OuwfError> {
         let now = Self::unix_now_secs();
 
-        let mut failed = self.failed_attempts.lock().unwrap();
+        let mut failed = self
+            .failed_attempts
+            .lock()
+            .map_err(|_| OuwfError::AuthenticationFailed)?;
         let lockout = self.lockout_until.load(Ordering::SeqCst);
         if now < lockout {
             return Err(OuwfError::AccountLockedOut);
@@ -342,7 +350,10 @@ impl IpcDispatcher {
 
         // Consume matching active, non-expired challenge nonce (single-use even on failure).
         let challenge_valid = {
-            let mut challenges = self.active_challenges.lock().unwrap();
+            let mut challenges = self
+                .active_challenges
+                .lock()
+                .map_err(|_| OuwfError::AuthenticationFailed)?;
             challenges.retain(|(_, exp)| *exp > now);
             let found_idx = challenges
                 .iter()
@@ -371,7 +382,10 @@ impl IpcDispatcher {
         getrandom::getrandom(&mut token).map_err(|_| OuwfError::AuthenticationFailed)?;
 
         let expiry = now.saturating_add(self.auth_config.session_ttl_seconds);
-        let mut tokens = self.active_tokens.lock().unwrap();
+        let mut tokens = self
+            .active_tokens
+            .lock()
+            .map_err(|_| OuwfError::AuthenticationFailed)?;
         tokens.retain(|(_, exp)| *exp > now);
         if tokens.len() >= MAX_ACTIVE_TOKENS {
             tokens.remove(0);

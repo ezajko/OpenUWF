@@ -243,7 +243,7 @@ impl LockdownCoordinator for StandardLockdownCoordinator {
                         let valid = auth_token
                             .is_some_and(|tok| Self::verify_break_glass_secret(expected, tok));
                         if !valid {
-                            self.violations.lock().unwrap().push(SessionViolation {
+                            super::lock_unpoisoned(&self.violations).push(SessionViolation {
                                 timestamp_utc: Self::current_timestamp(),
                                 subdomain: String::from("Session"),
                                 target: String::from("ReleaseLockdown"),
@@ -308,7 +308,7 @@ impl LockdownCoordinator for StandardLockdownCoordinator {
         };
 
         if !authorized {
-            self.violations.lock().unwrap().push(SessionViolation {
+            super::lock_unpoisoned(&self.violations).push(SessionViolation {
                 timestamp_utc: Self::current_timestamp(),
                 subdomain: String::from("Session"),
                 target: String::from("BreakGlassPIN"),
@@ -383,6 +383,6 @@ impl LockdownCoordinator for StandardLockdownCoordinator {
     }
 
     fn violations(&self) -> Vec<SessionViolation> {
-        self.violations.lock().unwrap().clone()
+        super::lock_unpoisoned(&self.violations).clone()
     }
 }

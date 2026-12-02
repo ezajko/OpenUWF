@@ -34,3 +34,25 @@ pub use update::{
 };
 pub use wfp::{CompiledFilterRule, FilterAction, WfpEngineStatus, WfpNetworkContainmentEngine};
 pub use workspace::DefaultWorkspaceManager;
+
+use std::sync::{Mutex, MutexGuard};
+
+use openuwf_protocol::LockdownError;
+
+/// Acquire a lockdown mutex, recovering inner state if poisoned by an earlier panic.
+pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// Acquire a lockdown mutex, returning a typed `LockdownError` if poisoned.
+pub(crate) fn lock_checked<'a, T>(
+    mutex: &'a Mutex<T>,
+    subsystem: &str,
+) -> Result<MutexGuard<'a, T>, LockdownError> {
+    mutex.lock().map_err(|_| {
+        LockdownError::EnforcementFailed(
+            subsystem.to_string(),
+            String::from("Internal mutex poisoned"),
+        )
+    })
+}

@@ -118,21 +118,21 @@ impl WfpNetworkContainmentEngine {
     }
 
     pub fn active_host_plan(&self) -> HostContainmentPlan {
-        self.host_plan.lock().unwrap().clone()
+        super::lock_unpoisoned(&self.host_plan).clone()
     }
 
     /// Queries the live in-memory status of compiled WFP rules.
     pub fn query_status(&self) -> WfpEngineStatus {
-        self.state.lock().unwrap().clone()
+        super::lock_unpoisoned(&self.state).clone()
     }
 
     /// Retrieves an immutable copy of all currently installed filter rules.
     pub fn installed_rules(&self) -> Vec<CompiledFilterRule> {
-        self.rules.lock().unwrap().clone()
+        super::lock_unpoisoned(&self.rules).clone()
     }
 
     fn allocate_rule_id(&self) -> u64 {
-        let mut id = self.next_rule_id.lock().unwrap();
+        let mut id = super::lock_unpoisoned(&self.next_rule_id);
         let val = *id;
         *id += 1;
         val
@@ -473,11 +473,11 @@ impl NetworkContainmentEngine for WfpNetworkContainmentEngine {
         let host_plan = Self::compile_host_policies(policy);
 
         // Apply rules and host containment plan in memory
-        let mut rules_guard = self.rules.lock().unwrap();
+        let mut rules_guard = super::lock_checked(&self.rules, "NetworkContainment")?;
         *rules_guard = compiled;
-        *self.host_plan.lock().unwrap() = host_plan;
+        *super::lock_checked(&self.host_plan, "NetworkContainment")? = host_plan;
 
-        let mut status = self.state.lock().unwrap();
+        let mut status = super::lock_checked(&self.state, "NetworkContainment")?;
         status.is_active = policy.mode != TrafficFilterMode::AllowAll;
         status.session_id = 0x5746_505F_5345_5331; // "WFP_SES1"
         status.sublayer_weight = policy.wfp_sublayer_weight;
@@ -488,10 +488,11 @@ impl NetworkContainmentEngine for WfpNetworkContainmentEngine {
     }
 
     fn clear_policy(&mut self) -> Result<(), LockdownError> {
-        self.rules.lock().unwrap().clear();
-        *self.host_plan.lock().unwrap() = HostContainmentPlan::default();
+        super::lock_checked(&self.rules, "NetworkContainment")?.clear();
+        *super::lock_checked(&self.host_plan, "NetworkContainment")? =
+            HostContainmentPlan::default();
 
-        let mut status = self.state.lock().unwrap();
+        let mut status = super::lock_checked(&self.state, "NetworkContainment")?;
         status.is_active = false;
         status.session_id = 0;
         status.installed_rules_count = 0;
