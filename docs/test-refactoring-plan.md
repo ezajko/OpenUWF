@@ -87,7 +87,7 @@ crates/openuwf-service/tests/
 - [x] **T-10 (Fault-Injection & Stream Resilience):** *(Done: symlink fail-closed hardening in `ConfigStore` + `ProfileRepository::list_profiles` and +5 fault-injection tests; 321 total verified passing)*
   - Test `IpcPipeServer` and `transact_over_stream` against a `ChunkedStream` adapter yielding 1–3 bytes per `read()`, injecting `ErrorKind::Interrupted`, and mid-frame EOF (`ipc/stream_faults.rs`).
   - Test `ConfigStore` / `ProfileRepository` against existing `.toml.tmp` files, symlinked profile/config entries, and read-only directory permissions, plus clean `OpenUwfService::spawn_telemetry_loops()` + `stop()` thread join verification.
-- [ ] **T-11 (Concurrency & Oracle Stress):**
+- [x] **T-11 (Concurrency & Oracle Stress):** *(Done: +4 stress tests across service dispatchers and driver differential oracle; 325 total verified passing)*
   - Multi-threaded contention tests across `OpenUwfWmiDispatcher` + `StandardLockdownCoordinator` + `IpcDispatcher` + `validate_token` (`service_and_e2e/concurrency.rs`).
   - Randomized differential stress comparing `ShardedOverlayMap` + `OverlayCache` (including disk write/flush errors and `TRIM`/`UNMAP`) against a `BTreeMap<u64, [u8; 4096]>` oracle (`data_structures/concurrency_stress.rs`).
 - [ ] **T-12 (Sanitizers, Miri, Coverage Gates & Fuzzing):**
