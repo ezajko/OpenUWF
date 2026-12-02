@@ -1,7 +1,9 @@
-//! Fleet Telemetry Protocol & Configuration Tests (TDD)
+//! Fleet Telemetry Packet & Remote Command Roundtrip Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
+use openuwf_protocol::lockdown::LockdownProfile;
+use openuwf_protocol::telemetry::RemoteCommandResult;
 use openuwf_protocol::{
     FleetHeartbeatPacket, OpenUwfConfig, RemoteFleetCommand, SignedCommandEnvelope,
     TelemetryConfig, FLEET_TELEMETRY_SCHEMA_VERSION,
@@ -67,6 +69,22 @@ fn test_heartbeat_packet_and_signed_envelope_roundtrip() {
     let bytes = postcard::to_allocvec(&env).unwrap();
     let env_decoded: SignedCommandEnvelope = postcard::from_bytes(&bytes).unwrap();
     assert_eq!(env, env_decoded);
+
+    let cmd = RemoteFleetCommand::ApplyLockdown {
+        profile: LockdownProfile::default(),
+    };
+    let cbytes = postcard::to_allocvec(&cmd).unwrap();
+    let cdecoded: RemoteFleetCommand = postcard::from_bytes(&cbytes).unwrap();
+    assert_eq!(cdecoded, cmd);
+
+    let res = RemoteCommandResult {
+        accepted: true,
+        message: String::from("ok"),
+        telemetry: None,
+    };
+    let rbytes = postcard::to_allocvec(&res).unwrap();
+    let rdecoded: RemoteCommandResult = postcard::from_bytes(&rbytes).unwrap();
+    assert_eq!(rdecoded, res);
 }
 
 #[test]

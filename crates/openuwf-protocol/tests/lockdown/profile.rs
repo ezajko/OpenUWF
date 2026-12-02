@@ -1,9 +1,8 @@
-//! Unit and Contract Tests for Workstation Lockdown Framework
+//! LockdownProfile Subdomain Validation & Boundary Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 use openuwf_protocol::error::ConfigError;
-use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
 use openuwf_protocol::lockdown::*;
 
 #[test]
@@ -20,7 +19,6 @@ fn test_network_policy_validation_boundary_conditions() {
     let mut net = NetworkPolicy::default();
     assert!(net.validate().is_ok());
 
-    // When mode is BlockAllExceptWhitelist, at least one host or subnet is required
     net.mode = TrafficFilterMode::BlockAllExceptWhitelist;
     net.allowed_hosts.clear();
     net.allowed_subnets.clear();
@@ -29,7 +27,6 @@ fn test_network_policy_validation_boundary_conditions() {
     net.allowed_hosts.push(String::from("lms.university.edu"));
     assert!(net.validate().is_ok());
 
-    // Empty host in list fails validation
     net.allowed_hosts.push(String::new());
     assert!(matches!(net.validate(), Err(ConfigError::InvalidValue(_))));
 }
@@ -45,7 +42,7 @@ fn test_peripheral_policy_defaults_and_validation() {
     );
     assert!(periph.validate().is_ok());
 
-    periph.pnp_check_interval_ms = 10; // below 50ms threshold
+    periph.pnp_check_interval_ms = 10;
     assert!(matches!(
         periph.validate(),
         Err(ConfigError::InvalidValue(_))
@@ -168,7 +165,6 @@ fn test_session_policy_warning_milestone_validation() {
     };
     assert!(session.validate().is_ok());
 
-    // Milestone greater than or equal to duration fails
     session.warning_milestones_minutes.push(60);
     assert!(matches!(
         session.validate(),
@@ -287,35 +283,6 @@ fn test_toml_deserialization_full_profile() {
 }
 
 #[test]
-fn test_ipc_lockdown_roundtrip() {
-    let profile = LockdownProfile::default();
-    let req = IpcRequest::ApplyLockdownProfile {
-        profile: profile.clone(),
-    };
-
-    // Serialize to JSON and deserialize back
-    let json = serde_json::to_string(&req).expect("Failed to serialize IpcRequest");
-    let deserialized: IpcRequest =
-        serde_json::from_str(&json).expect("Failed to deserialize IpcRequest");
-    assert_eq!(req, deserialized);
-
-    // Test LockdownStatus response
-    let resp = IpcResponse::LockdownStatus {
-        state: LockdownState::Locked {
-            profile_name: String::from("academic-exam"),
-            started_at_utc: 1700000000,
-            expires_at_utc: Some(1700005400),
-        },
-        active_profile: Some(profile),
-        seconds_remaining: Some(5400),
-    };
-    let resp_json = serde_json::to_string(&resp).expect("Failed to serialize IpcResponse");
-    let resp_deserialized: IpcResponse =
-        serde_json::from_str(&resp_json).expect("Failed to deserialize IpcResponse");
-    assert_eq!(resp, resp_deserialized);
-}
-
-#[test]
 fn test_lockdown_state_helpers() {
     let state_unlocked = LockdownState::Unlocked;
     assert!(!state_unlocked.is_locked());
@@ -369,8 +336,6 @@ fn test_network_policy_block_blacklisted_validation() {
 
 #[test]
 fn test_session_policy_rejects_placeholder_and_empty_break_glass_secret() {
-    use openuwf_protocol::lockdown::SessionPolicy;
-
     for bad in [
         "",
         "   ",
@@ -388,12 +353,136 @@ fn test_session_policy_rejects_placeholder_and_empty_break_glass_secret() {
     }
 
     for raw in [
-        include_str!("../../../deploy/profiles/academic-exam.toml"),
-        include_str!("../../../deploy/profiles/default-lab.toml"),
-        include_str!("../../../deploy/profiles/public-kiosk.toml"),
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/profiles/academic-exam.toml"
+        )),
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/profiles/default-lab.toml"
+        )),
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/profiles/public-kiosk.toml"
+        )),
     ] {
         let prof: LockdownProfile = toml::from_str(raw).unwrap();
         assert!(prof.session.break_glass_secret.is_none());
         prof.validate().unwrap();
     }
+}
+
+#[test]
+fn test_lockdown_profile_edge_cases() {
+    let mut p = LockdownProfile::default();
+    p.name = String::from("   ");
+    assert!(p.validate().is_err());
+
+    let mut p_nan = LockdownProfile::default();
+    p_nan.desktop.watermark_opacity = f32::NAN;
+    assert!(p_nan.validate().is_err());
+
+    let mut p_neg = LockdownProfile::default();
+    p_neg.desktop.watermark_opacity = -0.1;
+    assert!(p_neg.validate().is_err());
+
+    let mut p_high = LockdownProfile::default();
+    p_high.desktop.watermark_opacity = 1.01;
+    assert!(p_high.validate().is_err());
+
+    let mut peri = PeripheralPolicy::default();
+    peri.allowed_device_ids.push(String::from("HID\\VID_16C0*"));
+    peri.blocked_device_ids
+        .push(String::from("HID\\VID_16C0&PID_0486"));
+    assert!(!peri.is_device_permitted("HID\\VID_16C0&PID_0486", Some(0x03)));
+    assert!(peri.is_device_permitted("HID\\VID_16C0&PID_0001", Some(0x03)));
+
+    let mut net = NetworkPolicy::default();
+    net.mode = TrafficFilterMode::BlockAllExceptWhitelist;
+    net.allowed_hosts.push(String::new());
+    assert!(net.validate().is_err());
+}
+
+#[test]
+fn test_lockdown_policy_hardening_and_remaining_boundaries() {
+    let mut periph = PeripheralPolicy::default();
+    periph.allow_hid_devices = true;
+    periph.blocked_usb_classes.push(0x03);
+    assert!(!periph.is_device_permitted(r"USB\VID_1234&PID_5678", Some(0x03)));
+
+    periph.blocked_usb_classes.clear();
+    periph.blocked_device_ids.push(String::from("*VID_DEAD*"));
+    assert!(!periph.is_device_permitted(r"USB\VID_DEAD&PID_BEEF\123", None));
+
+    let mut exec = ExecutionPolicy::default();
+    exec.auto_respawn_kiosk = true;
+    exec.kiosk_primary_binary = Some(String::from("   "));
+    assert!(exec.validate().is_err());
+
+    let mut desk = DesktopPolicy::default();
+    desk.enable_watermark = true;
+    desk.watermark_text_template = String::from("   ");
+    assert!(desk.validate().is_err());
+
+    let mut prof = LockdownProfile::default();
+    prof.name = String::from("../evil");
+    assert!(prof.validate().is_err());
+    prof.name = String::from("sub\\evil");
+    assert!(prof.validate().is_err());
+
+    let mut desk2 = DesktopPolicy::default();
+    desk2.watermark_opacity = 0.0;
+    assert!(desk2.validate().is_ok());
+    desk2.watermark_opacity = 1.0;
+    assert!(desk2.validate().is_ok());
+    desk2.watermark_opacity = f32::INFINITY;
+    assert!(desk2.validate().is_err());
+    desk2.watermark_opacity = f32::NEG_INFINITY;
+    assert!(desk2.validate().is_err());
+
+    let mut env = EnvironmentPolicy::default();
+    env.max_audio_output_volume_pct = Some(0);
+    assert!(env.validate().is_ok());
+    env.max_audio_output_volume_pct = Some(100);
+    assert!(env.validate().is_ok());
+    env.max_audio_output_volume_pct = Some(101);
+    assert!(env.validate().is_err());
+
+    let mut periph2 = PeripheralPolicy::default();
+    periph2.pnp_check_interval_ms = 49;
+    assert!(periph2.validate().is_err());
+    periph2.pnp_check_interval_ms = 50;
+    assert!(periph2.validate().is_ok());
+    assert!(!periph2.is_device_permitted(r"USBSTOR\DISK&VEN_SANDISK", None));
+    periph2.allowed_usb_classes.push(0x03);
+    assert!(!periph2.is_device_permitted(r"USB\PRINTER", Some(0x07)));
+    periph2.blocked_device_ids.push(String::from("*BAD_DEV"));
+    assert!(!periph2.is_device_permitted(r"USB\MY_BAD_DEV", Some(0x03)));
+
+    let mut ws = WorkspacePolicy::default();
+    ws.enabled = true;
+    ws.max_scratchpad_bytes = 1024 * 1024 - 1;
+    assert!(ws.validate().is_err());
+    ws.max_scratchpad_bytes = 1024 * 1024;
+    assert!(ws.validate().is_ok());
+
+    let mut sess = SessionPolicy::default();
+    sess.tick_interval_seconds = 0;
+    assert!(sess.validate().is_err());
+
+    assert!(!LockdownState::Validating {
+        profile_name: String::from("p")
+    }
+    .is_locked());
+    assert!(!LockdownState::BreakGlass {
+        profile_name: String::from("p"),
+        unlocked_by: String::from("admin"),
+        timestamp_utc: 1,
+    }
+    .is_locked());
+    assert!(!LockdownState::Terminating {
+        profile_name: String::from("p"),
+        action: PostSessionAction::RebootAndRestore,
+    }
+    .is_locked());
 }
