@@ -1,16 +1,340 @@
-//! Boundary & Negative Edge-Case Tests for openuwf-ctl
+//! Command Execution, Auth Wrapping, JSON Output & Exit Code Tests for ouwfctl
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use clap::Parser;
+use std::collections::VecDeque;
 
+use clap::Parser;
 use openuwf_ctl::cli::{Cli, Commands, FleetAction};
 use openuwf_ctl::executor::{
-    execute_command, EXIT_GENERAL_ERROR, EXIT_INVALID_ARGUMENT, EXIT_SUCCESS,
+    execute_command, EXIT_AUTH_FAILED, EXIT_GENERAL_ERROR, EXIT_INVALID_ARGUMENT,
+    EXIT_IPC_UNAVAILABLE, EXIT_OVERLAY_FULL, EXIT_SUCCESS,
 };
 use openuwf_ctl::output::CliOutput;
-use openuwf_ctl::transport::MockIpcTransport;
-use openuwf_protocol::{FilterStatusDto, IpcRequest, IpcResponse};
+#[cfg(not(windows))]
+use openuwf_ctl::transport::NamedPipeTransport;
+use openuwf_ctl::transport::{validate_response_header, IpcTransport, MockIpcTransport};
+use openuwf_protocol::config::{OpenUwfConfig, ProtectionMode, ThawSpaceConfig};
+use openuwf_protocol::error::ProtocolError;
+use openuwf_protocol::ipc::{
+    IpcHeader, IpcMessageType, IpcRequest, IpcResponse, OverlayTelemetryDto, OUWF_IPC_MAGIC,
+    OUWF_IPC_VERSION,
+};
+use openuwf_protocol::lockdown::{
+    LockdownProfile, LockdownState, PreFlightCheckItem, PreFlightReport,
+};
+use openuwf_protocol::{
+    compute_challenge_proof, FilterStatusDto, OuwfError, VolumeStatusDto, MIN_PBKDF2_ITERATIONS,
+};
+
+#[test]
+fn test_status_command_mock_execution() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "status"]).unwrap();
+    let status_dto = FilterStatusDto {
+        backend_type: String::from("NativeMsUwf"),
+        is_currently_protected: true,
+        is_next_boot_protected: true,
+        thaw_reboots_remaining: 0,
+        uptime_seconds: 1200,
+        volumes: vec![VolumeStatusDto {
+            drive_letter: 'C',
+            device_path: String::from(r"\Device\HarddiskVolume2"),
+            is_protected: true,
+            active_exclusions_count: 1,
+        }],
+    };
+
+    let mut transport = MockIpcTransport::new(vec![Ok(IpcResponse::Status(status_dto))]);
+    let result = execute_command(&cli, &mut transport);
+
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    assert!(result.message.contains("FROZEN (Protected)"));
+    assert_eq!(
+        transport.recorded_requests,
+        vec![IpcRequest::GetStatus, IpcRequest::GetOverlayTelemetry]
+    );
+}
+
+#[test]
+fn test_status_json_output_format() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "--json", "status"]).unwrap();
+    let status_dto = FilterStatusDto {
+        backend_type: String::from("OpenUwfDriver"),
+        is_currently_protected: false,
+        is_next_boot_protected: false,
+        thaw_reboots_remaining: 2,
+        uptime_seconds: 500,
+        volumes: Vec::new(),
+    };
+
+    let mut transport = MockIpcTransport::new(vec![Ok(IpcResponse::Status(status_dto))]);
+    let result = execute_command(&cli, &mut transport);
+
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    let parsed: CliOutput<FilterStatusDto> =
+        serde_json::from_str(&result.message).expect("JSON parsing must succeed");
+    assert!(parsed.success);
+    assert_eq!(parsed.exit_code, 0);
+    assert_eq!(parsed.data.unwrap().backend_type, "OpenUwfDriver");
+}
+
+#[test]
+fn test_status_reports_deep_freeze_mode_and_thaw_space_from_config() {
+    let tmp_cfg = std::env::temp_dir().join(format!(
+        "openuwf_ctl_df_status_{}_{:?}.toml",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let mut cfg = OpenUwfConfig::default();
+    cfg.protection_mode = ProtectionMode::DeepFreeze;
+    cfg.thaw_space = ThawSpaceConfig {
+        enabled: true,
+        drive_letter: 'T',
+        vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
+        size_mb: 4096,
+        auto_mount: true,
+    };
+    std::fs::write(&tmp_cfg, toml::to_string(&cfg).unwrap()).unwrap();
+
+    let status_dto = FilterStatusDto {
+        backend_type: String::from("OpenUwfDriver"),
+        is_currently_protected: true,
+        is_next_boot_protected: true,
+        thaw_reboots_remaining: 0,
+        uptime_seconds: 120,
+        volumes: Vec::new(),
+    };
+    let cli = Cli::try_parse_from(vec![
+        "ouwfctl",
+        "--config",
+        tmp_cfg.to_str().unwrap(),
+        "--json",
+        "status",
+    ])
+    .unwrap();
+    let mut transport = MockIpcTransport::new(vec![
+        Ok(IpcResponse::Status(status_dto)),
+        Err(OuwfError::IpcTransport(String::from("overlay unavailable"))),
+    ]);
+    let res = execute_command(&cli, &mut transport);
+    assert_eq!(res.exit_code, EXIT_SUCCESS);
+    assert!(res.message.contains("\"protection_mode\": \"DeepFreeze\""));
+    assert!(res.message.contains("\"thaw_space_drive\": \"T\""));
+
+    let _ = std::fs::remove_file(&tmp_cfg);
+}
+
+#[test]
+fn test_thawspace_cli_subcommands_status_init_attach_detach() {
+    let tmp_cfg = std::env::temp_dir().join(format!(
+        "openuwf_ctl_ts_{}_{:?}.toml",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let mut cfg = OpenUwfConfig::default();
+    cfg.protection_mode = ProtectionMode::DeepFreeze;
+    cfg.thaw_space = ThawSpaceConfig {
+        enabled: true,
+        drive_letter: 'T',
+        vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
+        size_mb: 2048,
+        auto_mount: true,
+    };
+    std::fs::write(&tmp_cfg, toml::to_string(&cfg).unwrap()).unwrap();
+
+    for sub in ["status", "init", "attach", "detach"] {
+        let cli = Cli::try_parse_from(vec![
+            "ouwfctl",
+            "--config",
+            tmp_cfg.to_str().unwrap(),
+            "--json",
+            "thawspace",
+            sub,
+        ])
+        .unwrap();
+        let mut transport = MockIpcTransport::new(vec![]);
+        let res = execute_command(&cli, &mut transport);
+        assert_eq!(res.exit_code, EXIT_SUCCESS);
+        assert!(res.message.contains(&format!("\"action\": \"{sub}\"")));
+        assert!(res.message.contains("\"drive_letter\": \"T\""));
+    }
+
+    let _ = std::fs::remove_file(&tmp_cfg);
+}
+
+#[test]
+fn test_auth_failure_exit_code() {
+    let cli =
+        Cli::try_parse_from(vec!["ouwfctl", "--password", "wrongpassword", "enable"]).unwrap();
+
+    let mut transport = MockIpcTransport::new(vec![Ok(IpcResponse::Error {
+        code: 401,
+        message: String::from("Unauthorized"),
+    })]);
+
+    let result = execute_command(&cli, &mut transport);
+    assert_eq!(result.exit_code, EXIT_AUTH_FAILED);
+}
+
+#[test]
+fn test_ipc_unavailable_exit_code() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "status"]).unwrap();
+    let mut transport = MockIpcTransport::new(vec![Err(OuwfError::IpcTransport(
+        "Could not connect to pipe".into(),
+    ))]);
+
+    let result = execute_command(&cli, &mut transport);
+    assert_eq!(result.exit_code, EXIT_IPC_UNAVAILABLE);
+}
+
+#[test]
+fn test_invalid_drive_argument_exit_code() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "volume", "protect", "9"]).unwrap();
+    let mut transport = MockIpcTransport::new(Vec::new());
+
+    let result = execute_command(&cli, &mut transport);
+    assert_eq!(result.exit_code, EXIT_INVALID_ARGUMENT);
+    assert!(result.message.contains("Invalid drive letter"));
+}
+
+#[test]
+fn test_thaw_command_dispatches_correct_request() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "thaw", "--reboots", "4"]).unwrap();
+    let mut transport = MockIpcTransport::new(vec![Ok(IpcResponse::Success)]);
+
+    let result = execute_command(&cli, &mut transport);
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    assert_eq!(
+        transport.recorded_requests,
+        vec![IpcRequest::ThawForReboots { count: 4 }]
+    );
+}
+
+#[test]
+fn test_lock_status_mock_execution() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "lock", "status"]).unwrap();
+    let resp = IpcResponse::LockdownStatus {
+        state: LockdownState::Locked {
+            profile_name: String::from("academic-exam"),
+            started_at_utc: 1000,
+            expires_at_utc: Some(2000),
+        },
+        active_profile: Some(LockdownProfile::default()),
+        seconds_remaining: Some(1000),
+    };
+
+    let mut transport = MockIpcTransport::new(vec![Ok(resp)]);
+    let result = execute_command(&cli, &mut transport);
+
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    assert!(result.message.contains("LOCKED (Session Active)"));
+    assert!(result.message.contains("Remaining Time"));
+    assert_eq!(
+        transport.recorded_requests,
+        vec![IpcRequest::QueryLockdownStatus]
+    );
+}
+
+#[test]
+fn test_lock_apply_mock_execution() {
+    let cli = Cli::try_parse_from(vec![
+        "ouwfctl",
+        "lock",
+        "apply",
+        "--profile",
+        "academic-exam",
+        "--duration-minutes",
+        "60",
+    ])
+    .unwrap();
+
+    let mut transport = MockIpcTransport::new(vec![Ok(IpcResponse::Success)]);
+    let result = execute_command(&cli, &mut transport);
+
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    assert_eq!(transport.recorded_requests.len(), 1);
+    match &transport.recorded_requests[0] {
+        IpcRequest::ApplyLockdownProfile { profile } => {
+            assert_eq!(profile.name, "academic-exam");
+            assert_eq!(profile.session.duration_minutes, 60);
+        }
+        _ => panic!("Expected ApplyLockdownProfile request"),
+    }
+}
+
+#[test]
+fn test_lock_check_mock_execution() {
+    let cli =
+        Cli::try_parse_from(vec!["ouwfctl", "lock", "check", "--profile", "default"]).unwrap();
+    let report = PreFlightReport::new(
+        String::from("default"),
+        vec![PreFlightCheckItem {
+            name: String::from("NetworkCheck"),
+            passed: true,
+            message: String::from("All network rules valid"),
+        }],
+        1000,
+    );
+
+    let mut transport = MockIpcTransport::new(vec![Ok(IpcResponse::PreFlightReport(report))]);
+    let result = execute_command(&cli, &mut transport);
+
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    assert!(result.message.contains("[PASS] ALL CHECKS PASSED"));
+    assert!(result.message.contains("NetworkCheck"));
+}
+
+#[test]
+fn test_thaw_zero_reboots_rejected() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "thaw", "--reboots", "0"]).unwrap();
+    let mut transport = MockIpcTransport::new(Vec::new());
+
+    let result = execute_command(&cli, &mut transport);
+    assert_eq!(result.exit_code, EXIT_INVALID_ARGUMENT);
+    assert!(result.message.contains("greater than 0"));
+}
+
+#[test]
+fn test_status_includes_overlay_telemetry() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "--json", "status", "--verbose"]).unwrap();
+    let status_dto = FilterStatusDto {
+        backend_type: String::from("MockBackend"),
+        is_currently_protected: true,
+        is_next_boot_protected: true,
+        thaw_reboots_remaining: 0,
+        uptime_seconds: 300,
+        volumes: Vec::new(),
+    };
+    let overlay_dto = OverlayTelemetryDto {
+        overlay_type: 2,
+        tier1_ram_used_bytes: 128 * 1024 * 1024,
+        tier1_ram_max_bytes: 1024 * 1024 * 1024,
+        tier2_disk_used_bytes: 0,
+        tier2_disk_max_bytes: 20 * 1024 * 1024 * 1024,
+        usage_percentage: 12.5,
+        warning_threshold_percent: 80,
+        critical_threshold_percent: 92,
+    };
+
+    let mut transport = MockIpcTransport::new(vec![
+        Ok(IpcResponse::Status(status_dto)),
+        Ok(IpcResponse::OverlayTelemetry(overlay_dto)),
+    ]);
+    let result = execute_command(&cli, &mut transport);
+
+    assert_eq!(result.exit_code, EXIT_SUCCESS);
+    assert!(result.message.contains("\"overlay\""));
+    assert!(result.message.contains("12.5"));
+}
+
+#[test]
+fn test_account_locked_out_exit_code() {
+    let cli = Cli::try_parse_from(vec!["ouwfctl", "--password", "bad", "status"]).unwrap();
+    let mut transport = MockIpcTransport::new(vec![Err(OuwfError::AccountLockedOut)]);
+
+    let result = execute_command(&cli, &mut transport);
+    assert_eq!(result.exit_code, EXIT_AUTH_FAILED);
+}
 
 #[test]
 fn test_empty_paths_and_invalid_drive_letters_rejected() {
@@ -80,15 +404,6 @@ fn test_service_error_response_exit_code() {
 
 #[test]
 fn test_preflight_failure_json_output_and_whitespace_rejections() {
-    use clap::Parser;
-    use openuwf_ctl::cli::Cli;
-    use openuwf_ctl::executor::{execute_command, EXIT_INVALID_ARGUMENT, EXIT_OVERLAY_FULL};
-    use openuwf_ctl::output::CliOutput;
-    use openuwf_ctl::transport::IpcTransport;
-    use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
-    use openuwf_protocol::lockdown::{PreFlightCheckItem, PreFlightReport};
-    use openuwf_protocol::OuwfError;
-
     struct StaticTransport<F: FnMut() -> Result<IpcResponse, OuwfError> + Send + Sync>(F);
     impl<F: FnMut() -> Result<IpcResponse, OuwfError> + Send + Sync> IpcTransport
         for StaticTransport<F>
@@ -98,7 +413,6 @@ fn test_preflight_failure_json_output_and_whitespace_rejections() {
         }
     }
 
-    // Whitespace-only commit / exclude paths rejected
     let cli_commit = Cli::try_parse_from(["ouwfctl", "commit", "   "]).unwrap();
     let mut t1 = StaticTransport(|| Ok(IpcResponse::Success));
     assert_eq!(
@@ -112,7 +426,6 @@ fn test_preflight_failure_json_output_and_whitespace_rejections() {
         EXIT_INVALID_ARGUMENT
     );
 
-    // PreFlightReport failure in --json mode must report success: false and exit_code: 1
     let report = PreFlightReport::new(
         "exam".into(),
         vec![PreFlightCheckItem {
@@ -132,7 +445,6 @@ fn test_preflight_failure_json_output_and_whitespace_rejections() {
     assert_eq!(parsed.exit_code, 1);
     assert!(parsed.error.is_some());
 
-    // OverlayExhausted & 0x80070070 map to EXIT_OVERLAY_FULL (5)
     let cli_status = Cli::try_parse_from(["ouwfctl", "disable"]).unwrap();
     let mut t_ov = StaticTransport(|| Err(OuwfError::OverlayExhausted));
     assert_eq!(
@@ -154,19 +466,6 @@ fn test_preflight_failure_json_output_and_whitespace_rejections() {
 
 #[test]
 fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
-    use clap::Parser;
-    use openuwf_ctl::cli::Cli;
-    use openuwf_ctl::executor::{
-        execute_command, EXIT_AUTH_FAILED, EXIT_GENERAL_ERROR, EXIT_INVALID_ARGUMENT, EXIT_SUCCESS,
-    };
-    use openuwf_ctl::output::CliOutput;
-    use openuwf_ctl::transport::{IpcTransport, NamedPipeTransport};
-    use openuwf_protocol::error::ProtocolError;
-    use openuwf_protocol::ipc::{IpcRequest, IpcResponse, OverlayTelemetryDto};
-    use openuwf_protocol::lockdown::LockdownState;
-    use openuwf_protocol::OuwfError;
-    use std::collections::VecDeque;
-
     struct QueueTransport {
         responses: VecDeque<Result<IpcResponse, OuwfError>>,
         recorded: Vec<IpcRequest>,
@@ -180,7 +479,6 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
         }
     }
 
-    // 1. Enable --now, Disable --now, Volume Protect 'c' -> 'C', Unprotect 'd', Commit, Exclude, Exam, Maintenance
     let cases: &[(&[&str], IpcRequest)] = &[
         (
             &["ouwfctl", "enable", "--now"],
@@ -253,7 +551,6 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
         assert_eq!(&t.recorded[0], expected);
     }
 
-    // 2. --quiet suppresses ==== banner on lock status
     let cli_quiet = Cli::try_parse_from(["ouwfctl", "--quiet", "lock", "status"]).unwrap();
     let mut t_q = QueueTransport {
         responses: VecDeque::from(vec![Ok(IpcResponse::LockdownStatus {
@@ -267,7 +564,6 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
     assert_eq!(q_res.exit_code, EXIT_SUCCESS);
     assert!(!q_res.message.contains("===="));
 
-    // 3. --json output for OverlayTelemetry & Lock List
     let cli_tel = Cli::try_parse_from(["ouwfctl", "--json", "enable"]).unwrap();
     let mut t_tel = QueueTransport {
         responses: VecDeque::from(vec![Ok(IpcResponse::OverlayTelemetry(
@@ -300,7 +596,6 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
     );
     assert_eq!(list_res.exit_code, EXIT_SUCCESS);
 
-    // 4. Exit code mappings: 401 -> EXIT_AUTH_FAILED, Auth non-401 -> EXIT_GENERAL_ERROR, Protocol -> EXIT_GENERAL_ERROR
     let cli_401 = Cli::try_parse_from(["ouwfctl", "disable"]).unwrap();
     let mut t_401 = QueueTransport {
         responses: VecDeque::from(vec![Ok(IpcResponse::Error {
@@ -323,7 +618,6 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
         EXIT_GENERAL_ERROR
     );
 
-    // 5. Malformed profile TOML rejected with EXIT_INVALID_ARGUMENT
     let tmp_dir = std::env::temp_dir();
     let bad_toml = tmp_dir.join("openuwf_bad_test_profile.toml");
     std::fs::write(&bad_toml, "not = [valid toml").unwrap();
@@ -345,7 +639,6 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
     );
     let _ = std::fs::remove_file(&bad_toml);
 
-    // 6. NamedPipeTransport on Linux returns IpcTransport error
     #[cfg(not(windows))]
     {
         let mut pipe = NamedPipeTransport::new(r"\\.\pipe\OpenUWF_IPC".into(), 5);
@@ -358,13 +651,6 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
 
 #[test]
 fn test_ctl_wraps_privileged_request_with_session_token() {
-    use clap::Parser;
-    use openuwf_ctl::cli::Cli;
-    use openuwf_ctl::executor::{execute_command, EXIT_AUTH_FAILED, EXIT_SUCCESS};
-    use openuwf_ctl::transport::MockIpcTransport;
-    use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
-    use openuwf_protocol::{compute_challenge_proof, MIN_PBKDF2_ITERATIONS};
-
     let tok = [0x42u8; 32];
     let nonce = [0x17u8; 32];
     let salt = [0x29u8; 16];
@@ -406,7 +692,6 @@ fn test_ctl_wraps_privileged_request_with_session_token() {
         } if session_token == tok
     ));
 
-    // Reject downgraded weak PBKDF2 iteration counts fail-closed
     let mut weak_transport = MockIpcTransport::new(vec![Ok(IpcResponse::AuthChallenge {
         challenge_nonce: nonce,
         salt,
@@ -418,9 +703,6 @@ fn test_ctl_wraps_privileged_request_with_session_token() {
 
 #[test]
 fn test_validate_response_header_checks_type_and_sequence_id() {
-    use openuwf_ctl::transport::validate_response_header;
-    use openuwf_protocol::ipc::{IpcHeader, IpcMessageType, OUWF_IPC_MAGIC, OUWF_IPC_VERSION};
-
     let valid = IpcHeader {
         magic: OUWF_IPC_MAGIC,
         version: OUWF_IPC_VERSION,
