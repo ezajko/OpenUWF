@@ -6,5 +6,7 @@
 mod framing;
 #[path = "ipc/fuzz.rs"]
 mod fuzz;
+#[path = "ipc/golden_vectors.rs"]
+mod golden_vectors;
 #[path = "ipc/session_auth.rs"]
 mod session_auth;

@@ -5,6 +5,9 @@
 
 mod common;
 
+#[path = "wmi/mof_parity.rs"]
+mod mof_parity;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
