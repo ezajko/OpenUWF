@@ -2,34 +2,14 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use openuwf_protocol::{FilterStatusDto, IpcRequest, IpcResponse, OuwfError, OverlayTelemetryDto};
-use openuwf_ui::state::{ActiveTab, IpcTransport, UiController, UiState};
-use openuwf_ui::UiConfig;
+mod common;
 
-pub struct MockTransport {
-    pub recorded_requests: Vec<IpcRequest>,
-    pub response_queue: Vec<Result<IpcResponse, OuwfError>>,
-}
+use std::sync::Arc;
 
-impl MockTransport {
-    pub fn new(responses: Vec<Result<IpcResponse, OuwfError>>) -> Self {
-        Self {
-            recorded_requests: Vec::new(),
-            response_queue: responses,
-        }
-    }
-}
-
-impl IpcTransport for MockTransport {
-    fn transact(&mut self, request: &IpcRequest) -> Result<IpcResponse, OuwfError> {
-        self.recorded_requests.push(request.clone());
-        if self.response_queue.is_empty() {
-            Err(OuwfError::IpcTransport("Queue empty".into()))
-        } else {
-            self.response_queue.remove(0)
-        }
-    }
-}
+use common::{sample_filter_status, MockTransport};
+use openuwf_protocol::{IpcRequest, IpcResponse, OuwfError, OverlayTelemetryDto};
+use openuwf_ui::state::{ActiveTab, UiController, UiState};
+use openuwf_ui::{ApplicationWindow, UiConfig};
 
 #[test]
 fn test_ui_state_locking_lifecycle() {
@@ -110,18 +90,9 @@ fn test_ui_controller_telemetry_and_protection() {
     assert!(controller.state.lock().unwrap().telemetry.is_some());
 
     // Test thaw for reboots
-    let status_dto = FilterStatusDto {
-        backend_type: "Mock".into(),
-        is_currently_protected: true,
-        is_next_boot_protected: false,
-        thaw_reboots_remaining: 3,
-        uptime_seconds: 100,
-        volumes: Vec::new(),
-    };
-
     let mut thaw_transport = MockTransport::new(vec![
         Ok(IpcResponse::Success),
-        Ok(IpcResponse::Status(status_dto)),
+        Ok(IpcResponse::Status(sample_filter_status(100, 3))),
     ]);
 
     let thaw_res = controller.thaw_for_reboots(3, &mut thaw_transport);
@@ -137,14 +108,7 @@ fn test_ui_state_lock_clears_cached_data_and_failed_relogin_locks() {
     let mut state = UiState::default();
     state.unlock([0xAA; 32]);
     state.switch_tab(ActiveTab::Maintenance);
-    state.status = Some(FilterStatusDto {
-        backend_type: String::from("Mock"),
-        is_currently_protected: true,
-        is_next_boot_protected: true,
-        thaw_reboots_remaining: 0,
-        uptime_seconds: 10,
-        volumes: Vec::new(),
-    });
+    state.status = Some(sample_filter_status(10, 0));
     state.telemetry = Some(OverlayTelemetryDto {
         overlay_type: 2,
         tier1_ram_used_bytes: 10,
@@ -216,17 +180,9 @@ fn test_ui_controller_set_protection_commit_file_and_all_tabs() {
     let controller = UiController::new(UiConfig::default());
 
     // set_protection success
-    let status_dto = FilterStatusDto {
-        backend_type: String::from("Mock"),
-        is_currently_protected: true,
-        is_next_boot_protected: true,
-        thaw_reboots_remaining: 0,
-        uptime_seconds: 50,
-        volumes: Vec::new(),
-    };
     let mut t_prot = MockTransport::new(vec![
         Ok(IpcResponse::Success),
-        Ok(IpcResponse::Status(status_dto)),
+        Ok(IpcResponse::Status(sample_filter_status(50, 0))),
     ]);
     assert!(controller.set_protection(true, true, &mut t_prot).is_ok());
     assert_eq!(
@@ -280,17 +236,9 @@ fn test_ui_controller_wraps_privileged_requests_after_login() {
     ]);
     controller.login("admin", &mut auth_t).unwrap();
 
-    let status_dto = FilterStatusDto {
-        backend_type: String::from("Mock"),
-        is_currently_protected: true,
-        is_next_boot_protected: true,
-        thaw_reboots_remaining: 0,
-        uptime_seconds: 10,
-        volumes: Vec::new(),
-    };
     let mut prot_t = MockTransport::new(vec![
         Ok(IpcResponse::Success),
-        Ok(IpcResponse::Status(status_dto)),
+        Ok(IpcResponse::Status(sample_filter_status(10, 0))),
     ]);
     controller.set_protection(true, false, &mut prot_t).unwrap();
     assert!(matches!(
@@ -303,10 +251,7 @@ fn test_ui_controller_wraps_privileged_requests_after_login() {
 }
 
 #[test]
-fn test_a11_application_window_validates_config_and_workstation_lockdown_tab() {
-    use openuwf_ui::ApplicationWindow;
-    use std::sync::Arc;
-
+fn test_application_window_config_validation_and_lockdown_tab() {
     let mut invalid_cfg = UiConfig::default();
     invalid_cfg.hotkey_modifiers = 0;
     let bad_app = ApplicationWindow::new(Arc::new(UiController::new(invalid_cfg)));
@@ -323,8 +268,6 @@ fn test_a11_application_window_validates_config_and_workstation_lockdown_tab() {
 
 #[test]
 fn test_ui_controller_poisoned_state_returns_error_instead_of_panicking() {
-    use std::sync::Arc;
-
     let controller = Arc::new(UiController::new(UiConfig::default()));
     let controller_clone = Arc::clone(&controller);
     let _ = std::thread::spawn(move || {
@@ -346,15 +289,8 @@ fn test_ui_controller_poisoned_state_returns_error_instead_of_panicking() {
     ]);
     assert!(controller.login("admin", &mut auth_t).is_err());
 
-    let status_dto = FilterStatusDto {
-        backend_type: String::from("Mock"),
-        is_currently_protected: true,
-        is_next_boot_protected: true,
-        thaw_reboots_remaining: 0,
-        uptime_seconds: 10,
-        volumes: Vec::new(),
-    };
-    let mut status_t = MockTransport::new(vec![Ok(IpcResponse::Status(status_dto))]);
+    let mut status_t =
+        MockTransport::new(vec![Ok(IpcResponse::Status(sample_filter_status(10, 0)))]);
     assert!(controller.refresh_status(&mut status_t).is_err());
 
     let mut prot_t = MockTransport::new(vec![Ok(IpcResponse::Success)]);

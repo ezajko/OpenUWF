@@ -71,7 +71,7 @@ crates/openuwf-service/tests/
 ## 3. Sequential Execution Checklist (One Atomic Commit per Task)
 
 ### Phase 1 — Test Layout Normalization (Existing 282 Tests Preserved)
-- [ ] **T-01 (`openuwf-ui`):** Normalize `tests/{config_tests,state_tests}.rs` -> `tests/{common/mod,config,state}.rs`; rename `test_a11_application_window_*` to `test_application_window_config_validation_and_lockdown_tab`.
+- [x] **T-01 (`openuwf-ui`):** Normalize `tests/{config_tests,state_tests}.rs` -> `tests/{common/mod,config,state}.rs`; rename `test_a11_application_window_*` to `test_application_window_config_validation_and_lockdown_tab`. *(Done: 12 tests verified passing)*
 - [ ] **T-02 (`openuwf-protocol`):** Dissolve `edge_cases_tests.rs` and fold telemetry/session/superblock/config cases into `tests/{config,ipc,ioctl,lockdown}.rs` submodules.
 - [ ] **T-03 (`openuwf-ctl`):** Dissolve `edge_cases_tests.rs` into `tests/cli/{parsing,execution}.rs` and `tests/fleet/{discovery,crypto,deploy_validation}.rs`; rename `test_a12_*` to `test_powershell_and_inf_deployment_invariants`.
 - [ ] **T-04 (`openuwf-driver`):** Extract `common/mod.rs` and dissolve `edge_cases_tests.rs`, `sharded_map_and_minifilter_tests.rs`, `ram_overlay_lifecycle.rs`, `hybrid_boot_immutability.rs`, and `arctic_art_tests.rs` into `data_structures`, `overlay`, `dispatch`, and `boot_and_filter`.
