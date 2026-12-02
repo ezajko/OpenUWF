@@ -126,5 +126,8 @@ jobs:
       - name: Check all Windows user-mode targets
         run: cargo check --workspace --exclude openuwf-driver --all-targets
 
+      - name: Run openuwf-win32 native Windows contract tests
+        run: cargo test -p openuwf-win32 --all-targets
+
       - name: Run user-mode tests on Windows
         run: cargo test --workspace --exclude openuwf-driver

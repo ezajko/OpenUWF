@@ -1,11 +1,12 @@
-//! Host Contract Tests for `openuwf-win32` Power & Execution State FFI Shims
+//! Host & Windows-Native Contract Tests for `openuwf-win32` Power & Execution State FFI Shims
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 #![forbid(unsafe_code)]
 
 use openuwf_win32::{
-    ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, ES_USER_PRESENT,
+    set_thread_execution_state, ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
+    ES_SYSTEM_REQUIRED, ES_USER_PRESENT,
 };
 
 #[test]
@@ -31,8 +32,6 @@ fn test_win32_execution_state_constants_match_sdk_bitmasks() {
 #[cfg(not(windows))]
 #[test]
 fn test_set_thread_execution_state_non_windows_noop_parity() {
-    use openuwf_win32::set_thread_execution_state;
-
     assert_eq!(set_thread_execution_state(0), 0);
     assert_eq!(set_thread_execution_state(ES_CONTINUOUS), ES_CONTINUOUS);
 
@@ -42,4 +41,14 @@ fn test_set_thread_execution_state_non_windows_noop_parity() {
     let away_flags = ES_CONTINUOUS | ES_AWAYMODE_REQUIRED | ES_USER_PRESENT;
     assert_eq!(set_thread_execution_state(away_flags), away_flags);
     assert_eq!(set_thread_execution_state(u32::MAX), u32::MAX);
+}
+
+#[cfg(windows)]
+#[test]
+fn test_set_thread_execution_state_windows_native_execution() {
+    let prev = set_thread_execution_state(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+    assert_ne!(prev, 0);
+
+    let restored = set_thread_execution_state(ES_CONTINUOUS);
+    assert_ne!(restored, 0);
 }

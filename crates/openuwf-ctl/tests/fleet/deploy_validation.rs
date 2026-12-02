@@ -146,6 +146,24 @@ fn test_powershell_and_inf_deployment_invariants() {
         .expect("read Enable-TestLab.ps1");
     assert!(testlab_ps1.contains("$LASTEXITCODE"));
 
+    let pester_ps1 =
+        std::fs::read_to_string(root.join("scripts/powershell/Tests/OpenUWF.Acceptance.Tests.ps1"))
+            .expect("read OpenUWF.Acceptance.Tests.ps1");
+    assert!(pester_ps1.contains("Set-StrictMode -Version Latest"));
+    assert!(pester_ps1.contains("--password-stdin"));
+    assert!(pester_ps1.contains("openuwf.sys"));
+    for cim_class in [
+        "UWF_Filter",
+        "UWF_Volume",
+        "UWF_Overlay",
+        "OpenUWF_Lockdown",
+    ] {
+        assert!(
+            pester_ps1.contains(cim_class),
+            "Pester acceptance suite missing CIM class {cim_class}"
+        );
+    }
+
     let inf = std::fs::read_to_string(root.join("deploy/openuwf.inf")).expect("read openuwf.inf");
     assert!(inf.contains("{71A27CDD-812A-11CF-BEC7-08002BE2092F}"));
     assert!(inf.contains("UpperFilters"));

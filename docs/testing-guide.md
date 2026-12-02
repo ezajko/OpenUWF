@@ -102,6 +102,17 @@ Sign `openuwf.sys` with a local self-signed certificate (`New-SelfSignedCertific
    - Log into a non-admin account in Session 1 while `openuwf-service` runs in Session 0 (`SYSTEM`).
    - Verify WFP network isolation, `USBSTOR` / hardware ID blocking, `WaaSMedicSvc` containment, `WH_KEYBOARD_LL` hotkey suppression, and `break-glass` recovery.
 
+### 4.4 Automated Pester Acceptance Runner
+Steps §4.3.1–§4.3.4 are codified in [OpenUWF.Acceptance.Tests.ps1](../scripts/powershell/Tests/OpenUWF.Acceptance.Tests.ps1) (`Pester` 5 tags: `ServiceSmoke`, `WmiContract`, `DriverPreReboot`, `DriverPostReboot`, `Lockdown`):
+
+```powershell
+# Pre-reboot smoke, WMI, and D: sentinel/commit setup
+Invoke-Pester -Path .\scripts\powershell\Tests\OpenUWF.Acceptance.Tests.ps1 -Tag ServiceSmoke,WmiContract,DriverPreReboot
+
+# After VM reboot: verify D: overlay reversion + lockdown lifecycle
+Invoke-Pester -Path .\scripts\powershell\Tests\OpenUWF.Acceptance.Tests.ps1 -Tag DriverPostReboot,Lockdown
+```
+
 ---
 
 ## 5. References

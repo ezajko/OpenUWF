@@ -95,4 +95,4 @@ crates/openuwf-service/tests/
   - Extend `.github/workflows/ci.yml` with timed `cargo fuzz run` smoke checks, `cargo miri test` (`openuwf-protocol`, `openuwf-driver` lock-free structures), `TSan` concurrency job, and `cargo-llvm-cov --fail-under-lines` thresholds.
 
 ### Phase 3 — Windows SDK / VM Tier (Coupled with `A-16b` & `A-17`)
-- [ ] **T-13 (Windows Native & QEMU/KVM Acceptance Suite):** Enable `openuwf-win32` native Windows integration tests on `windows-build` CI and automate `docs/testing-guide.md` §4.3 via reproducible Pester (`*.Tests.ps1`) scripts for `D:`/`C:` VM verification under `Driver Verifier`.
+- [x] **T-13 (Windows Native & QEMU/KVM Acceptance Suite):** Enable `openuwf-win32` native Windows integration tests on `windows-build` CI and automate `docs/testing-guide.md` §4.3 via reproducible Pester (`scripts/powershell/Tests/OpenUWF.Acceptance.Tests.ps1`) scripts for `D:`/`C:` VM verification under `Driver Verifier`. *(Done: Pester acceptance suite + `#[cfg(windows)]` `openuwf-win32` test + `windows-build` CI test step + host invariant validation committed; Windows/VM execution runs alongside `A-16b`/`A-17`)*
