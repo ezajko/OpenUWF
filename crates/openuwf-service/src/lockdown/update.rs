@@ -15,6 +15,11 @@ pub const SERVICE_WUAUSERV: &str = "wuauserv";
 pub const SERVICE_USOSVC: &str = "UsoSvc";
 pub const SERVICE_BITS: &str = "BITS";
 pub const SERVICE_DOSVC: &str = "DoSvc";
+pub const SERVICE_WAASMEDICSVC: &str = "WaaSMedicSvc";
+
+/// Windows Update and remediation scheduled tasks suppressed on Windows Pro/Home SKUs.
+pub const TASK_UPDATE_ORCHESTRATOR: &str = r"\Microsoft\Windows\UpdateOrchestrator\Schedule Scan";
+pub const TASK_WAASMEDIC: &str = r"\Microsoft\Windows\WaaSMedic\PerformRemediation";
 
 /// Registry values enforced under HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU.
 pub const REG_AU_PATH: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU";
@@ -23,7 +28,7 @@ pub const VAL_AU_OPTIONS: &str = "AUOptions";
 pub const VAL_NO_AUTO_REBOOT_WITH_USERS: &str = "NoAutoRebootWithLoggedOnUsers";
 
 /// Live telemetry and operational status of the System Update Containment Engine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct UpdateContainmentStatus {
     pub active: bool,
     pub windows_update_blocked: bool,
@@ -32,20 +37,8 @@ pub struct UpdateContainmentStatus {
     pub reboot_notifications_suppressed: bool,
     pub suspended_services: Vec<String>,
     pub active_registry_overrides: Vec<(String, u32)>,
-}
-
-impl Default for UpdateContainmentStatus {
-    fn default() -> Self {
-        Self {
-            active: false,
-            windows_update_blocked: false,
-            bits_paused: false,
-            delivery_optimization_blocked: false,
-            reboot_notifications_suppressed: false,
-            suspended_services: Vec::new(),
-            active_registry_overrides: Vec::new(),
-        }
-    }
+    #[serde(default)]
+    pub suppressed_tasks: Vec<String>,
 }
 
 /// System Update Containment Engine controlling SCM services and Windows Update AU registry.
@@ -55,6 +48,7 @@ impl Default for UpdateContainmentStatus {
 pub struct WindowsUpdateController {
     status: UpdateContainmentStatus,
     target_services: Vec<String>,
+    target_tasks: Vec<String>,
     original_service_states: HashMap<String, String>,
 }
 
@@ -74,6 +68,26 @@ impl WindowsUpdateController {
                 String::from(SERVICE_BITS),
                 String::from(SERVICE_DOSVC),
             ],
+            target_tasks: Vec::new(),
+            original_service_states: HashMap::new(),
+        }
+    }
+
+    /// Configures Home/Pro SKU hardening adding `WaaSMedicSvc` and UpdateOrchestrator/WaaSMedic scheduled tasks.
+    pub fn with_home_sku_hardening() -> Self {
+        Self {
+            status: UpdateContainmentStatus::default(),
+            target_services: vec![
+                String::from(SERVICE_WUAUSERV),
+                String::from(SERVICE_USOSVC),
+                String::from(SERVICE_BITS),
+                String::from(SERVICE_DOSVC),
+                String::from(SERVICE_WAASMEDICSVC),
+            ],
+            target_tasks: vec![
+                String::from(TASK_UPDATE_ORCHESTRATOR),
+                String::from(TASK_WAASMEDIC),
+            ],
             original_service_states: HashMap::new(),
         }
     }
@@ -83,6 +97,7 @@ impl WindowsUpdateController {
         Self {
             status: UpdateContainmentStatus::default(),
             target_services: services,
+            target_tasks: Vec::new(),
             original_service_states: HashMap::new(),
         }
     }
@@ -108,6 +123,7 @@ impl UpdateContainmentEngine for WindowsUpdateController {
         let mut reg_overrides = Vec::new();
 
         // 1. Service Control Manager (SCM) State Suspension
+        let mut suppressed_tasks = Vec::new();
         if policy.block_windows_update {
             if self.target_services.contains(&SERVICE_WUAUSERV.to_string()) {
                 suspended.push(String::from(SERVICE_WUAUSERV));
@@ -115,6 +131,13 @@ impl UpdateContainmentEngine for WindowsUpdateController {
             if self.target_services.contains(&SERVICE_USOSVC.to_string()) {
                 suspended.push(String::from(SERVICE_USOSVC));
             }
+            if self
+                .target_services
+                .contains(&SERVICE_WAASMEDICSVC.to_string())
+            {
+                suspended.push(String::from(SERVICE_WAASMEDICSVC));
+            }
+            suppressed_tasks.extend(self.target_tasks.iter().cloned());
         }
 
         if policy.pause_bits_service && self.target_services.contains(&SERVICE_BITS.to_string()) {
@@ -148,6 +171,7 @@ impl UpdateContainmentEngine for WindowsUpdateController {
             reboot_notifications_suppressed: policy.suppress_reboot_notifications,
             suspended_services: suspended,
             active_registry_overrides: reg_overrides,
+            suppressed_tasks,
         };
 
         Ok(())

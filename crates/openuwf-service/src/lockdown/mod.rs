@@ -29,8 +29,8 @@ pub use process::{ProcessEvaluationRecord, ProcessSentinel, ProcessSentinelStatu
 pub use traits::*;
 pub use update::{
     UpdateContainmentStatus, WindowsUpdateController, REG_AU_PATH, SERVICE_BITS, SERVICE_DOSVC,
-    SERVICE_USOSVC, SERVICE_WUAUSERV, VAL_AU_OPTIONS, VAL_NO_AUTO_REBOOT_WITH_USERS,
-    VAL_NO_AUTO_UPDATE,
+    SERVICE_USOSVC, SERVICE_WAASMEDICSVC, SERVICE_WUAUSERV, TASK_UPDATE_ORCHESTRATOR,
+    TASK_WAASMEDIC, VAL_AU_OPTIONS, VAL_NO_AUTO_REBOOT_WITH_USERS, VAL_NO_AUTO_UPDATE,
 };
 pub use wfp::{CompiledFilterRule, FilterAction, WfpEngineStatus, WfpNetworkContainmentEngine};
 pub use workspace::DefaultWorkspaceManager;

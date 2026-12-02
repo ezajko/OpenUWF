@@ -7,6 +7,9 @@ use std::sync::RwLock;
 
 use openuwf_protocol::{FilterStatusDto, OuwfError, OverlayTelemetryDto, VolumeStatusDto};
 
+pub mod driver;
+pub use driver::{DriverIoctlTransport, OpenUwfDriverBackend};
+
 /// Abstract trait representing an underlying write filter implementation.
 pub trait WriteFilterBackend: Send + Sync {
     fn get_status(&self) -> Result<FilterStatusDto, OuwfError>;

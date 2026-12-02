@@ -2,9 +2,9 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-#[cfg(windows)]
 use openuwf_protocol::{
     decode_header, decode_payload, encode_frame, IpcMessageType, OUWF_IPC_FRAME_HEADER_SIZE,
 };
@@ -38,7 +38,6 @@ impl IpcTransport for NamedPipeTransport {
         #[cfg(windows)]
         {
             use std::fs::OpenOptions;
-            use std::io::{Read, Write};
 
             let mut pipe = OpenOptions::new()
                 .read(true)
@@ -51,26 +50,7 @@ impl IpcTransport for NamedPipeTransport {
                     ))
                 })?;
 
-            let frame = encode_frame(IpcMessageType::Request, seq_id, request)?;
-            pipe.write_all(&frame)
-                .map_err(|e| OuwfError::IpcTransport(format!("Failed to write request: {}", e)))?;
-            pipe.flush()
-                .map_err(|e| OuwfError::IpcTransport(format!("Failed to flush pipe: {}", e)))?;
-
-            let mut header_buf = [0u8; OUWF_IPC_FRAME_HEADER_SIZE];
-            pipe.read_exact(&mut header_buf).map_err(|e| {
-                OuwfError::IpcTransport(format!("Failed to read response header: {}", e))
-            })?;
-
-            let header = decode_header(&header_buf)?;
-            validate_response_header(&header, seq_id)?;
-            let mut payload_buf = vec![0u8; header.payload_len as usize];
-            pipe.read_exact(&mut payload_buf).map_err(|e| {
-                OuwfError::IpcTransport(format!("Failed to read response payload: {}", e))
-            })?;
-
-            let response: IpcResponse = decode_payload(&header, &payload_buf)?;
-            Ok(response)
+            transact_over_stream(&mut pipe, seq_id, request)
         }
         #[cfg(not(windows))]
         {
@@ -81,6 +61,36 @@ impl IpcTransport for NamedPipeTransport {
             )))
         }
     }
+}
+
+/// Sends a framed `IpcRequest` over any byte stream and reads one correlated `IpcResponse`.
+pub fn transact_over_stream<S: Read + Write>(
+    stream: &mut S,
+    seq_id: u32,
+    request: &IpcRequest,
+) -> Result<IpcResponse, OuwfError> {
+    let frame = encode_frame(IpcMessageType::Request, seq_id, request)?;
+    stream
+        .write_all(&frame)
+        .map_err(|e| OuwfError::IpcTransport(format!("Failed to write request: {}", e)))?;
+    stream
+        .flush()
+        .map_err(|e| OuwfError::IpcTransport(format!("Failed to flush pipe: {}", e)))?;
+
+    let mut header_buf = [0u8; OUWF_IPC_FRAME_HEADER_SIZE];
+    stream
+        .read_exact(&mut header_buf)
+        .map_err(|e| OuwfError::IpcTransport(format!("Failed to read response header: {}", e)))?;
+
+    let header = decode_header(&header_buf)?;
+    validate_response_header(&header, seq_id)?;
+    let mut payload_buf = vec![0u8; header.payload_len as usize];
+    stream
+        .read_exact(&mut payload_buf)
+        .map_err(|e| OuwfError::IpcTransport(format!("Failed to read response payload: {}", e)))?;
+
+    let response: IpcResponse = decode_payload(&header, &payload_buf)?;
+    Ok(response)
 }
 
 /// Validates that a decoded IPC response header matches the expected response type and sequence ID.

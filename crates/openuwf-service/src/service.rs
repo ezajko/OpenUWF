@@ -9,7 +9,10 @@ use openuwf_protocol::{
     expand_system_path, OpenUwfConfig, OuwfError, PassphraseVerifier, ProtectionMode,
 };
 
-use crate::backend::{MockWriteFilterBackend, NativeMsUwfBackend, WriteFilterBackend};
+use crate::backend::{
+    DriverIoctlTransport, MockWriteFilterBackend, NativeMsUwfBackend, OpenUwfDriverBackend,
+    WriteFilterBackend,
+};
 use crate::dispatcher::IpcDispatcher;
 use crate::lockdown::{
     DefaultWorkspaceManager, LockdownCoordinator, PnpPeripheralControlEngine, ProcessSentinel,
@@ -23,6 +26,14 @@ use crate::thaw_space::{
     Win32ThawSpaceManager,
 };
 use crate::wmi::OpenUwfWmiDispatcher;
+
+/// Selects which `WriteFilterBackend` implementation backs an `OpenUwfService` instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceBackendKind {
+    Mock,
+    Driver,
+    NativeMsUwf,
+}
 
 pub struct OpenUwfService {
     pub config: OpenUwfConfig,
@@ -44,7 +55,38 @@ impl OpenUwfService {
         } else {
             Arc::new(NativeMsUwfBackend::default())
         };
+        Self::build_with_backend(config, backend, mock)
+    }
 
+    pub fn new_with_backend(
+        config: OpenUwfConfig,
+        backend_kind: ServiceBackendKind,
+        driver_transport: Option<Arc<dyn DriverIoctlTransport>>,
+    ) -> Result<Self, OuwfError> {
+        let (backend, use_mock_thaw): (Arc<dyn WriteFilterBackend>, bool) = match backend_kind {
+            ServiceBackendKind::Mock => (Arc::new(MockWriteFilterBackend::default()), true),
+            ServiceBackendKind::NativeMsUwf => (Arc::new(NativeMsUwfBackend::default()), false),
+            ServiceBackendKind::Driver => {
+                let transport = driver_transport.ok_or_else(|| {
+                    OuwfError::IpcTransport(String::from(
+                        "Driver backend selected without an active DriverIoctlTransport",
+                    ))
+                })?;
+                let driver_backend = OpenUwfDriverBackend::new(transport).with_thresholds(
+                    config.overlay.warning_threshold_percent,
+                    config.overlay.critical_reboot_threshold_percent,
+                )?;
+                (Arc::new(driver_backend), false)
+            }
+        };
+        Ok(Self::build_with_backend(config, backend, use_mock_thaw))
+    }
+
+    fn build_with_backend(
+        config: OpenUwfConfig,
+        backend: Arc<dyn WriteFilterBackend>,
+        mock_thaw: bool,
+    ) -> Self {
         let maintenance = Arc::new(MaintenanceRunner::new(config.maintenance.clone()));
 
         let coordinator = StandardLockdownCoordinator::new(
@@ -103,7 +145,7 @@ impl OpenUwfService {
             )
             .with_max_frame_bytes(config.service.max_frame_size_bytes as usize),
         );
-        let thaw_space: Arc<dyn ThawSpaceManager> = if mock {
+        let thaw_space: Arc<dyn ThawSpaceManager> = if mock_thaw {
             Arc::new(MockThawSpaceManager::default())
         } else {
             Arc::new(Win32ThawSpaceManager)

@@ -79,5 +79,7 @@ Each remediation item must follow the standard workflow: **Spec → Test (TDD) �
 
 ## Batch 5 — Windows / WDK Native Target (Requires Windows / WDK / VM — `R-03` & `R-04`)
 
-- [ ] **A-16 (Critical — R-03): Implement `openuwf-win32` FFI shims, `OpenUwfDriverBackend`, Named Pipe Server + ACLs, `Win32ThawSpaceManager`, `IWbemDecoupledRegistrar`, WFP/SetupAPI/SCM/Shell adapters**
+- [x] **A-16a (Critical — R-03, Portable Layer): Specify Win32 FFI adapters (`docs/specs/12-win32-ffi-and-service-adapters.md`) and implement host-verified `OpenUwfDriverBackend` (`DriverIoctlTransport`), dual-pipe `IpcPipeServer` framing & telemetry privilege isolation, `transact_over_stream`, `ServiceBackendKind::Driver`, and Home/Pro SKU Update task planning (`WaaSMedicSvc`, `UpdateOrchestrator`)** *(Resolved on Linux host; portable adapters verified without `unsafe` under `#![forbid(unsafe_code)]`)*
+  - *Files:* `docs/specs/12-win32-ffi-and-service-adapters.md`, `crates/openuwf-service/src/{backend/driver.rs,backend/mod.rs,ipc_server.rs,lib.rs,service.rs,lockdown/update.rs,lockdown/mod.rs}`, `crates/openuwf-ctl/src/transport.rs`, `crates/openuwf-service/tests/driver_backend_and_ipc_tests.rs`
+- [ ] **A-16b (Critical — R-03, Requires Windows SDK / CI / VM): Implement `openuwf-win32` `#[cfg(windows)]` FFI shims (`CreateFileW`/`DeviceIoControl`, Named Pipe SDDL/impersonation, `VirtDisk.dll`, `IWbemDecoupledRegistrar`, WFP/SetupAPI/SCM/Shell, `InitiateSystemShutdownExW`) and verify via `windows-build` CI & Windows VM**
 - [ ] **A-17 (Critical — R-04): Add `wdk-sys`/`cargo-wdk` build plumbing, real `DriverEntry`/`IoCallDriver`/`FltRegisterFilter` IRP handling, 4K A/B superblocks, and validate under `Driver Verifier` in Windows VM**

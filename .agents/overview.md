@@ -337,6 +337,13 @@
 - **Decision:** Eliminate all 99 production `.unwrap()` calls across `openuwf-service` (`dispatcher.rs`, `backend/mod.rs`, `lockdown/*.rs`) and `openuwf-ui` (`state.rs`) using typed mutex/RwLock error mappers (`lock_state`, `read_guard`/`write_guard`, `lock_checked`) for `Result`-returning security paths and `lock_unpoisoned` for non-fallible status/telemetry accessors, confirming zero `.unwrap()` / `.expect()` across all 4 user-mode crates (`openuwf-protocol`, `openuwf-service`, `openuwf-ctl`, `openuwf-ui`). Simultaneously close remaining `OpenUwfWmiDispatcher` contract gaps in `docs/specs/08-decoupled-wmi-provider.md`, `backend/mod.rs`, and `wmi/mod.rs`: unprotect all volumes in `UWF_Filter.ResetSettings`, dispatch `UWF_Volume.CommitFileDeletion` via `WriteFilterBackend::commit_file_deletion`, fail closed with `WBEM_E_FAILED` when `OpenUWF_Lockdown` methods lack an attached coordinator, parse JSON/TOML/`ProfileRepository`/named profile payloads cleanly while rejecting malformed JSON/TOML, and enforce strict boolean `CurrentSession=` and `"X"` / `"X:"` `DriveLetter` parsing.
 - **Rationale:** Eliminates lock-poisoning crash vectors in privileged Session 0 service and Session 1 UI controllers and brings `OpenUwfWmiDispatcher` into full parity with `mof/openuwf.mof` and Spec 08 prior to Batch 5 Windows/WDK integration.
 
+---
+
+### ADR-022: Portable `OpenUwfDriverBackend` & Dual-Pipe IPC Adapter Seams (`A-16a`)
+- **Date:** 2026-12-02 | **Status:** Accepted
+- **Decision:** Partition `A-16` (`R-03`) into host-verified portable seams (`A-16a`) and Windows-toolchain `#[cfg(windows)]` FFI (`A-16b`). Author `docs/specs/12-win32-ffi-and-service-adapters.md` citing MSDN APIs and 4-point `// SAFETY:` contracts, then implement `#![forbid(unsafe_code)]` portable adapters: `OpenUwfDriverBackend` over `DriverIoctlTransport` (explicit little-endian `IOCTL_OUWF_*` wire codecs with fail-closed magic/version/NTSTATUS validation), `IpcPipeServer` enforcing `IpcEndpointRole::Telemetry` non-privileged isolation and pre-allocation `max_frame_size_bytes` caps, `transact_over_stream` client framing extraction in `openuwf-ctl`, `ServiceBackendKind::Driver` wiring in `OpenUwfService::new_with_backend`, and `WindowsUpdateController::with_home_sku_hardening()` (`WaaSMedicSvc` + `UpdateOrchestrator`/`WaaSMedic` tasks).
+- **Rationale:** Enables deterministic compilation and integration testing of IOCTL marshaling and dual-pipe security boundaries on Linux without introducing unverified `#[cfg(windows)]` `unsafe` FFI code until an MSVC/Windows target toolchain is attached (`A-16b`).
+
 
 
 
