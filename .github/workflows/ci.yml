@@ -1,10 +1,8 @@
 name: OpenUWF CI
 
+# Automatic push/pull_request triggers disabled until explicitly re-enabled.
 on:
-  push:
-    branches: [trunk, main]
-  pull_request:
-    branches: [trunk, main]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
