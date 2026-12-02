@@ -10,3 +10,5 @@ mod auth;
 mod dispatcher;
 #[path = "ipc/pipe_server.rs"]
 mod pipe_server;
+#[path = "ipc/stream_faults.rs"]
+mod stream_faults;

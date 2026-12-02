@@ -41,7 +41,14 @@ impl ConfigStore {
     /// If the file exists but is unreadable, malformed TOML, or fails `validate()`,
     /// fails deterministically with `OuwfError`.
     pub fn load_or_default(path: &Path) -> Result<OpenUwfConfig, OuwfError> {
-        if !path.exists() {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Err(OuwfError::IpcTransport(format!(
+                    "Symlink configuration files are not permitted: '{}'",
+                    path.display()
+                )));
+            }
+        } else if !path.exists() {
             return Ok(OpenUwfConfig::default());
         }
 
@@ -85,7 +92,24 @@ impl ConfigStore {
             OuwfError::IpcTransport(format!("Failed to serialize configuration: {}", e))
         })?;
 
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Err(OuwfError::IpcTransport(format!(
+                    "Refusing to overwrite symlink configuration path '{}'",
+                    path.display()
+                )));
+            }
+        }
+
         let tmp_path = path.with_extension("toml.tmp");
+        if let Ok(meta) = fs::symlink_metadata(&tmp_path) {
+            if meta.file_type().is_symlink() {
+                return Err(OuwfError::IpcTransport(format!(
+                    "Refusing to write through symlink temp file '{}'",
+                    tmp_path.display()
+                )));
+            }
+        }
         fs::write(&tmp_path, serialized.as_bytes()).map_err(|e| {
             OuwfError::IpcTransport(format!(
                 "Failed to write temporary configuration '{}': {}",
@@ -129,6 +153,12 @@ impl ProfileRepository {
 
         for entry in read_dir.flatten() {
             let path = entry.path();
+            if fs::symlink_metadata(&path)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(true)
+            {
+                continue;
+            }
             if path.extension().and_then(|s| s.to_str()) == Some("toml") {
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if let Ok(profile) = toml::from_str::<LockdownProfile>(&raw) {

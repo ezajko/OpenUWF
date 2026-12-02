@@ -84,7 +84,7 @@ crates/openuwf-service/tests/
 - [x] **T-09 (Schema & Wire Golden-Vector Parity):** *(Done: +8 tests; 316 total verified passing)*
   - Parse `mof/openuwf.mof` inside `openuwf-service/tests/wmi/mof_parity.rs` to assert every CIM class, method, and `[in]`/`[out]` parameter matches `OpenUwfWmiDispatcher`.
   - Pin canonical serialized Postcard/header/IOCTL golden byte arrays in `openuwf-protocol` (`ipc/golden_vectors.rs`, `ioctl/abi_layout.rs`) to guard cross-boundary ABI stability.
-- [ ] **T-10 (Fault-Injection & Stream Resilience):**
+- [x] **T-10 (Fault-Injection & Stream Resilience):** *(Done: symlink fail-closed hardening in `ConfigStore` + `ProfileRepository::list_profiles` and +5 fault-injection tests; 321 total verified passing)*
   - Test `IpcPipeServer` and `transact_over_stream` against a `ChunkedStream` adapter yielding 1–3 bytes per `read()`, injecting `ErrorKind::Interrupted`, and mid-frame EOF (`ipc/stream_faults.rs`).
   - Test `ConfigStore` / `ProfileRepository` against existing `.toml.tmp` files, symlinked profile/config entries, and read-only directory permissions, plus clean `OpenUwfService::spawn_telemetry_loops()` + `stop()` thread join verification.
 - [ ] **T-11 (Concurrency & Oracle Stress):**

@@ -10,7 +10,7 @@
 
 | Metric | Value | Scope |
 | :--- | :---: | :--- |
-| **Total Automated Tests** | **316** | **251** user-mode (`--workspace --exclude openuwf-driver`) + **65** `openuwf-driver` |
+| **Total Automated Tests** | **321** | **256** user-mode (`--workspace --exclude openuwf-driver`) + **65** `openuwf-driver` |
 | **Production Source (`crates/*/src/`)** | **17,063 LOC** | Across all 6 workspace crates (`0` `.unwrap()` / `.expect()` across all 5 user-mode crates) |
 | **Integration Tests (`crates/*/tests/`)** | **11,943 LOC** | Across 67 normalized files (shared `common/mod.rs` + domain suites; excluding inline `#[cfg(test)]` modules in `src/`) |
 | **`#[cfg(windows)]` Blocks** | **9** | Across Rust source files (plus 2 `[target.'cfg(windows)'.dependencies]` Cargo blocks); compile-checked on `windows-latest` CI |

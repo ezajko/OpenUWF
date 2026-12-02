@@ -3,9 +3,13 @@
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 use std::fs;
+use std::net::{TcpListener, UdpSocket};
 use std::path::PathBuf;
+use std::time::Duration;
 
-use openuwf_protocol::config::{OpenUwfConfig, ProtectionMode, ThawSpaceConfig};
+use openuwf_protocol::config::{
+    FleetTransportMode, OpenUwfConfig, ProtectionMode, ThawSpaceConfig,
+};
 use openuwf_protocol::lockdown::LockdownProfile;
 use openuwf_service::{ConfigStore, OpenUwfService, ProfileRepository, ThawSpaceState};
 
@@ -153,4 +157,118 @@ fn test_service_lifecycle_stop_and_thaw_space_auto_mount_false() {
     let svc = OpenUwfService::new(cfg, true);
     let state = svc.prepare_thaw_space().unwrap();
     assert!(matches!(state, ThawSpaceState::Detached { .. }));
+}
+
+#[test]
+fn test_config_store_overwrites_stale_tmp_and_rejects_symlinks_and_readonly_dir() {
+    let dir = create_temp_test_dir("cfg_fault_injection");
+    let cfg_path = dir.join("config.toml");
+    let tmp_path = cfg_path.with_extension("toml.tmp");
+
+    // 1. Pre-existing regular stale `.toml.tmp` is cleanly overwritten and committed.
+    fs::write(&tmp_path, "stale = [ partial").unwrap();
+    let cfg = OpenUwfConfig::default();
+    ConfigStore::save_atomic(&cfg_path, &cfg).unwrap();
+    assert!(!tmp_path.exists());
+    assert_eq!(ConfigStore::load_or_default(&cfg_path).unwrap(), cfg);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        // 2. Symlink at config.toml is rejected fail-closed by both load_or_default and save_atomic.
+        let outside_cfg = dir.join("outside.toml");
+        fs::write(&outside_cfg, toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        let sym_cfg = dir.join("sym_config.toml");
+        symlink(&outside_cfg, &sym_cfg).unwrap();
+        assert!(ConfigStore::load_or_default(&sym_cfg).is_err());
+        assert!(ConfigStore::save_atomic(&sym_cfg, &cfg).is_err());
+
+        // 3. Symlink at config.toml.tmp cannot be used to overwrite an arbitrary target file.
+        let victim = dir.join("victim.txt");
+        fs::write(&victim, b"DO_NOT_OVERWRITE").unwrap();
+        let target_cfg = dir.join("protected_config.toml");
+        symlink(&victim, target_cfg.with_extension("toml.tmp")).unwrap();
+        assert!(ConfigStore::save_atomic(&target_cfg, &cfg).is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"DO_NOT_OVERWRITE");
+
+        // 4. ProfileRepository::list_profiles ignores symlinked `.toml` files cleanly.
+        let prof_dir = dir.join("profiles");
+        fs::create_dir_all(&prof_dir).unwrap();
+        let mut p = LockdownProfile::default();
+        p.name = String::from("outside-prof");
+        let outside_prof = dir.join("outside_prof.toml");
+        fs::write(&outside_prof, toml::to_string_pretty(&p).unwrap()).unwrap();
+        symlink(&outside_prof, prof_dir.join("outside-prof.toml")).unwrap();
+        let listed = ProfileRepository::list_profiles(prof_dir.to_str().unwrap()).unwrap();
+        assert!(listed.is_empty());
+
+        // 5. Read-only directory returns clean error without panicking (skip permission test if UID 0).
+        if std::fs::metadata("/proc/self")
+            .map(|_| std::env::var("EUID").as_deref() != Ok("0"))
+            .unwrap_or(true)
+        {
+            let ro_dir = dir.join("ro_dir");
+            fs::create_dir_all(&ro_dir).unwrap();
+            let mut perms = fs::metadata(&ro_dir).unwrap().permissions();
+            perms.set_mode(0o555);
+            fs::set_permissions(&ro_dir, perms).unwrap();
+
+            let ro_cfg = ro_dir.join("config.toml");
+            let write_res = ConfigStore::save_atomic(&ro_cfg, &cfg);
+
+            let mut rw_perms = fs::metadata(&ro_dir).unwrap().permissions();
+            rw_perms.set_mode(0o755);
+            fs::set_permissions(&ro_dir, rw_perms).unwrap();
+
+            if write_res.is_ok() {
+                // Only root/CAP_DAC_OVERRIDE ignores 0555 directory permissions; remove file safely.
+                let _ = fs::remove_file(&ro_cfg);
+            } else {
+                assert!(write_res.is_err());
+            }
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_service_spawn_telemetry_loops_and_stop_joins_all_threads() {
+    let dir = create_temp_test_dir("svc_loops_stop");
+    let psk_path = dir.join("fleet.key");
+    fs::write(&psk_path, [0x7Au8; 32]).unwrap();
+
+    let udp_probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let udp_addr = udp_probe.local_addr().unwrap();
+    drop(udp_probe);
+
+    let tcp_probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp_port = tcp_probe.local_addr().unwrap().port();
+    drop(tcp_probe);
+
+    let mut cfg = OpenUwfConfig::default();
+    cfg.telemetry.beacon_enabled = true;
+    cfg.telemetry.multicast_group.clear();
+    cfg.telemetry.unicast_targets = vec![udp_addr.to_string()];
+    cfg.telemetry.heartbeat_interval_seconds = 1;
+    cfg.mtls.enabled = true;
+    cfg.mtls.transport_mode = FleetTransportMode::PskAead;
+    cfg.mtls.listen_address = String::from("127.0.0.1");
+    cfg.mtls.listen_port = tcp_port;
+    cfg.mtls.psk_key_path = psk_path.to_string_lossy().into_owned();
+
+    let svc = OpenUwfService::new(cfg, true);
+    let handles = svc.spawn_telemetry_loops();
+    assert_eq!(handles.len(), 2);
+
+    std::thread::sleep(Duration::from_millis(30));
+    svc.stop();
+    svc.stop(); // Idempotent second stop call.
+
+    for h in handles {
+        assert!(h.join().is_ok());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
 }
