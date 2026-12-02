@@ -1,0 +1,118 @@
+//! Dual-Pipe IPC Server Framing & Privilege Isolation Tests
+//!
+//! Author: Ernedin Zajko <ezajko@root.ba>
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use openuwf_ctl::transport::transact_over_stream;
+use openuwf_protocol::ipc::{
+    encode_frame, IpcMessageType, IpcRequest, IpcResponse, OUWF_IPC_MAGIC, OUWF_IPC_VERSION,
+};
+use openuwf_protocol::{OpenUwfConfig, OuwfError, ProtocolError};
+use openuwf_service::backend::{MockWriteFilterBackend, WriteFilterBackend};
+use openuwf_service::ipc_server::{IpcEndpointRole, IpcPipeServer};
+use openuwf_service::{IpcDispatcher, MaintenanceRunner};
+
+use crate::common::DuplexBuffer;
+
+#[test]
+fn test_dual_pipe_ipc_server_framing_and_privilege_isolation() {
+    let mut cfg = OpenUwfConfig::default();
+    cfg.auth.allow_elevated_admin_bypass = true;
+
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let maint = Arc::new(MaintenanceRunner::new(cfg.maintenance.clone()));
+    let dispatcher = Arc::new(IpcDispatcher::new(backend.clone(), maint, cfg.auth.clone()));
+
+    let admin_server = IpcPipeServer::new(dispatcher.clone(), IpcEndpointRole::Admin, 64 * 1024);
+    let telemetry_server = IpcPipeServer::new(dispatcher, IpcEndpointRole::Telemetry, 64 * 1024);
+
+    // 1. Telemetry pipe allows GetStatus and returns valid framed response readable by transact_over_stream
+    let req_status = encode_frame(IpcMessageType::Request, 11, &IpcRequest::GetStatus).unwrap();
+    let mut tel_duplex = DuplexBuffer {
+        incoming: Cursor::new(req_status),
+        outgoing: Vec::new(),
+    };
+    assert_eq!(
+        telemetry_server
+            .serve_connection(&mut tel_duplex, true)
+            .unwrap(),
+        1
+    );
+    let mut resp_stream = DuplexBuffer {
+        incoming: Cursor::new(tel_duplex.outgoing),
+        outgoing: Vec::new(),
+    };
+    let parsed = transact_over_stream(&mut resp_stream, 11, &IpcRequest::GetStatus).unwrap();
+    assert!(matches!(parsed, IpcResponse::Status(_)));
+
+    // 2. Telemetry pipe fails closed on privileged requests (including WithSession wrapper)
+    let priv_frame = encode_frame(
+        IpcMessageType::Request,
+        12,
+        &IpcRequest::WithSession {
+            session_token: [0xAB; 32],
+            request: Box::new(IpcRequest::SetProtection {
+                enable: false,
+                immediate: true,
+            }),
+        },
+    )
+    .unwrap();
+    let mut tel_priv_duplex = DuplexBuffer {
+        incoming: Cursor::new(priv_frame),
+        outgoing: Vec::new(),
+    };
+    assert!(telemetry_server
+        .serve_single_request(&mut tel_priv_duplex, true)
+        .unwrap());
+    let mut resp_priv = DuplexBuffer {
+        incoming: Cursor::new(tel_priv_duplex.outgoing),
+        outgoing: Vec::new(),
+    };
+    let err_resp = transact_over_stream(&mut resp_priv, 12, &IpcRequest::GetStatus).unwrap();
+    assert!(matches!(err_resp, IpcResponse::Error { code: 5, .. }));
+    assert!(backend.get_status().unwrap().is_currently_protected);
+
+    // 3. Admin pipe executes elevated request and updates backend
+    let admin_frame = encode_frame(
+        IpcMessageType::Request,
+        13,
+        &IpcRequest::SetProtection {
+            enable: false,
+            immediate: true,
+        },
+    )
+    .unwrap();
+    let mut admin_duplex = DuplexBuffer {
+        incoming: Cursor::new(admin_frame),
+        outgoing: Vec::new(),
+    };
+    assert!(admin_server
+        .serve_single_request(&mut admin_duplex, true)
+        .unwrap());
+    let mut resp_admin = DuplexBuffer {
+        incoming: Cursor::new(admin_duplex.outgoing),
+        outgoing: Vec::new(),
+    };
+    let ok_resp = transact_over_stream(&mut resp_admin, 13, &IpcRequest::GetStatus).unwrap();
+    assert!(matches!(ok_resp, IpcResponse::Success));
+    assert!(!backend.get_status().unwrap().is_currently_protected);
+
+    // 4. Oversized frame payload_len rejected before payload allocation
+    let mut oversized_header = Vec::with_capacity(16);
+    oversized_header.extend_from_slice(&OUWF_IPC_MAGIC);
+    oversized_header.extend_from_slice(&OUWF_IPC_VERSION.to_le_bytes());
+    oversized_header.extend_from_slice(&(IpcMessageType::Request as u16).to_le_bytes());
+    oversized_header.extend_from_slice(&(128 * 1024u32).to_le_bytes());
+    oversized_header.extend_from_slice(&14u32.to_le_bytes());
+    let mut bad_duplex = DuplexBuffer {
+        incoming: Cursor::new(oversized_header),
+        outgoing: Vec::new(),
+    };
+    assert!(matches!(
+        admin_server.serve_single_request(&mut bad_duplex, true),
+        Err(OuwfError::Protocol(ProtocolError::PayloadTooLarge(_)))
+    ));
+}

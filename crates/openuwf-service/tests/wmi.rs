@@ -1,17 +1,26 @@
-//! TDD Test Suite for OpenUWF Decoupled WMI Provider (Spec 08 / ADR-011)
+//! Decoupled WMI Provider Integration Tests (Spec 08 / ADR-011)
 //!
-//! Author: Ernedin Zajko <ezajko@root.ba>
 //! Target: root\openuwf CIM compatibility verification
+//! Author: Ernedin Zajko <ezajko@root.ba>
+
+mod common;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use openuwf_protocol::{LockdownProfile, OpenUwfConfig};
 use openuwf_service::backend::{MockWriteFilterBackend, WriteFilterBackend};
-use openuwf_service::lockdown::MockNetworkEngine;
+use openuwf_service::lockdown::{
+    DefaultWorkspaceManager, MockDesktopShell, MockEnvironmentGuard, MockNetworkEngine,
+    MockPeripheralEngine, MockPreFlightChecker, MockProcessSentinel, MockUpdateEngine,
+    StandardLockdownCoordinator,
+};
 use openuwf_service::wmi::{
     OpenUwfWmiDispatcher, WmiInstance, WmiValue, WBEM_E_FAILED, WBEM_E_INVALID_CLASS,
     WBEM_E_INVALID_METHOD, WBEM_E_INVALID_PARAMETER, WBEM_E_NOT_FOUND, WBEM_S_NO_ERROR,
 };
-use std::collections::HashMap;
-use std::sync::Arc;
+
+use common::create_test_coordinator;
 
 fn setup_test_dispatcher() -> (OpenUwfWmiDispatcher, Arc<MockWriteFilterBackend>) {
     let config = OpenUwfConfig::default();
@@ -252,20 +261,7 @@ fn test_wmi_exec_method_invalid_method() {
 fn test_wmi_lockdown_enumeration_and_methods() {
     let (dispatcher, _backend) = setup_test_dispatcher();
 
-    // Set up mock lockdown coordinator
-    let coordinator = Arc::new(std::sync::Mutex::new(
-        openuwf_service::lockdown::StandardLockdownCoordinator::new(
-            Box::new(openuwf_service::lockdown::MockNetworkEngine::default()),
-            Box::new(openuwf_service::lockdown::MockPeripheralEngine::default()),
-            Box::new(openuwf_service::lockdown::MockProcessSentinel::default()),
-            Box::new(openuwf_service::lockdown::MockDesktopShell::default()),
-            Box::new(openuwf_service::lockdown::MockEnvironmentGuard::default()),
-            Box::new(openuwf_service::lockdown::MockWorkspaceManager::default()),
-            Box::new(openuwf_service::lockdown::MockUpdateEngine::default()),
-            Box::new(openuwf_service::lockdown::MockPreFlightChecker::default()),
-        ),
-    ));
-
+    let coordinator = Arc::new(Mutex::new(create_test_coordinator()));
     let dispatcher = dispatcher.with_lockdown(coordinator);
 
     // 1. Enumerate initial state (UNLOCKED)
@@ -436,12 +432,6 @@ fn test_wmi_commit_file_deletion_and_strict_volume_validation() {
 
 #[test]
 fn test_wmi_lockdown_fail_closed_and_payload_parsing() {
-    use openuwf_service::lockdown::{
-        DefaultWorkspaceManager, MockDesktopShell, MockEnvironmentGuard, MockPeripheralEngine,
-        MockProcessSentinel, MockUpdateEngine, StandardLockdownCoordinator,
-    };
-    use std::sync::Mutex;
-
     // 1. Without coordinator attached, state-changing methods must fail closed (WBEM_E_FAILED)
     let (bare_dispatcher, _) = setup_test_dispatcher();
     let mut apply_params = HashMap::new();
@@ -482,7 +472,7 @@ fn test_wmi_lockdown_fail_closed_and_payload_parsing() {
         Box::new(MockEnvironmentGuard::default()),
         Box::new(DefaultWorkspaceManager::default()),
         Box::new(MockUpdateEngine::default()),
-        Box::new(openuwf_service::lockdown::MockPreFlightChecker::default()),
+        Box::new(MockPreFlightChecker::default()),
     )));
     let (dispatcher, _) = setup_test_dispatcher();
     let dispatcher = dispatcher.with_lockdown(coordinator);
@@ -524,25 +514,24 @@ fn test_wmi_lockdown_fail_closed_and_payload_parsing() {
 }
 
 #[test]
-fn test_poisoned_locks_fail_closed_without_panicking() {
-    use openuwf_protocol::lockdown::NetworkPolicy;
-    use openuwf_service::lockdown::NetworkContainmentEngine;
-
+fn test_wmi_remaining_instances_and_invalid_threshold() {
     let backend = Arc::new(MockWriteFilterBackend::default());
-    let backend_clone = Arc::clone(&backend);
-    let _ = std::thread::spawn(move || {
-        let _guard = backend_clone.protected_volumes.write().unwrap();
-        panic!("intentional poison for RwLock test");
-    })
-    .join();
-    assert!(backend.get_status().is_err());
+    let coord = Arc::new(Mutex::new(create_test_coordinator()));
+    let wmi = OpenUwfWmiDispatcher::new(backend, OpenUwfConfig::default()).with_lockdown(coord);
 
-    let mut net = MockNetworkEngine::default();
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = net.applied_policy.lock().unwrap();
-        panic!("intentional poison for Mutex test");
-    }));
-    assert!(res.is_err());
-    assert!(net.apply_policy(&NetworkPolicy::default()).is_err());
-    assert!(net.clear_policy().is_err());
+    assert!(matches!(
+        wmi.get_instance("UWF_Overlay", "UWF_Overlay"),
+        Ok(WmiInstance::Overlay(_))
+    ));
+    assert!(matches!(
+        wmi.get_instance("OpenUWF_Lockdown", "OpenUWF_Lockdown"),
+        Ok(WmiInstance::Lockdown(_))
+    ));
+    assert!(wmi.get_instance("UnknownClass", "Id=\"1\"").is_err());
+
+    let mut params = HashMap::new();
+    params.insert(String::from("Percentage"), WmiValue::Uint32(101));
+    assert!(wmi
+        .execute_method("UWF_Overlay", "SetWarningThreshold", &params)
+        .is_err());
 }

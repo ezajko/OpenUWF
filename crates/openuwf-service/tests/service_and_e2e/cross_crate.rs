@@ -1,10 +1,11 @@
 //! Cross-Crate End-to-End & Negative Edge-Case Tests
 //!
-//! Verifies real wire-format, signing, TCP/UDP transport, and session-token
+//! Verifies real wire-format, signing, TCP/UDP transport, mTLS/PSK, and session-token
 //! compatibility between `openuwf-ctl`, `openuwf-protocol`, and `openuwf-service`.
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,57 +13,43 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+
 use openuwf_ctl::cli::Cli;
 use openuwf_ctl::executor::{execute_command, EXIT_AUTH_FAILED, EXIT_GENERAL_ERROR, EXIT_SUCCESS};
 use openuwf_ctl::fleet::{
-    build_and_sign_envelope, current_unix_utc, discover_beacons, send_signed_envelope,
+    build_and_sign_envelope, current_unix_utc, discover_beacons, parse_psk_key,
+    send_signed_envelope, send_signed_envelope_mtls, send_signed_envelope_psk,
 };
 use openuwf_ctl::transport::IpcTransport;
-use openuwf_protocol::config::{AuthConfig, MaintenanceConfig, MtlsConfig, OpenUwfConfig};
+use openuwf_protocol::config::{
+    AuthConfig, FleetTransportMode, MaintenanceConfig, MtlsConfig, OpenUwfConfig, ProtectionMode,
+    ThawSpaceConfig,
+};
 use openuwf_protocol::ipc::{
     decode_header, decode_payload, encode_frame, IpcMessageType, IpcRequest, IpcResponse,
     OUWF_IPC_FRAME_HEADER_SIZE,
 };
-use openuwf_protocol::lockdown::LockdownProfile;
+use openuwf_protocol::lockdown::{LockdownProfile, LockdownState};
 use openuwf_protocol::telemetry::{RemoteCommandResult, RemoteFleetCommand, SignedCommandEnvelope};
-use openuwf_protocol::OuwfError;
+use openuwf_protocol::{OuwfError, MIN_PBKDF2_ITERATIONS};
 use openuwf_service::backend::MockWriteFilterBackend;
 use openuwf_service::dispatcher::IpcDispatcher;
-use openuwf_service::lockdown::{
-    MockDesktopShell, MockEnvironmentGuard, MockNetworkEngine, MockPeripheralEngine,
-    MockPreFlightChecker, MockProcessSentinel, MockUpdateEngine, MockWorkspaceManager,
-    StandardLockdownCoordinator,
-};
 use openuwf_service::maintenance::MaintenanceRunner;
 use openuwf_service::service::OpenUwfService;
-use openuwf_service::telemetry::{KeyedSha256Verifier, MtlsManagementServer, UdpTelemetryBeacon};
+use openuwf_service::telemetry::{KeyedSha256Verifier, MtlsManagementServer};
+use openuwf_service::ThawSpaceState;
 
-fn make_coord() -> StandardLockdownCoordinator {
-    StandardLockdownCoordinator::new(
-        Box::new(MockNetworkEngine::default()),
-        Box::new(MockPeripheralEngine::default()),
-        Box::new(MockProcessSentinel::default()),
-        Box::new(MockDesktopShell::default()),
-        Box::new(MockEnvironmentGuard::default()),
-        Box::new(MockWorkspaceManager::default()),
-        Box::new(MockUpdateEngine::default()),
-        Box::new(MockPreFlightChecker::default()),
-    )
-}
+use crate::common::{
+    authenticate_session, create_temp_test_dir, create_test_beacon, create_test_coordinator,
+};
 
 #[test]
 fn test_e2e_ctl_fleet_send_against_service_tcp_listener() {
     let secret = b"shared-lab-fleet-key";
     let backend = Arc::new(MockWriteFilterBackend::default());
-    let coord = Arc::new(Mutex::new(make_coord()));
-    let beacon = Arc::new(UdpTelemetryBeacon::new(
-        Default::default(),
-        backend.clone(),
-        coord.clone(),
-        String::from("LAB-PC-01"),
-        String::from("127.0.0.1"),
-        String::from("00:11:22:33:44:55"),
-    ));
+    let coord = Arc::new(Mutex::new(create_test_coordinator()));
+    let beacon = create_test_beacon(backend.clone(), coord.clone(), "LAB-PC-01");
     let mut mtls = MtlsConfig::default();
     mtls.enabled = true;
     mtls.require_client_cert = false;
@@ -130,15 +117,8 @@ fn test_e2e_ctl_fleet_send_against_service_tcp_listener() {
 #[test]
 fn test_e2e_service_tcp_negative_malformed_json_eof_and_bad_sig() {
     let backend = Arc::new(MockWriteFilterBackend::default());
-    let coord = Arc::new(Mutex::new(make_coord()));
-    let beacon = Arc::new(UdpTelemetryBeacon::new(
-        Default::default(),
-        backend.clone(),
-        coord.clone(),
-        String::from("LAB-PC-02"),
-        String::from("127.0.0.1"),
-        String::from("00:11:22:33:44:66"),
-    ));
+    let coord = Arc::new(Mutex::new(create_test_coordinator()));
+    let beacon = create_test_beacon(backend.clone(), coord.clone(), "LAB-PC-02");
     let mut mtls = MtlsConfig::default();
     mtls.enabled = true;
     mtls.require_client_cert = false;
@@ -246,10 +226,10 @@ fn test_e2e_ctl_to_service_ipc_wire_framing_with_session() {
     }
 
     let mut auth_cfg = AuthConfig::default();
-    auth_cfg.pbkdf2_iterations = openuwf_protocol::MIN_PBKDF2_ITERATIONS;
+    auth_cfg.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
-    let coord = Arc::new(Mutex::new(make_coord()));
+    let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let dispatcher = Arc::new(
         IpcDispatcher::new(backend, maintenance, auth_cfg)
             .with_passphrase("wire-secret", [0x24; 16])
@@ -314,8 +294,6 @@ fn test_e2e_ctl_to_service_ipc_wire_framing_with_session() {
 
 #[test]
 fn test_e2e_expired_with_session_and_full_privileged_matrix() {
-    use openuwf_protocol::{compute_challenge_proof, MIN_PBKDF2_ITERATIONS};
-
     let mut zero_ttl_auth = AuthConfig::default();
     zero_ttl_auth.session_ttl_seconds = 0;
     zero_ttl_auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
@@ -327,28 +305,7 @@ fn test_e2e_expired_with_session_and_full_privileged_matrix() {
             .with_passphrase("ttl-pass", [0x35; 16])
             .unwrap();
 
-    let (exp_nonce, exp_salt, exp_iters) = match dispatcher_expired
-        .dispatch(&IpcRequest::RequestAuthChallenge)
-        .unwrap()
-    {
-        IpcResponse::AuthChallenge {
-            challenge_nonce,
-            salt,
-            iterations,
-        } => (challenge_nonce, salt, iterations),
-        _ => panic!("expected AuthChallenge"),
-    };
-    let exp_mac = compute_challenge_proof("ttl-pass", &exp_nonce, &exp_salt, exp_iters);
-    let expired_tok = match dispatcher_expired
-        .dispatch(&IpcRequest::AuthResponse {
-            challenge_nonce: exp_nonce,
-            response_mac: exp_mac,
-        })
-        .unwrap()
-    {
-        IpcResponse::Authenticated { session_token, .. } => session_token,
-        _ => panic!("expected Authenticated"),
-    };
+    let expired_tok = authenticate_session(&dispatcher_expired, "ttl-pass");
 
     // Expired token inside WithSession must be rejected
     assert!(matches!(
@@ -363,7 +320,7 @@ fn test_e2e_expired_with_session_and_full_privileged_matrix() {
     ));
 
     // Full privileged request matrix against valid dispatcher
-    let coord = Arc::new(Mutex::new(make_coord()));
+    let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let mut valid_auth = AuthConfig::default();
     valid_auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
     let dispatcher = IpcDispatcher::new(backend, maintenance, valid_auth)
@@ -371,28 +328,7 @@ fn test_e2e_expired_with_session_and_full_privileged_matrix() {
         .unwrap()
         .with_lockdown(coord);
 
-    let (nonce, salt, iters) = match dispatcher
-        .dispatch(&IpcRequest::RequestAuthChallenge)
-        .unwrap()
-    {
-        IpcResponse::AuthChallenge {
-            challenge_nonce,
-            salt,
-            iterations,
-        } => (challenge_nonce, salt, iterations),
-        _ => panic!("expected AuthChallenge"),
-    };
-    let mac = compute_challenge_proof("ttl-pass", &nonce, &salt, iters);
-    let valid_tok = match dispatcher
-        .dispatch(&IpcRequest::AuthResponse {
-            challenge_nonce: nonce,
-            response_mac: mac,
-        })
-        .unwrap()
-    {
-        IpcResponse::Authenticated { session_token, .. } => session_token,
-        _ => panic!("expected Authenticated"),
-    };
+    let valid_tok = authenticate_session(&dispatcher, "ttl-pass");
 
     let privileged_reqs = [
         IpcRequest::SetProtection {
@@ -442,8 +378,6 @@ fn test_e2e_expired_with_session_and_full_privileged_matrix() {
 
 #[test]
 fn test_e2e_openuwf_service_spawn_telemetry_loops_and_udp_discover() {
-    use openuwf_protocol::config::FleetTransportMode;
-
     // Reserve ephemeral UDP & TCP ports
     let udp_probe = UdpSocket::bind("127.0.0.1:0").unwrap();
     let udp_addr = udp_probe.local_addr().unwrap();
@@ -507,31 +441,16 @@ fn test_e2e_openuwf_service_spawn_telemetry_loops_and_udp_discover() {
 
 #[test]
 fn test_e2e_fleet_psk_aead_chacha20poly1305_roundtrip_and_wrong_key_rejected() {
-    use openuwf_ctl::fleet::{parse_psk_key, send_signed_envelope_psk};
-    use openuwf_protocol::config::FleetTransportMode;
-
-    let temp_dir = std::env::temp_dir().join(format!(
-        "openuwf_psk_test_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::create_dir_all(&temp_dir);
+    let temp_dir = create_temp_test_dir("e2e_psk");
     let psk_path = temp_dir.join("fleet.key");
     let psk_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    std::fs::write(&psk_path, psk_hex).unwrap();
+    fs::write(&psk_path, psk_hex).unwrap();
     let psk = parse_psk_key(psk_hex.as_bytes()).unwrap();
 
     let secret = b"psk-signing-secret";
     let backend = Arc::new(MockWriteFilterBackend::default());
-    let coord = Arc::new(Mutex::new(make_coord()));
-    let beacon = Arc::new(UdpTelemetryBeacon::new(
-        Default::default(),
-        backend.clone(),
-        coord.clone(),
-        String::from("PSK-NODE-01"),
-        String::from("127.0.0.1"),
-        String::from("AA:BB:CC:DD:EE:01"),
-    ));
+    let coord = Arc::new(Mutex::new(create_test_coordinator()));
+    let beacon = create_test_beacon(backend.clone(), coord.clone(), "PSK-NODE-01");
     let mut mtls = MtlsConfig::default();
     mtls.enabled = true;
     mtls.transport_mode = FleetTransportMode::PskAead;
@@ -575,21 +494,12 @@ fn test_e2e_fleet_psk_aead_chacha20poly1305_roundtrip_and_wrong_key_rejected() {
 
     stop.store(true, Ordering::SeqCst);
     handle.join().unwrap();
-    let _ = std::fs::remove_dir_all(&temp_dir);
+    let _ = fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
 fn test_e2e_fleet_mtls_rustls_client_cert_verification_and_cn_allowlist() {
-    use openuwf_ctl::fleet::send_signed_envelope_mtls;
-    use openuwf_protocol::config::FleetTransportMode;
-    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
-
-    let temp_dir = std::env::temp_dir().join(format!(
-        "openuwf_mtls_test_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::create_dir_all(&temp_dir);
+    let temp_dir = create_temp_test_dir("e2e_mtls");
 
     // 1. Generate ephemeral CA
     let mut ca_params = CertificateParams::default();
@@ -630,21 +540,14 @@ fn test_e2e_fleet_mtls_rustls_client_cert_verification_and_cn_allowlist() {
     let ca_path = temp_dir.join("ca.pem");
     let srv_cert_path = temp_dir.join("server.pem");
     let srv_key_path = temp_dir.join("server.key");
-    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
-    std::fs::write(&srv_cert_path, srv_cert.pem()).unwrap();
-    std::fs::write(&srv_key_path, srv_key.serialize_pem()).unwrap();
+    fs::write(&ca_path, ca_cert.pem()).unwrap();
+    fs::write(&srv_cert_path, srv_cert.pem()).unwrap();
+    fs::write(&srv_key_path, srv_key.serialize_pem()).unwrap();
 
     let secret = b"mtls-signing-secret";
     let backend = Arc::new(MockWriteFilterBackend::default());
-    let coord = Arc::new(Mutex::new(make_coord()));
-    let beacon = Arc::new(UdpTelemetryBeacon::new(
-        Default::default(),
-        backend.clone(),
-        coord.clone(),
-        String::from("MTLS-NODE-01"),
-        String::from("127.0.0.1"),
-        String::from("AA:BB:CC:DD:EE:02"),
-    ));
+    let coord = Arc::new(Mutex::new(create_test_coordinator()));
+    let beacon = create_test_beacon(backend.clone(), coord.clone(), "MTLS-NODE-01");
     let mut mtls = MtlsConfig::default();
     mtls.enabled = true;
     mtls.transport_mode = FleetTransportMode::Mtls;
@@ -715,14 +618,11 @@ fn test_e2e_fleet_mtls_rustls_client_cert_verification_and_cn_allowlist() {
 
     stop.store(true, Ordering::SeqCst);
     handle.join().unwrap();
-    let _ = std::fs::remove_dir_all(&temp_dir);
+    let _ = fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
 fn test_e2e_deep_freeze_prepare_thaw_space_registers_c_drive_passthrough_extents() {
-    use openuwf_protocol::config::{OpenUwfConfig, ProtectionMode, ThawSpaceConfig};
-    use openuwf_service::{OpenUwfService, ThawSpaceState};
-
     let mut cfg = OpenUwfConfig::default();
     cfg.protection_mode = ProtectionMode::DeepFreeze;
     cfg.thaw_space = ThawSpaceConfig {
@@ -785,18 +685,9 @@ fn test_e2e_deep_freeze_prepare_thaw_space_registers_c_drive_passthrough_extents
 
 #[test]
 fn test_e2e_service_apply_startup_lockdown_with_default_lab_profile() {
-    use openuwf_protocol::config::OpenUwfConfig;
-    use openuwf_protocol::lockdown::LockdownState;
-    use openuwf_service::OpenUwfService;
-
-    let temp_dir = std::env::temp_dir().join(format!(
-        "openuwf_startup_lock_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::create_dir_all(&temp_dir);
-    let lab_raw = include_str!("../../../deploy/profiles/default-lab.toml");
-    std::fs::write(temp_dir.join("default-lab.toml"), lab_raw).unwrap();
+    let temp_dir = create_temp_test_dir("startup_lock");
+    let lab_raw = include_str!("../../../../deploy/profiles/default-lab.toml");
+    fs::write(temp_dir.join("default-lab.toml"), lab_raw).unwrap();
 
     // 1. Disabled by default
     let mut cfg = OpenUwfConfig::default();
@@ -823,21 +714,12 @@ fn test_e2e_service_apply_startup_lockdown_with_default_lab_profile() {
     let svc_missing = OpenUwfService::new(cfg, true);
     assert!(svc_missing.apply_startup_lockdown().is_err());
 
-    let _ = std::fs::remove_dir_all(&temp_dir);
+    let _ = fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
 fn test_e2e_mtls_rejects_missing_client_cert_and_untrusted_ca() {
-    use openuwf_ctl::fleet::send_signed_envelope_mtls;
-    use openuwf_protocol::config::FleetTransportMode;
-    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
-
-    let temp_dir = std::env::temp_dir().join(format!(
-        "openuwf_mtls_neg_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::create_dir_all(&temp_dir);
+    let temp_dir = create_temp_test_dir("mtls_neg");
 
     let mut ca_params = CertificateParams::default();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -871,21 +753,14 @@ fn test_e2e_mtls_rejects_missing_client_cert_and_untrusted_ca() {
     let ca_path = temp_dir.join("ca.pem");
     let srv_cert_path = temp_dir.join("server.pem");
     let srv_key_path = temp_dir.join("server.key");
-    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
-    std::fs::write(&srv_cert_path, srv_cert.pem()).unwrap();
-    std::fs::write(&srv_key_path, srv_key.serialize_pem()).unwrap();
+    fs::write(&ca_path, ca_cert.pem()).unwrap();
+    fs::write(&srv_cert_path, srv_cert.pem()).unwrap();
+    fs::write(&srv_key_path, srv_key.serialize_pem()).unwrap();
 
     let secret = b"mtls-neg-secret";
     let backend = Arc::new(MockWriteFilterBackend::default());
-    let coord = Arc::new(Mutex::new(make_coord()));
-    let beacon = Arc::new(UdpTelemetryBeacon::new(
-        Default::default(),
-        backend.clone(),
-        coord.clone(),
-        String::from("MTLS-NEG"),
-        String::from("127.0.0.1"),
-        String::from("AA:BB:CC:DD:EE:03"),
-    ));
+    let coord = Arc::new(Mutex::new(create_test_coordinator()));
+    let beacon = create_test_beacon(backend.clone(), coord.clone(), "MTLS-NEG");
     let mut mtls = MtlsConfig::default();
     mtls.enabled = true;
     mtls.transport_mode = FleetTransportMode::Mtls;
@@ -942,5 +817,5 @@ fn test_e2e_mtls_rejects_missing_client_cert_and_untrusted_ca() {
 
     stop.store(true, Ordering::SeqCst);
     handle.join().unwrap();
-    let _ = std::fs::remove_dir_all(&temp_dir);
+    let _ = fs::remove_dir_all(&temp_dir);
 }

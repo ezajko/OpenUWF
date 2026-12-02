@@ -1,4 +1,4 @@
-//! Unit and Integration Tests for Process Sentinel & Execution Containment Engine
+//! Process Sentinel & Execution Containment Engine Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
@@ -185,4 +185,26 @@ fn test_process_sentinel_kiosk_auto_respawn_timing() {
     // 4. Past delay (2500ms vs 2000ms) -> Signals respawn!
     let respawn_cmd = sentinel.check_kiosk_respawn(&stopped, 2501);
     assert_eq!(respawn_cmd, Some(String::from("kiosk_app.exe")));
+}
+
+#[test]
+fn test_process_sentinel_none_bypass_blocked() {
+    let mut sentinel = ProcessSentinel::new();
+    let mut exec = ExecutionPolicy::default();
+    exec.mode = ExecutionContainmentMode::AllowlistOnly;
+    exec.binaries.push(MonitoredBinary {
+        executable_name: String::from("exam.exe"),
+        path_pattern: Some(String::from(r"C:\Program Files\Exam\*")),
+        expected_sha256: Some(String::from("deadbeef")),
+        description: String::from("Exam Client"),
+    });
+    sentinel.apply_policy(&exec).unwrap();
+
+    assert!(!sentinel.evaluate_process("exam.exe", None, None));
+    assert!(!sentinel.evaluate_process("exam.exe", Some(r"C:\Program Files\Exam\exam.exe"), None));
+    assert!(sentinel.evaluate_process(
+        "exam.exe",
+        Some(r"C:\Program Files\Exam\exam.exe"),
+        Some("DEADBEEF")
+    ));
 }

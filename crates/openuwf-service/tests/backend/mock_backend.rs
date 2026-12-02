@@ -1,7 +1,10 @@
-//! Backend State Machine Integration Tests for openuwf-service
+//! Mock Write Filter Backend Integration Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
+use std::sync::Arc;
+
+use openuwf_protocol::OuwfError;
 use openuwf_service::backend::{MockWriteFilterBackend, WriteFilterBackend};
 
 #[test]
@@ -86,4 +89,25 @@ fn test_mock_backend_exclusions() {
         .read()
         .unwrap()
         .contains(r"C:\TestFolder"));
+}
+
+#[test]
+fn test_mock_backend_invalid_drive_fails_closed() {
+    let backend = MockWriteFilterBackend::default();
+    assert!(matches!(
+        backend.protect_volume('1'),
+        Err(OuwfError::InvalidVolume('1'))
+    ));
+}
+
+#[test]
+fn test_mock_backend_poisoned_rwlock_fails_closed() {
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let backend_clone = Arc::clone(&backend);
+    let _ = std::thread::spawn(move || {
+        let _guard = backend_clone.protected_volumes.write().unwrap();
+        panic!("intentional poison for RwLock test");
+    })
+    .join();
+    assert!(backend.get_status().is_err());
 }

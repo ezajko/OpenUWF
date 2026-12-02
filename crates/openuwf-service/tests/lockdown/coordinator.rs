@@ -1,33 +1,21 @@
-//! Unit and Integration Tests for Lockdown Coordinator and Service Dispatcher
+//! Lockdown Coordinator State Machine & Rollback Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use std::sync::{Arc, Mutex};
+use sha2::{Digest, Sha256};
 
 use openuwf_protocol::error::LockdownError;
-use openuwf_protocol::ipc::{IpcRequest, IpcResponse};
-use openuwf_protocol::lockdown::*;
-use openuwf_protocol::{AuthConfig, MaintenanceConfig};
-
-use openuwf_service::backend::MockWriteFilterBackend;
-use openuwf_service::lockdown::mock::*;
-use openuwf_service::lockdown::traits::*;
+use openuwf_protocol::lockdown::{
+    DesktopPolicy, LockdownProfile, LockdownState, SessionTickOutcome,
+};
+use openuwf_service::lockdown::mock::{
+    MockDesktopShell, MockEnvironmentGuard, MockNetworkEngine, MockPeripheralEngine,
+    MockPreFlightChecker, MockProcessSentinel, MockUpdateEngine, MockWorkspaceManager,
+};
+use openuwf_service::lockdown::traits::{DesktopShellEngine, LockdownCoordinator};
 use openuwf_service::lockdown::StandardLockdownCoordinator;
-use openuwf_service::maintenance::MaintenanceRunner;
-use openuwf_service::IpcDispatcher;
 
-fn create_test_coordinator() -> StandardLockdownCoordinator {
-    StandardLockdownCoordinator::new(
-        Box::new(MockNetworkEngine::default()),
-        Box::new(MockPeripheralEngine::default()),
-        Box::new(MockProcessSentinel::default()),
-        Box::new(MockDesktopShell::default()),
-        Box::new(MockEnvironmentGuard::default()),
-        Box::new(MockWorkspaceManager::default()),
-        Box::new(MockUpdateEngine::default()),
-        Box::new(MockPreFlightChecker::default()),
-    )
-}
+use crate::common::create_test_coordinator;
 
 #[test]
 fn test_coordinator_lifecycle_nominal_path() {
@@ -186,59 +174,6 @@ fn test_coordinator_timer_ticks_and_expiration() {
 }
 
 #[test]
-fn test_ipc_dispatcher_with_lockdown() {
-    let backend = Arc::new(MockWriteFilterBackend::default());
-    let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
-    let coordinator = Arc::new(Mutex::new(create_test_coordinator()));
-
-    let mut auth = AuthConfig::default();
-    auth.allow_elevated_admin_bypass = true;
-    let dispatcher = IpcDispatcher::new(backend, maintenance, auth).with_lockdown(coordinator);
-
-    // Query initial status
-    let status_resp = dispatcher
-        .dispatch(&IpcRequest::QueryLockdownStatus)
-        .unwrap();
-    match status_resp {
-        IpcResponse::LockdownStatus {
-            state,
-            active_profile,
-            ..
-        } => {
-            assert_eq!(state, LockdownState::Unlocked);
-            assert_eq!(active_profile, None);
-        }
-        other => panic!("Expected LockdownStatus, got {:?}", other),
-    }
-
-    // Check pre-flight
-    let profile = LockdownProfile::default();
-    let preflight_resp = dispatcher
-        .dispatch(&IpcRequest::CheckPreFlight {
-            profile: profile.clone(),
-        })
-        .unwrap();
-    match preflight_resp {
-        IpcResponse::PreFlightReport(report) => {
-            assert!(report.is_ready);
-        }
-        other => panic!("Expected PreFlightReport, got {:?}", other),
-    }
-
-    // Apply profile (via elevated admin bypass)
-    let apply_resp = dispatcher
-        .dispatch_with_elevation(&IpcRequest::ApplyLockdownProfile { profile }, true)
-        .unwrap();
-    assert_eq!(apply_resp, IpcResponse::Success);
-
-    // Release
-    let release_resp = dispatcher
-        .dispatch_with_elevation(&IpcRequest::ReleaseLockdown { auth_token: None }, true)
-        .unwrap();
-    assert_eq!(release_resp, IpcResponse::Success);
-}
-
-#[test]
 fn test_coordinator_break_glass_disabled_when_none() {
     let mut coordinator = create_test_coordinator();
     let mut profile = LockdownProfile::default();
@@ -280,4 +215,122 @@ fn test_coordinator_terminating_clears_policies_and_allows_release() {
     // Finalizing via release() from Terminating must succeed cleanly
     assert!(coordinator.release(None).is_ok());
     assert_eq!(coordinator.current_state(), LockdownState::Unlocked);
+}
+
+#[test]
+fn test_coordinator_illegal_state_transitions_and_indefinite_ticks() {
+    let mut coord = create_test_coordinator();
+
+    // Release & break-glass while Unlocked must fail
+    assert!(matches!(
+        coord.release(None),
+        Err(LockdownError::IllegalStateTransition { .. })
+    ));
+    assert!(matches!(
+        coord.break_glass("1234"),
+        Err(LockdownError::IllegalStateTransition { .. })
+    ));
+
+    // Apply indefinite profile (duration_minutes = 0)
+    let mut profile = LockdownProfile::default();
+    profile.session.duration_minutes = 0;
+    profile.session.warning_milestones_minutes.clear();
+    coord.apply_profile(profile.clone()).unwrap();
+
+    // Double apply while Locked must fail
+    assert!(matches!(
+        coord.apply_profile(profile),
+        Err(LockdownError::IllegalStateTransition { .. })
+    ));
+
+    // Ticks on indefinite session never expire
+    assert_eq!(coord.tick(u64::MAX).unwrap(), SessionTickOutcome::NoChange);
+}
+
+#[test]
+fn test_coordinator_warning_milestone_fires_once() {
+    let mut coord = create_test_coordinator();
+    let mut profile = LockdownProfile::default();
+    profile.session.duration_minutes = 30;
+    profile.session.warning_milestones_minutes = vec![15, 5];
+
+    coord.apply_profile(profile).unwrap();
+    let expires_at = match coord.current_state() {
+        LockdownState::Locked {
+            expires_at_utc: Some(exp),
+            ..
+        } => exp,
+        _ => panic!("Expected timed lock"),
+    };
+
+    // At 15 minutes left (900 seconds before expiry)
+    let t1 = expires_at - 900;
+    assert_eq!(
+        coord.tick(t1).unwrap(),
+        SessionTickOutcome::WarningMilestone {
+            minutes_remaining: 15
+        }
+    );
+    // Repeated tick inside same minute must NOT fire duplicate milestone
+    assert_eq!(coord.tick(t1 + 10).unwrap(), SessionTickOutcome::NoChange);
+}
+
+#[test]
+fn test_coordinator_rollback_on_mid_failure_and_sha256_break_glass() {
+    struct FailingDesktopEngine;
+    impl DesktopShellEngine for FailingDesktopEngine {
+        fn apply_policy(&mut self, _policy: &DesktopPolicy) -> Result<(), LockdownError> {
+            Err(LockdownError::EnforcementFailed(
+                String::from("Desktop"),
+                String::from("simulated failure"),
+            ))
+        }
+        fn clear_policy(&mut self) -> Result<(), LockdownError> {
+            Ok(())
+        }
+    }
+
+    let mut coord = StandardLockdownCoordinator::new(
+        Box::new(MockNetworkEngine::default()),
+        Box::new(MockPeripheralEngine::default()),
+        Box::new(MockProcessSentinel::default()),
+        Box::new(FailingDesktopEngine),
+        Box::new(MockEnvironmentGuard::default()),
+        Box::new(MockWorkspaceManager::default()),
+        Box::new(MockUpdateEngine::default()),
+        Box::new(MockPreFlightChecker::default()),
+    );
+
+    let err = coord.apply_profile(LockdownProfile::default()).unwrap_err();
+    assert!(matches!(err, LockdownError::EnforcementFailed(..)));
+    assert_eq!(coord.current_state(), LockdownState::Unlocked);
+
+    // SHA-256 hex digest break-glass verification
+    let mut sha_coord = create_test_coordinator();
+    let mut profile = LockdownProfile::default();
+    let digest_hex = format!("{:x}", Sha256::digest(b"master-key"));
+    profile.session.break_glass_secret = Some(digest_hex);
+    sha_coord.apply_profile(profile).unwrap();
+    assert!(sha_coord.break_glass("master-key").is_ok());
+}
+
+#[test]
+fn test_coordinator_release_validates_auth_token() {
+    let mut coord = create_test_coordinator();
+    let mut profile = LockdownProfile::default();
+    profile.session.break_glass_secret = Some(String::from("proctor-release-pin"));
+    coord.apply_profile(profile).unwrap();
+
+    assert!(matches!(
+        coord.release(None),
+        Err(LockdownError::Unauthorized)
+    ));
+    assert!(matches!(
+        coord.release(Some("wrong-pin")),
+        Err(LockdownError::Unauthorized)
+    ));
+    assert!(coord.current_state().is_locked());
+    assert!(!coord.violations().is_empty());
+    assert!(coord.release(Some("proctor-release-pin")).is_ok());
+    assert_eq!(coord.current_state(), LockdownState::Unlocked);
 }

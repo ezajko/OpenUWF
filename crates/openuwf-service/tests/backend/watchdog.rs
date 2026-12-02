@@ -1,8 +1,8 @@
-//! Overlay Watchdog Threshold Integration Tests for openuwf-service
+//! Overlay Watchdog Threshold & Stop Signal Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use openuwf_protocol::{OverlayConfig, OverlayTelemetryDto, WatchdogConfig};
@@ -91,4 +91,46 @@ fn test_watchdog_critical_reboot_threshold() {
             countdown_secs: 60,
         }
     );
+}
+
+#[test]
+fn test_watchdog_nan_usage_triggers_warning() {
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    backend.overlay_telemetry.write().unwrap().usage_percentage = f32::NAN;
+    let wd = OverlayWatchdog::new(
+        backend,
+        OverlayConfig::default(),
+        WatchdogConfig::default(),
+        Arc::new(AtomicBool::new(false)),
+    );
+    assert!(matches!(
+        wd.evaluate_once(),
+        WatchdogAction::WarningToast { .. }
+    ));
+}
+
+#[test]
+fn test_watchdog_exact_boundaries_and_stop_signal() {
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    backend.overlay_telemetry.write().unwrap().usage_percentage = 80.0;
+    let stop = Arc::new(AtomicBool::new(true));
+    let wd = OverlayWatchdog::new(
+        backend.clone(),
+        OverlayConfig::default(),
+        WatchdogConfig::default(),
+        stop.clone(),
+    );
+    assert!(matches!(
+        wd.evaluate_once(),
+        WatchdogAction::WarningToast { .. }
+    ));
+
+    backend.overlay_telemetry.write().unwrap().usage_percentage = 92.0;
+    assert!(matches!(
+        wd.evaluate_once(),
+        WatchdogAction::CriticalRebootTrigger { .. }
+    ));
+
+    stop.store(true, Ordering::SeqCst);
+    wd.run_loop(|_| panic!("run_loop must exit immediately when stop_signal is true"));
 }

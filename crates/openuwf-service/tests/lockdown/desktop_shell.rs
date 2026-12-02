@@ -1,4 +1,4 @@
-//! Unit and Integration Tests for Desktop Shell & User Input Containment Engine
+//! Desktop Shell & User Input Containment Engine Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 

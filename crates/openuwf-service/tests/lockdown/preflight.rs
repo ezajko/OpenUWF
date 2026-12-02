@@ -1,4 +1,4 @@
-//! Pre-Flight Compliance Checker Tests (TDD)
+//! Pre-Flight Compliance Checker Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 

@@ -1,4 +1,4 @@
-//! Environmental & Hardware Privacy Guard Tests (TDD)
+//! Environmental & Hardware Privacy Guard Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 

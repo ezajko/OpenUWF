@@ -1,4 +1,4 @@
-//! Ephemeral Workspace Ingress & Egress Tests (TDD)
+//! Ephemeral Workspace Ingress & Egress Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
@@ -8,12 +8,7 @@ use std::path::PathBuf;
 use openuwf_protocol::lockdown::WorkspacePolicy;
 use openuwf_service::lockdown::{DefaultWorkspaceManager, WorkspaceManager};
 
-fn create_temp_test_dir(name: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("openuwf_test_{}_{}", name, std::process::id()));
-    let _ = fs::remove_dir_all(&p);
-    fs::create_dir_all(&p).unwrap();
-    p
-}
+use crate::common::create_temp_test_dir;
 
 #[test]
 fn test_workspace_manager_initialize_and_purge() {

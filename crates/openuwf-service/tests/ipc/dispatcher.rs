@@ -1,9 +1,10 @@
-//! Dispatcher Integration Tests for openuwf-service
+//! IPC Dispatcher Command & Lockdown Integration Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use openuwf_protocol::lockdown::{LockdownProfile, LockdownState};
 use openuwf_protocol::{
     compute_challenge_proof, AuthConfig, IpcRequest, IpcResponse, MaintenanceConfig, OpenUwfConfig,
     OuwfError, PassphraseVerifier, MIN_PBKDF2_ITERATIONS,
@@ -12,6 +13,8 @@ use openuwf_service::backend::MockWriteFilterBackend;
 use openuwf_service::dispatcher::IpcDispatcher;
 use openuwf_service::maintenance::MaintenanceRunner;
 use openuwf_service::OpenUwfService;
+
+use crate::common::{authenticate_session, create_test_coordinator, request_challenge};
 
 #[test]
 fn test_dispatcher_status_flow() {
@@ -45,29 +48,7 @@ fn test_dispatcher_thaw_and_protection() {
         Err(OuwfError::AuthenticationFailed)
     ));
 
-    let (challenge_nonce, salt, iterations) = match dispatcher
-        .dispatch(&IpcRequest::RequestAuthChallenge)
-        .unwrap()
-    {
-        IpcResponse::AuthChallenge {
-            challenge_nonce,
-            salt,
-            iterations,
-        } => (challenge_nonce, salt, iterations),
-        other => panic!("Expected AuthChallenge, got {other:?}"),
-    };
-    let response_mac =
-        compute_challenge_proof("dispatch-pass", &challenge_nonce, &salt, iterations);
-    let session_token = match dispatcher
-        .dispatch(&IpcRequest::AuthResponse {
-            challenge_nonce,
-            response_mac,
-        })
-        .unwrap()
-    {
-        IpcResponse::Authenticated { session_token, .. } => session_token,
-        other => panic!("Expected Authenticated, got {other:?}"),
-    };
+    let session_token = authenticate_session(&dispatcher, "dispatch-pass");
 
     let resp = dispatcher
         .dispatch(&IpcRequest::WithSession {
@@ -101,17 +82,7 @@ fn test_dispatcher_auth_token_issuance() {
         .with_passphrase("token-pass", [0x34; 16])
         .unwrap();
 
-    let (challenge_nonce, salt, iterations) = match dispatcher
-        .dispatch(&IpcRequest::RequestAuthChallenge)
-        .unwrap()
-    {
-        IpcResponse::AuthChallenge {
-            challenge_nonce,
-            salt,
-            iterations,
-        } => (challenge_nonce, salt, iterations),
-        other => panic!("Expected AuthChallenge, got {other:?}"),
-    };
+    let (challenge_nonce, salt, iterations) = request_challenge(&dispatcher);
     let response_mac = compute_challenge_proof("token-pass", &challenge_nonce, &salt, iterations);
     let response = dispatcher
         .dispatch(&IpcRequest::AuthResponse {
@@ -133,7 +104,7 @@ fn test_dispatcher_auth_token_issuance() {
 }
 
 #[test]
-fn test_a09_fail_closed_unconfigured_verifier_and_admin_bypass_policy() {
+fn test_dispatcher_fail_closed_unconfigured_verifier_and_admin_bypass_policy() {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
 
@@ -196,18 +167,7 @@ fn test_a09_fail_closed_unconfigured_verifier_and_admin_bypass_policy() {
         PassphraseVerifier::from_passphrase("svc-pass", [0x55; 16], MIN_PBKDF2_ITERATIONS).unwrap();
     svc_cfg.auth.passphrase_hash = Some(verifier.encode());
     let svc = OpenUwfService::new(svc_cfg, true);
-    let (nonce, salt, iters) = match svc
-        .dispatcher
-        .dispatch(&IpcRequest::RequestAuthChallenge)
-        .unwrap()
-    {
-        IpcResponse::AuthChallenge {
-            challenge_nonce,
-            salt,
-            iterations,
-        } => (challenge_nonce, salt, iterations),
-        other => panic!("Expected AuthChallenge, got {other:?}"),
-    };
+    let (nonce, salt, iters) = request_challenge(&svc.dispatcher);
     let proof = compute_challenge_proof("svc-pass", &nonce, &salt, iters);
     assert!(matches!(
         svc.dispatcher
@@ -218,4 +178,135 @@ fn test_a09_fail_closed_unconfigured_verifier_and_admin_bypass_policy() {
             .unwrap(),
         IpcResponse::Authenticated { .. }
     ));
+}
+
+#[test]
+fn test_dispatcher_full_command_coverage_and_zero_ttl_token() {
+    let mut auth = AuthConfig::default();
+    auth.session_ttl_seconds = 0;
+    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
+    let dispatcher = IpcDispatcher::new(backend.clone(), maintenance.clone(), auth)
+        .with_passphrase("cov-pass", [0x99; 16])
+        .unwrap();
+
+    // Zero TTL token expires immediately
+    let token0 = authenticate_session(&dispatcher, "cov-pass");
+    assert!(!dispatcher.validate_token(&token0));
+
+    // Exercise all remaining dispatch variants via elevated bypass
+    let mut bypass_auth = AuthConfig::default();
+    bypass_auth.allow_elevated_admin_bypass = true;
+    let bypass_dispatcher = IpcDispatcher::new(backend, maintenance, bypass_auth);
+
+    assert!(matches!(
+        bypass_dispatcher.dispatch(&IpcRequest::GetOverlayTelemetry),
+        Ok(IpcResponse::OverlayTelemetry(_))
+    ));
+    assert!(matches!(
+        bypass_dispatcher
+            .dispatch_with_elevation(&IpcRequest::ProtectVolume { drive_letter: 'D' }, true),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        bypass_dispatcher
+            .dispatch_with_elevation(&IpcRequest::UnprotectVolume { drive_letter: 'D' }, true),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        bypass_dispatcher.dispatch_with_elevation(
+            &IpcRequest::CommitFile {
+                file_path: String::from(r"C:\Temp\a.txt")
+            },
+            true
+        ),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        bypass_dispatcher.dispatch_with_elevation(
+            &IpcRequest::AddExclusion {
+                path: String::from(r"C:\Temp")
+            },
+            true
+        ),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        bypass_dispatcher.dispatch_with_elevation(
+            &IpcRequest::RemoveExclusion {
+                path: String::from(r"C:\Temp")
+            },
+            true
+        ),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        bypass_dispatcher.dispatch_with_elevation(
+            &IpcRequest::TriggerMaintenance {
+                profile_name: String::from("default")
+            },
+            true
+        ),
+        Ok(IpcResponse::Success)
+    ));
+    assert!(matches!(
+        bypass_dispatcher.dispatch(&IpcRequest::BreakGlassLockdown {
+            secret: String::from("1234")
+        }),
+        Ok(IpcResponse::Success)
+    ));
+}
+
+#[test]
+fn test_ipc_dispatcher_with_lockdown() {
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
+    let coordinator = Arc::new(Mutex::new(create_test_coordinator()));
+
+    let mut auth = AuthConfig::default();
+    auth.allow_elevated_admin_bypass = true;
+    let dispatcher = IpcDispatcher::new(backend, maintenance, auth).with_lockdown(coordinator);
+
+    // Query initial status
+    let status_resp = dispatcher
+        .dispatch(&IpcRequest::QueryLockdownStatus)
+        .unwrap();
+    match status_resp {
+        IpcResponse::LockdownStatus {
+            state,
+            active_profile,
+            ..
+        } => {
+            assert_eq!(state, LockdownState::Unlocked);
+            assert_eq!(active_profile, None);
+        }
+        other => panic!("Expected LockdownStatus, got {:?}", other),
+    }
+
+    // Check pre-flight
+    let profile = LockdownProfile::default();
+    let preflight_resp = dispatcher
+        .dispatch(&IpcRequest::CheckPreFlight {
+            profile: profile.clone(),
+        })
+        .unwrap();
+    match preflight_resp {
+        IpcResponse::PreFlightReport(report) => {
+            assert!(report.is_ready);
+        }
+        other => panic!("Expected PreFlightReport, got {:?}", other),
+    }
+
+    // Apply profile (via elevated admin bypass)
+    let apply_resp = dispatcher
+        .dispatch_with_elevation(&IpcRequest::ApplyLockdownProfile { profile }, true)
+        .unwrap();
+    assert_eq!(apply_resp, IpcResponse::Success);
+
+    // Release
+    let release_resp = dispatcher
+        .dispatch_with_elevation(&IpcRequest::ReleaseLockdown { auth_token: None }, true)
+        .unwrap();
+    assert_eq!(release_resp, IpcResponse::Success);
 }

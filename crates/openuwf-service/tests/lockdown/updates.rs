@@ -1,11 +1,12 @@
-//! System Update Containment Engine Tests (TDD)
+//! System Update Containment Engine Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 use openuwf_protocol::lockdown::UpdatePolicy;
 use openuwf_service::lockdown::{
     UpdateContainmentEngine, WindowsUpdateController, SERVICE_BITS, SERVICE_DOSVC, SERVICE_USOSVC,
-    SERVICE_WUAUSERV, VAL_AU_OPTIONS, VAL_NO_AUTO_REBOOT_WITH_USERS, VAL_NO_AUTO_UPDATE,
+    SERVICE_WAASMEDICSVC, SERVICE_WUAUSERV, TASK_UPDATE_ORCHESTRATOR, TASK_WAASMEDIC,
+    VAL_AU_OPTIONS, VAL_NO_AUTO_REBOOT_WITH_USERS, VAL_NO_AUTO_UPDATE,
 };
 
 #[test]
@@ -102,4 +103,31 @@ fn test_update_controller_selective_policy() {
         .suspended_services
         .contains(&SERVICE_USOSVC.to_string()));
     assert!(status.active_registry_overrides.is_empty());
+}
+
+#[test]
+fn test_update_home_sku_hardening_and_clear() {
+    let mut ctrl = WindowsUpdateController::with_home_sku_hardening();
+    ctrl.apply_policy(&UpdatePolicy {
+        block_windows_update: true,
+        pause_bits_service: true,
+        block_delivery_optimization: true,
+        suppress_reboot_notifications: true,
+    })
+    .unwrap();
+    assert!(ctrl
+        .status()
+        .suspended_services
+        .contains(&SERVICE_WAASMEDICSVC.to_string()));
+    assert!(ctrl
+        .status()
+        .suppressed_tasks
+        .contains(&TASK_UPDATE_ORCHESTRATOR.to_string()));
+    assert!(ctrl
+        .status()
+        .suppressed_tasks
+        .contains(&TASK_WAASMEDIC.to_string()));
+
+    ctrl.clear_policy().unwrap();
+    assert!(ctrl.status().suppressed_tasks.is_empty());
 }

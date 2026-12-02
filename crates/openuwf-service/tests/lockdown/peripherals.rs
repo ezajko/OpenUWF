@@ -1,4 +1,4 @@
-//! Unit and Integration Tests for PnP Peripheral and Hardware Control Engine
+//! PnP Peripheral & Display Containment Engine Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
@@ -183,4 +183,47 @@ fn test_peripheral_apply_and_clear_lifecycle() {
 
     assert!(engine.clear_policy().is_ok());
     assert!(!engine.query_status().is_active);
+}
+
+#[test]
+fn test_peripheral_rejected_monitor_does_not_leak() {
+    let mut engine = PnpPeripheralControlEngine::new();
+    let mut p_policy = PeripheralPolicy::default();
+    p_policy.display_policy = DisplayTopologyPolicy::EnforceSingleDisplay;
+    engine.apply_policy(&p_policy).unwrap();
+
+    // Register primary monitor -> accepted
+    assert!(engine
+        .register_monitor(DisplayMonitorInfo {
+            device_name: String::from("DISPLAY1"),
+            resolution_width: 1920,
+            resolution_height: 1080,
+            is_primary: true,
+            is_capture_device: false,
+        })
+        .unwrap());
+
+    // Capture card -> rejected AND must NOT remain in connected_monitors
+    assert!(!engine
+        .register_monitor(DisplayMonitorInfo {
+            device_name: String::from("Elgato Capture"),
+            resolution_width: 1920,
+            resolution_height: 1080,
+            is_primary: false,
+            is_capture_device: true,
+        })
+        .unwrap());
+    assert_eq!(engine.query_status().connected_monitors_count, 1);
+
+    // Secondary monitor -> rejected AND must NOT remain in connected_monitors
+    assert!(!engine
+        .register_monitor(DisplayMonitorInfo {
+            device_name: String::from("DISPLAY2"),
+            resolution_width: 1920,
+            resolution_height: 1080,
+            is_primary: false,
+            is_capture_device: false,
+        })
+        .unwrap());
+    assert_eq!(engine.query_status().connected_monitors_count, 1);
 }

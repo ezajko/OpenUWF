@@ -1,14 +1,17 @@
-//! Unit and Integration Tests for WFP Network Containment Engine
+//! WFP Network Containment Engine Tests
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 use std::net::{IpAddr, Ipv4Addr};
 
+use openuwf_protocol::error::LockdownError;
 use openuwf_protocol::lockdown::{NetworkPolicy, PortRule, TrafficFilterMode, TransportProtocol};
 use openuwf_service::lockdown::traits::NetworkContainmentEngine;
 use openuwf_service::lockdown::wfp::{
     FilterAction, WfpNetworkContainmentEngine, DOH_DOT_PUBLIC_RESOLVERS_V4,
+    DOH_DOT_PUBLIC_RESOLVERS_V6,
 };
+use openuwf_service::lockdown::MockNetworkEngine;
 
 #[test]
 fn test_wfp_engine_default_state() {
@@ -190,8 +193,6 @@ fn test_wfp_apply_and_clear_lifecycle() {
 
 #[test]
 fn test_wfp_blocked_subnets_ports_and_host_containment_plan() {
-    use openuwf_protocol::lockdown::PortRule;
-
     let mut engine = WfpNetworkContainmentEngine::new();
     let policy = NetworkPolicy {
         mode: TrafficFilterMode::BlockBlacklisted,
@@ -286,10 +287,7 @@ fn test_wfp_host_policy_normalization_dedup_and_allow_all() {
 }
 
 #[test]
-fn test_a08_wfp_whitelist_port_scoping_ipv6_quic_doh_and_strict_cidr() {
-    use openuwf_protocol::error::LockdownError;
-    use openuwf_service::lockdown::wfp::DOH_DOT_PUBLIC_RESOLVERS_V6;
-
+fn test_wfp_whitelist_port_scoping_ipv6_quic_doh_and_strict_cidr() {
     let engine = WfpNetworkContainmentEngine::new();
     let policy = NetworkPolicy {
         mode: TrafficFilterMode::BlockAllExceptWhitelist,
@@ -374,4 +372,25 @@ fn test_a08_wfp_whitelist_port_scoping_ipv6_quic_doh_and_strict_cidr() {
         host_plan.nrpt_blocked_suffixes,
         vec![String::from(".cheat.example.com")]
     );
+}
+
+#[test]
+fn test_wfp_block_blacklisted_mode_compilation() {
+    let engine = WfpNetworkContainmentEngine::new();
+    let mut net = NetworkPolicy::default();
+    net.mode = TrafficFilterMode::BlockBlacklisted;
+    net.blocked_hosts.push(String::from("bad.example.com"));
+    assert!(engine.compile_rules(&net).is_ok());
+}
+
+#[test]
+fn test_mock_network_engine_poisoned_mutex_fails_closed() {
+    let mut net = MockNetworkEngine::default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = net.applied_policy.lock().unwrap();
+        panic!("intentional poison for Mutex test");
+    }));
+    assert!(res.is_err());
+    assert!(net.apply_policy(&NetworkPolicy::default()).is_err());
+    assert!(net.clear_policy().is_err());
 }
