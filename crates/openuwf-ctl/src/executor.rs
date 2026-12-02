@@ -2,13 +2,14 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 
 use openuwf_protocol::lockdown::LockdownProfile;
 use openuwf_protocol::{
     compute_challenge_proof, expand_system_path, FilterStatusDto, IpcRequest, IpcResponse,
-    OuwfError, OverlayTelemetryDto, RemoteFleetCommand, ServiceConfig, MIN_PBKDF2_ITERATIONS,
+    OuwfError, OverlayTelemetryDto, RemoteFleetCommand, ServiceConfig,
+    DEFAULT_MAX_PASSWORD_STDIN_BYTES, MIN_PBKDF2_ITERATIONS,
 };
 
 use crate::cli::{
@@ -94,31 +95,46 @@ fn list_repository_profiles() -> Vec<(String, String)> {
     found
 }
 
+/// Reads a single bounded UTF-8 passphrase line from `reader`, stripping trailing `\r`/`\n`.
+pub fn read_password_from_reader<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let mut raw = Vec::new();
+    let cap = (max_bytes as u64).saturating_add(2);
+    reader
+        .take(cap)
+        .read_until(b'\n', &mut raw)
+        .map_err(|e| format!("Failed to read passphrase from stdin: {e}"))?;
+
+    while matches!(raw.last(), Some(b'\n' | b'\r')) {
+        raw.pop();
+    }
+
+    if raw.len() > max_bytes {
+        return Err(format!(
+            "Passphrase on stdin exceeds maximum length of {max_bytes} bytes"
+        ));
+    }
+
+    let trimmed = String::from_utf8(raw)
+        .map_err(|_| String::from("Failed to decode UTF-8 passphrase from stdin"))?;
+    if trimmed.is_empty() {
+        return Err(String::from("Empty passphrase supplied on stdin"));
+    }
+    Ok(trimmed)
+}
+
 /// Dispatches a parsed CLI command to the IPC transport.
 pub fn execute_command(cli: &Cli, transport: &mut dyn IpcTransport) -> ExecutionResult {
     let resolved_password = if cli.password.is_some() {
         cli.password.clone()
     } else if cli.password_stdin {
-        let mut line = String::new();
-        match std::io::stdin().lock().read_line(&mut line) {
-            Ok(_) => {
-                let trimmed = line.trim_end_matches(&['\r', '\n'][..]).to_string();
-                if trimmed.is_empty() {
-                    return format_error(
-                        cli.json,
-                        EXIT_INVALID_ARGUMENT,
-                        "Empty passphrase supplied on stdin".into(),
-                    );
-                }
-                Some(trimmed)
-            }
-            Err(e) => {
-                return format_error(
-                    cli.json,
-                    EXIT_INVALID_ARGUMENT,
-                    format!("Failed to read passphrase from stdin: {e}"),
-                );
-            }
+        let stdin = std::io::stdin();
+        let mut handle = stdin.lock();
+        match read_password_from_reader(&mut handle, DEFAULT_MAX_PASSWORD_STDIN_BYTES) {
+            Ok(pw) => Some(pw),
+            Err(msg) => return format_error(cli.json, EXIT_INVALID_ARGUMENT, msg),
         }
     } else {
         None

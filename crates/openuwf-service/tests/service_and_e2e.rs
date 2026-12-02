@@ -4,6 +4,8 @@
 
 mod common;
 
+#[path = "service_and_e2e/binary.rs"]
+mod binary;
 #[path = "service_and_e2e/config_store.rs"]
 mod config_store;
 #[path = "service_and_e2e/cross_crate.rs"]

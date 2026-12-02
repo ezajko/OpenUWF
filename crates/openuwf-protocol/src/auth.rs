@@ -21,6 +21,8 @@ pub const MIN_PBKDF2_ITERATIONS: u32 = 10_000;
 pub const DEFAULT_CHALLENGE_TTL_SECONDS: u64 = 60;
 /// Salt length in bytes for stored PBKDF2-HMAC-SHA256 passphrase verifiers.
 pub const AUTH_SALT_LEN: usize = 16;
+/// Maximum passphrase payload length (excluding trailing `\r`/`\n`) accepted by `--password-stdin`.
+pub const DEFAULT_MAX_PASSWORD_STDIN_BYTES: usize = 4096;
 
 /// Parsed salted PBKDF2-HMAC-SHA256 passphrase verifier.
 #[derive(Debug, Clone, PartialEq, Eq)]

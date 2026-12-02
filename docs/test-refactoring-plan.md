@@ -80,7 +80,7 @@ crates/openuwf-service/tests/
 
 ### Phase 2 — Coverage Gaps & Verification Hardening (Linux Host & CI)
 - [x] **T-07 (`openuwf-win32` & `MaintenanceRunner`):** Add host contract tests for `openuwf-win32` (`ES_*` flags, `set_thread_execution_state` non-Windows no-op parity) and dedicated tests in `openuwf-service` (`backend/maintenance.rs`) covering `MaintenanceRunner::is_active()` and concurrent re-entry rejection (`0xC00000A2`). *(Done: +5 tests; 302 total verified passing)*
-- [ ] **T-08 (Binary / CLI Process Tests):** Add `std::process::Command::new(env!("CARGO_BIN_EXE_*"))` tests for `ouwfctl` (`cli/binary.rs`) and `OpenUWFService` (`service_and_e2e/binary.rs`) testing `--help`, `--version`, `--init-config`, corrupt `--config`, and real `stdin` pipe EOF/overlong input handling with `--password-stdin`.
+- [x] **T-08 (Binary / CLI Process Tests):** Add `std::process::Command::new(env!("CARGO_BIN_EXE_*"))` tests for `ouwfctl` (`cli/binary.rs`) and `OpenUWFService` (`service_and_e2e/binary.rs`) testing `--help`, `--version`, `--init-config`, corrupt `--config`, and real `stdin` pipe EOF/overlong input handling with `--password-stdin`. *(Done: bounded stdin read at 4,096 bytes + 6 process tests; 308 total verified passing)*
 - [ ] **T-09 (Schema & Wire Golden-Vector Parity):**
   - Parse `mof/openuwf.mof` inside `openuwf-service/tests/wmi/mof_parity.rs` to assert every CIM class, method, and `[in]`/`[out]` parameter matches `OpenUwfWmiDispatcher`.
   - Pin canonical serialized Postcard/header/IOCTL golden byte arrays in `openuwf-protocol` (`ipc/golden_vectors.rs`, `ioctl/abi_layout.rs`) to guard cross-boundary ABI stability.
