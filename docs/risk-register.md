@@ -1,7 +1,7 @@
 # OpenUWF — Test Baseline & Risk Register
 
 **Author:** Ernedin Zajko `<ezajko@root.ba>`  
-**Baseline Commit:** `26b1cbb` (`trunk`, synchronized for `A-16a`)  
+**Baseline Commit:** `c4bba45` (`trunk`, synchronized with `T-01`–`T-05` test suite normalization)  
 **Remediation Tracker:** [Adversarial Review & Remediation Register](audit-remediation.md)
 
 ---
@@ -10,10 +10,10 @@
 
 | Metric | Value | Scope |
 | :--- | :---: | :--- |
-| **Total Automated Tests** | **282** | **221** user-mode (`--workspace --exclude openuwf-driver`) + **61** `openuwf-driver` |
+| **Total Automated Tests** | **297** | **232** user-mode (`--workspace --exclude openuwf-driver`) + **65** `openuwf-driver` |
 | **Production Source (`crates/*/src/`)** | **17,063 LOC** | Across all 6 workspace crates (`0` `.unwrap()` / `.expect()` across all 5 user-mode crates) |
-| **Integration Tests (`crates/*/tests/`)** | **12,790 LOC** | Excluding inline `#[cfg(test)]` modules in `src/` |
-| **`#[cfg(windows)]` Blocks** | **10** | Across Rust source files (plus 2 `[target.'cfg(windows)'.dependencies]` Cargo blocks); compile-checked on `windows-latest` CI |
+| **Integration Tests (`crates/*/tests/`)** | **11,943 LOC** | Across 67 normalized files (shared `common/mod.rs` + domain suites; excluding inline `#[cfg(test)]` modules in `src/`) |
+| **`#[cfg(windows)]` Blocks** | **9** | Across Rust source files (plus 2 `[target.'cfg(windows)'.dependencies]` Cargo blocks); compile-checked on `windows-latest` CI |
 | **Line/Branch Coverage Tooling** | Configured in CI | `cargo-llvm-cov` + `fuzz/` targets in `.github/workflows/ci.yml` |
 
 ### Test Categories

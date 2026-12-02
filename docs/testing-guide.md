@@ -39,6 +39,18 @@ cargo test --offline -p openuwf-driver
 cargo fmt --check
 ```
 
+### 2.1 Normalized Integration Test Layout by Domain
+
+Integration tests under `crates/*/tests/` are organized into crate-local `common/mod.rs` fixtures and domain-scoped entry binaries (with topic submodules where appropriate) so individual subsystems can be run quickly via `--test <domain>`:
+
+| Crate | Domain Test Binaries (`tests/<domain>.rs`) |
+| :--- | :--- |
+| `openuwf-protocol` | `config`, `ioctl`, `ipc`, `lockdown` |
+| `openuwf-driver` | `data_structures`, `overlay`, `dispatch`, `boot_and_filter` |
+| `openuwf-service` | `backend`, `ipc`, `wmi`, `lockdown`, `fleet`, `service_and_e2e` |
+| `openuwf-ctl` | `cli`, `fleet` |
+| `openuwf-ui` | `config`, `state` |
+
 ---
 
 ## 3. Tier 2: Windows & WDK Build Setup
