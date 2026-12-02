@@ -79,7 +79,7 @@ crates/openuwf-service/tests/
 - [x] **T-06 (Docs Sync):** Update test file references across [docs/testing-guide.md](testing-guide.md), [docs/risk-register.md](risk-register.md), and [docs/audit-remediation.md](audit-remediation.md) where paths were reorganized. *(Phase 1 Complete: 297 automated tests passing with zero warnings)*
 
 ### Phase 2 — Coverage Gaps & Verification Hardening (Linux Host & CI)
-- [ ] **T-07 (`openuwf-win32` & `MaintenanceRunner`):** Add host contract tests for `openuwf-win32` (`ES_*` flags, `set_thread_execution_state` non-Windows no-op parity) and dedicated tests in `openuwf-service` (`backend/maintenance.rs`) covering `MaintenanceRunner::is_active()` and concurrent re-entry rejection (`0xC00000A2`).
+- [x] **T-07 (`openuwf-win32` & `MaintenanceRunner`):** Add host contract tests for `openuwf-win32` (`ES_*` flags, `set_thread_execution_state` non-Windows no-op parity) and dedicated tests in `openuwf-service` (`backend/maintenance.rs`) covering `MaintenanceRunner::is_active()` and concurrent re-entry rejection (`0xC00000A2`). *(Done: +5 tests; 302 total verified passing)*
 - [ ] **T-08 (Binary / CLI Process Tests):** Add `std::process::Command::new(env!("CARGO_BIN_EXE_*"))` tests for `ouwfctl` (`cli/binary.rs`) and `OpenUWFService` (`service_and_e2e/binary.rs`) testing `--help`, `--version`, `--init-config`, corrupt `--config`, and real `stdin` pipe EOF/overlong input handling with `--password-stdin`.
 - [ ] **T-09 (Schema & Wire Golden-Vector Parity):**
   - Parse `mof/openuwf.mof` inside `openuwf-service/tests/wmi/mof_parity.rs` to assert every CIM class, method, and `[in]`/`[out]` parameter matches `OpenUwfWmiDispatcher`.
