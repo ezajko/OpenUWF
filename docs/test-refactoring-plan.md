@@ -90,7 +90,7 @@ crates/openuwf-service/tests/
 - [x] **T-11 (Concurrency & Oracle Stress):** *(Done: +4 stress tests across service dispatchers and driver differential oracle; 325 total verified passing)*
   - Multi-threaded contention tests across `OpenUwfWmiDispatcher` + `StandardLockdownCoordinator` + `IpcDispatcher` + `validate_token` (`service_and_e2e/concurrency.rs`).
   - Randomized differential stress comparing `ShardedOverlayMap` + `OverlayCache` (including disk write/flush errors and `TRIM`/`UNMAP`) against a `BTreeMap<u64, [u8; 4096]>` oracle (`data_structures/concurrency_stress.rs`).
-- [ ] **T-12 (Sanitizers, Miri, Coverage Gates & Fuzzing):**
+- [x] **T-12 (Sanitizers, Miri, Coverage Gates & Fuzzing):** *(Done: added 2 new fuzz targets + corpus regression tests + CI Miri/TSan/fuzz-smoke/coverage gates under `workflow_dispatch`; 327 total verified passing)*
   - Add `fuzz_der_cert_cn` (targeting `parse_subject_cn_from_cert_der`) and `fuzz_wmi_and_config_parsers` under `fuzz/fuzz_targets/`.
   - Extend `.github/workflows/ci.yml` with timed `cargo fuzz run` smoke checks, `cargo miri test` (`openuwf-protocol`, `openuwf-driver` lock-free structures), `TSan` concurrency job, and `cargo-llvm-cov --fail-under-lines` thresholds.
 

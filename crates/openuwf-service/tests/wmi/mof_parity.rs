@@ -388,3 +388,35 @@ fn test_mof_classes_and_methods_match_wmi_dispatcher() {
         }
     }
 }
+
+#[test]
+fn test_wmi_and_config_parsers_adversarial_corpus_no_panic() {
+    use openuwf_protocol::SignedCommandEnvelope;
+
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let dispatcher = OpenUwfWmiDispatcher::new(backend, OpenUwfConfig::default());
+
+    for hostile in [
+        "",
+        "\0\0\0",
+        "CurrentSession=maybe,DriveLetter=\"C:\"",
+        "DriveLetter=\"",
+        "[[[[[[",
+        "{ \"name\": 123 }",
+        &"A=".repeat(256),
+        "C:\\\u{FFFF}\"",
+    ] {
+        let _ = toml::from_str::<OpenUwfConfig>(hostile).map(|c| c.validate());
+        let _ = toml::from_str::<LockdownProfile>(hostile).map(|p| p.validate());
+        let _ = serde_json::from_str::<LockdownProfile>(hostile).map(|p| p.validate());
+        let _ = serde_json::from_str::<SignedCommandEnvelope>(hostile);
+        let _ = dispatcher.get_instance("UWF_Volume", hostile);
+
+        let mut p = HashMap::new();
+        p.insert(
+            String::from("ProfilePayload"),
+            WmiValue::String(hostile.to_string()),
+        );
+        let _ = dispatcher.execute_method("OpenUWF_Lockdown", "CheckReadiness", &p);
+    }
+}

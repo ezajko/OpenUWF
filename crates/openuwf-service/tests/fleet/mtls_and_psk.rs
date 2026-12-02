@@ -399,3 +399,18 @@ fn test_der_subject_cn_ignores_issuer_and_extension_spoofing() {
     assert_eq!(parse_subject_cn_from_cert_der(&[0x30, 0x80, 0x00]), None);
     assert_eq!(parse_subject_cn_from_cert_der(&[]), None);
 }
+
+#[test]
+fn test_der_parser_adversarial_fuzz_corpus_no_panic() {
+    // Exercises malformed BER/DER length octets, deeply nested tags, and arbitrary bit patterns.
+    let samples: Vec<Vec<u8>> = vec![
+        vec![0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF],
+        vec![0x30, 0x81, 0x00, 0x06, 0x03, 0x55, 0x04, 0x03],
+        vec![0xFF; 64],
+        (0u8..=255u8).collect(),
+        vec![0x30, 0x20, 0xA0, 0x82, 0x10, 0x00, 0x31, 0x00],
+    ];
+    for sample in samples {
+        let _ = parse_subject_cn_from_cert_der(&sample);
+    }
+}

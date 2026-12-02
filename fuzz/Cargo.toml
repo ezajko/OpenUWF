@@ -12,8 +12,11 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+serde_json = "1.0"
+toml = "0.8"
 openuwf-protocol = { path = "../crates/openuwf-protocol" }
 openuwf-driver = { path = "../crates/openuwf-driver" }
+openuwf-service = { path = "../crates/openuwf-service" }
 
 [[bin]]
 name = "fuzz_ipc_framing"
@@ -28,4 +31,14 @@ doc = false
 [[bin]]
 name = "fuzz_block_extents"
 path = "fuzz_targets/fuzz_block_extents.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_der_cert_cn"
+path = "fuzz_targets/fuzz_der_cert_cn.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_wmi_and_config_parsers"
+path = "fuzz_targets/fuzz_wmi_and_config_parsers.rs"
 doc = false

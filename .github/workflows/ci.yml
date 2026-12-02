@@ -38,7 +38,7 @@ jobs:
         run: cargo test -p openuwf-driver
 
   coverage:
-    name: Code Coverage (cargo-llvm-cov)
+    name: Code Coverage Thresholds (cargo-llvm-cov)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,22 +48,70 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
 
-      - name: Generate user-mode coverage summary
-        run: cargo llvm-cov --workspace --exclude openuwf-driver --summary-only
+      - name: Enforce user-mode line coverage gate
+        run: cargo llvm-cov --workspace --exclude openuwf-driver --summary-only --fail-under-lines 55
 
-      - name: Generate driver simulation coverage summary
-        run: cargo llvm-cov -p openuwf-driver --summary-only
+      - name: Enforce driver simulation line coverage gate
+        run: cargo llvm-cov -p openuwf-driver --summary-only --fail-under-lines 70
 
-  fuzz-smoke:
-    name: Fuzz Targets Smoke Check
+  miri:
+    name: Miri Undefined Behavior Verification
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
       - uses: Swatinem/rust-cache@v2
+
+      - name: Run Miri on openuwf-protocol
+        env:
+          MIRIFLAGS: "-Zmiri-disable-isolation"
+        run: cargo miri test -p openuwf-protocol
+
+      - name: Run Miri on openuwf-driver lock-free structures
+        env:
+          MIRIFLAGS: "-Zmiri-disable-isolation"
+        run: cargo miri test -p openuwf-driver --test data_structures
+
+  tsan:
+    name: ThreadSanitizer (TSan) Concurrency Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run TSan on service concurrency tests
+        env:
+          RUSTFLAGS: "-Zsanitizer=thread"
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p openuwf-service --test service_and_e2e concurrency
+
+      - name: Run TSan on driver concurrency tests
+        env:
+          RUSTFLAGS: "-Zsanitizer=thread"
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p openuwf-driver --test data_structures
+
+  fuzz-smoke:
+    name: Fuzz Targets Build & Timed Smoke Run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-fuzz
 
       - name: Check fuzz targets compile
         run: cargo check --manifest-path fuzz/Cargo.toml --all-targets
+
+      - name: Run timed fuzz smoke checks (10s per target)
+        working-directory: fuzz
+        run: |
+          for target in fuzz_ipc_framing fuzz_superblock fuzz_block_extents fuzz_der_cert_cn fuzz_wmi_and_config_parsers; do
+            cargo fuzz run "$target" -- -max_total_time=10
+          done
 
   windows-build:
     name: Windows User-Mode Build & Tests
