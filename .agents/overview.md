@@ -385,6 +385,19 @@
 - **Verification Scope:** `openuwf-win32` passes `cargo clippy --no-deps --all-targets -- -D warnings` with zero warnings, and all `364` host tests (`297` user-mode + `67` driver) pass on Linux; `#[cfg(windows)]` COM activation awaits `windows-build` CI / Windows VM testing.
 - **Citations:** Microsoft Docs (`IWbemDecoupledRegistrar`, `IWbemProviderInit`, `IWbemServices`, `CoInitializeEx`, `CoImpersonateClient`); `docs/specs/08-decoupled-wmi-provider.md`; `docs/specs/12-win32-ffi-and-service-adapters.md` §6.4.
 
+---
+
+### ADR-027: Audited Workstation Lockdown FFI Shims (`A-16b.5`)
+- **Date:** 2026-12-03 | **Status:** Accepted
+- **Decision:** Implement `crates/openuwf-win32/src/lockdown.rs` (`windows-sys 0.61.2` across WFP, cfgmgr32, Display, Process/CPUID, SCM/Registry, User32 clipboard/affinity/`WH_KEYBOARD_LL`) and wire safe explicit enforcement adapters in `crates/openuwf-service/src/lockdown/*.rs` and `crates/openuwf-ui/src/window.rs` while keeping `#![forbid(unsafe_code)]` across both crates:
+  - Dynamic WFP session (`WfpSessionHandle` / `FWPM_SESSION_FLAG_DYNAMIC`) + `FwpmFilterAdd0`/`FwpmFilterDeleteById0` (`WfpNetworkContainmentEngine::install_live_wfp_rules`).
+  - PnP device enable/disable (`CM_Locate_DevNodeW` + `CM_Disable_DevNode`/`CM_Enable_DevNode`) + `SetDisplayConfig(SDC_APPLY | SDC_TOPOLOGY_INTERNAL)` (`PnpPeripheralControlEngine`).
+  - PID-guarded `TerminateProcess` (rejecting PIDs `0` and `4` upfront) + safe x86_64 `core::arch::x86_64::__cpuid` hypervisor detection (`ProcessSentinel`).
+  - RAII `OpenSCManagerW` / `ChangeServiceConfigW` + `HKEY_LOCAL_MACHINE` `REG_DWORD` / `RegDeleteValueW` guards (`WindowsUpdateController`).
+  - RAII `OpenClipboard`/`EmptyClipboard`/`CloseClipboard`, `SetWindowDisplayAffinity` (wired into `ApplicationWindow::wm_create`), and `LowLevelKeyboardHookGuard` (`WH_KEYBOARD_LL` / `UnhookWindowsHookEx`).
+- **Verification Scope:** `openuwf-win32` passes `cargo clippy --no-deps --all-targets -- -D warnings` with zero warnings, and all `371` host tests (`304` user-mode + `67` driver) pass on Linux; `#[cfg(windows)]` OS calls await `windows-build` CI / Windows VM verification.
+- **Citations:** Microsoft Docs (`FwpmEngineOpen0`, `CM_Disable_DevNode`, `SetDisplayConfig`, `TerminateProcess`, `ChangeServiceConfigW`, `RegSetValueExW`, `SetWindowsHookExW`, `SetWindowDisplayAffinity`); `docs/specs/09-workstation-lockdown-framework.md`; `docs/specs/12-win32-ffi-and-service-adapters.md` §6.5.
+
 
 
 

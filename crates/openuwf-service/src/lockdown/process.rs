@@ -257,6 +257,16 @@ impl ProcessSentinel {
         super::lock_unpoisoned(&self.terminated_records).clone()
     }
 
+    /// Terminates a disallowed user-mode PID via `OpenProcess(PROCESS_TERMINATE)` + `TerminateProcess`.
+    pub fn terminate_live_pid(&self, pid: u32) -> Result<(), openuwf_protocol::OuwfError> {
+        openuwf_win32::terminate_process_by_pid(pid, openuwf_win32::DEFAULT_TERMINATION_EXIT_CODE)
+    }
+
+    /// Queries x86 CPUID hypervisor presence and vendor ID via `openuwf-win32`.
+    pub fn detect_live_hypervisor(&self) -> openuwf_win32::HypervisorInfo {
+        openuwf_win32::detect_hypervisor_cpuid()
+    }
+
     fn record_termination(
         &self,
         process_name: &str,

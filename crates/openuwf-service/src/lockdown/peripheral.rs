@@ -207,11 +207,25 @@ impl PnpPeripheralControlEngine {
         super::lock_unpoisoned(&self.violations).clone()
     }
 
-    fn is_suspicious_capture_card(device_name: &str) -> bool {
+    pub fn is_suspicious_capture_card(device_name: &str) -> bool {
         let name_upper = device_name.to_uppercase();
         SUSPICIOUS_CAPTURE_CARD_SIGNATURES
             .iter()
             .any(|&sig| name_upper.contains(sig))
+    }
+
+    /// Disables or enables a physical PnP device instance via `CM_Disable_DevNode`/`CM_Enable_DevNode`.
+    pub fn enforce_live_device_block(
+        &self,
+        device_instance_id: &str,
+        block: bool,
+    ) -> Result<(), openuwf_protocol::OuwfError> {
+        openuwf_win32::set_pnp_device_enabled(device_instance_id, !block)
+    }
+
+    /// Forces single internal display topology via Win32 `SetDisplayConfig`.
+    pub fn enforce_live_single_display(&self) -> Result<(), openuwf_protocol::OuwfError> {
+        openuwf_win32::enforce_internal_single_display()
     }
 }
 

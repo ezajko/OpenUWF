@@ -10,6 +10,8 @@ use std::sync::Mutex;
 
 use openuwf_protocol::error::LockdownError;
 use openuwf_protocol::lockdown::{NetworkPolicy, TrafficFilterMode, TransportProtocol};
+use openuwf_protocol::OuwfError;
+use openuwf_win32::{WfpFilterAction, WfpFilterSpec, WfpSessionHandle, DEFAULT_WFP_SESSION_NAME};
 
 use super::traits::NetworkContainmentEngine;
 
@@ -464,6 +466,53 @@ impl WfpNetworkContainmentEngine {
             return Some((ip, mask));
         }
         None
+    }
+
+    /// Converts all currently compiled rules into validated Win32 WFP filter specifications
+    /// and installs them into an active dynamic WFP session (`FwpmEngineOpen0`).
+    pub fn install_live_wfp_rules(&self) -> Result<(WfpSessionHandle, Vec<u64>), OuwfError> {
+        let rules = super::lock_unpoisoned(&self.rules).clone();
+        let session = WfpSessionHandle::open_dynamic(DEFAULT_WFP_SESSION_NAME)?;
+        let mut ids = Vec::with_capacity(rules.len());
+        for rule in &rules {
+            let (layer_v6, v4_cidr, v6_cidr) = match rule.remote_ip {
+                Some(IpAddr::V4(ip)) => {
+                    let prefix = u32::from(rule.remote_subnet_mask.unwrap_or(32).min(32));
+                    let mask = if prefix == 0 {
+                        0
+                    } else {
+                        u32::MAX << (32 - prefix)
+                    };
+                    (false, Some((u32::from(ip), mask)), None)
+                }
+                Some(IpAddr::V6(ip)) => (
+                    true,
+                    None,
+                    Some((ip.octets(), rule.remote_subnet_mask.unwrap_or(128).min(128))),
+                ),
+                None => (false, None, None),
+            };
+            let proto = match rule.protocol {
+                TransportProtocol::Tcp => Some(6),
+                TransportProtocol::Udp => Some(17),
+                TransportProtocol::All => None,
+            };
+            let spec = WfpFilterSpec {
+                name: rule.name.clone(),
+                layer_v6,
+                action: match rule.action {
+                    FilterAction::Block => WfpFilterAction::Block,
+                    FilterAction::Permit => WfpFilterAction::Permit,
+                },
+                remote_ipv4_cidr: v4_cidr,
+                remote_ipv6_cidr: v6_cidr,
+                protocol: proto,
+                weight: u8::try_from(rule.weight.min(15))
+                    .unwrap_or(openuwf_win32::DEFAULT_WFP_FILTER_WEIGHT),
+            };
+            ids.push(session.add_filter(&spec)?);
+        }
+        Ok((session, ids))
     }
 }
 

@@ -111,6 +111,32 @@ impl WindowsUpdateController {
     pub fn target_services(&self) -> &[String] {
         &self.target_services
     }
+
+    /// Enforces SCM service disablement and AU HKLM registry overrides for the currently active policy.
+    pub fn enforce_live_update_containment(&self) -> Result<(), openuwf_protocol::OuwfError> {
+        for service in &self.status.suspended_services {
+            openuwf_win32::set_service_start_type(service, true)?;
+        }
+        for (value_name, value) in &self.status.active_registry_overrides {
+            openuwf_win32::set_hklm_dword_value(REG_AU_PATH, value_name, *value)?;
+        }
+        Ok(())
+    }
+
+    /// Restores managed Windows Update services (`SERVICE_DEMAND_START`) and removes AU registry overrides.
+    pub fn restore_live_update_containment(&self) -> Result<(), openuwf_protocol::OuwfError> {
+        for service in &self.target_services {
+            openuwf_win32::set_service_start_type(service, false)?;
+        }
+        for val in [
+            VAL_NO_AUTO_UPDATE,
+            VAL_AU_OPTIONS,
+            VAL_NO_AUTO_REBOOT_WITH_USERS,
+        ] {
+            openuwf_win32::delete_hklm_value(REG_AU_PATH, val)?;
+        }
+        Ok(())
+    }
 }
 
 impl UpdateContainmentEngine for WindowsUpdateController {

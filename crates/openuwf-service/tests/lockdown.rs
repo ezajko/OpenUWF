@@ -20,5 +20,7 @@ mod preflight;
 mod process_sentinel;
 #[path = "lockdown/updates.rs"]
 mod updates;
+#[path = "lockdown/win32_enforcement.rs"]
+mod win32_enforcement;
 #[path = "lockdown/workspace.rs"]
 mod workspace;

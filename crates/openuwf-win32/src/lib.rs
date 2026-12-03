@@ -12,6 +12,7 @@
 use openuwf_protocol::{ConfigError, OuwfError};
 
 pub mod ioctl;
+pub mod lockdown;
 pub mod pipe;
 pub mod power;
 pub mod vhd;
@@ -23,6 +24,17 @@ pub use ioctl::{
     Win32DeviceHandle, DEFAULT_DEVICE_PATH, DEFAULT_MAX_IOCTL_IN_BYTES,
     DEFAULT_MAX_IOCTL_OUT_BYTES, DEFAULT_RETRIEVAL_GROWTH_RETRIES,
     DEFAULT_RETRIEVAL_INITIAL_CAPACITY_BYTES, DEFAULT_RETRIEVAL_MAX_EXTENTS,
+};
+pub use lockdown::{
+    clear_win32_clipboard, delete_hklm_value, detect_hypervisor_cpuid,
+    enforce_internal_single_display, parse_cpuid_hypervisor_leaf, set_hklm_dword_value,
+    set_pnp_device_enabled, set_service_start_type, set_window_display_affinity,
+    should_suppress_ll_keystroke, terminate_process_by_pid, HypervisorInfo,
+    LowLevelKeyboardHookGuard, WfpFilterAction, WfpFilterSpec, WfpSessionHandle,
+    DEFAULT_DISPLAY_AFFINITY_EXCLUDE_CAPTURE, DEFAULT_DISPLAY_AFFINITY_MONITOR,
+    DEFAULT_DISPLAY_AFFINITY_NONE, DEFAULT_SERVICE_DISABLED_START_TYPE,
+    DEFAULT_SERVICE_RESTORE_START_TYPE, DEFAULT_TERMINATION_EXIT_CODE, DEFAULT_WFP_FILTER_WEIGHT,
+    DEFAULT_WFP_SESSION_NAME, SYSTEM_IDLE_PID, SYSTEM_KERNEL_PID,
 };
 pub use pipe::{
     NamedPipeClientConfig, NamedPipeServerConfig, Win32NamedPipeClient, Win32NamedPipeConnection,

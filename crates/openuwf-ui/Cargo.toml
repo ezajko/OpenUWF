@@ -15,6 +15,7 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+openuwf-win32 = { path = "../openuwf-win32" }
 winsafe = { version = "0.0", features = ["gui", "user", "comctl"] }
 
 [dev-dependencies]

@@ -61,6 +61,10 @@ impl ApplicationWindow {
                 })?;
 
                 let _ = hwnd.RegisterHotKey(HOTKEY_SUMMON_ID, mod_flags, vk);
+                let _ = openuwf_win32::set_window_display_affinity(
+                    hwnd.ptr() as usize,
+                    openuwf_win32::DEFAULT_DISPLAY_AFFINITY_EXCLUDE_CAPTURE,
+                );
                 Ok(0)
             });
 

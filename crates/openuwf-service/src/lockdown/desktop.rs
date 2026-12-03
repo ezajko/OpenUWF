@@ -206,6 +206,23 @@ impl Win32DesktopShellEngine {
             _ => WDA_NONE,
         }
     }
+
+    /// Clears the Win32 desktop clipboard (`OpenClipboard` + `EmptyClipboard` + `CloseClipboard`).
+    pub fn enforce_live_clipboard_clear(&self) -> Result<(), openuwf_protocol::OuwfError> {
+        openuwf_win32::clear_win32_clipboard()?;
+        let mut count = super::lock_unpoisoned(&self.clipboard_clear_count);
+        *count += 1;
+        Ok(())
+    }
+
+    /// Applies `SetWindowDisplayAffinity` to a native window handle (`HWND`).
+    pub fn apply_window_display_affinity(
+        &self,
+        hwnd_raw: usize,
+        affinity: u32,
+    ) -> Result<(), openuwf_protocol::OuwfError> {
+        openuwf_win32::set_window_display_affinity(hwnd_raw, affinity)
+    }
 }
 
 impl DesktopShellEngine for Win32DesktopShellEngine {

@@ -214,3 +214,38 @@ Target `openuwf-win32` modules for `A-16b` Windows CI completion:
    - Returns `Err(OuwfError::IoctlFailed { status: STATUS_NOT_SUPPORTED })` on non-Windows.
 4. **Safe Service Adapter (`crates/openuwf-service/src/wmi/mod.rs`, `#![forbid(unsafe_code)]`):**
    - `impl openuwf_win32::WmiProviderHandler for OpenUwfWmiDispatcher` converts `WmiInstance`, `WmiValue`, and `WmiMethodResult` cleanly, and `register_win32_provider(dispatcher, service_cfg)` delegates registration to `Win32WmiRegistrar`.
+
+### 6.5 `A-16b.5` Contract: `lockdown.rs` (WFP, PnP/Display, Process/CPUID, SCM/Registry & Desktop/Hook Shims)
+
+1. **Additional `windows-sys 0.61.2` Features (`crates/openuwf-win32/Cargo.toml`):**
+   - Enable `Win32_Devices_DeviceAndDriverInstallation`, `Win32_Devices_Display`, `Win32_NetworkManagement_WindowsFilteringPlatform`, `Win32_System_DataExchange`, `Win32_System_Registry`, `Win32_System_Rpc`, `Win32_System_Services`, `Win32_UI_Input_KeyboardAndMouse`, and `Win32_UI_WindowsAndMessaging`.
+   - `crates/openuwf-ui/Cargo.toml` adds `[target.'cfg(windows)'.dependencies] openuwf-win32 = { path = "../openuwf-win32" }` while preserving `#![forbid(unsafe_code)]`.
+2. **Named Constants & Lockdown Sub-Modules (`crates/openuwf-win32/src/lockdown.rs`):**
+   - **WFP Dynamic Session & Filter Management:**
+     - `DEFAULT_WFP_SESSION_NAME = "OpenUWF Containment Session"`, `DEFAULT_WFP_FILTER_WEIGHT: u8 = 8`.
+     - `WfpFilterAction { Block, Permit }`, `WfpFilterSpec { name, layer_v6, action, remote_ipv4_cidr, remote_ipv6_cidr, protocol, weight }` (`validate()` rejects empty/NUL `name`, contradictory IPv4/IPv6 flags, IPv6 prefix `> 128`).
+     - `WfpSessionHandle::open_dynamic(&session_name)` (`FwpmEngineOpen0` with `FWPM_SESSION_FLAG_DYNAMIC` + RAII `FwpmEngineClose0` on `Drop`), `add_filter(&WfpFilterSpec) -> Result<u64, OuwfError>` (`FwpmFilterAdd0`), `remove_filter(filter_id)` (`FwpmFilterDeleteById0`).
+   - **PnP Device & Single-Display Enforcement:**
+     - `set_pnp_device_enabled(device_instance_id, enabled)` (`CM_Locate_DevNodeW` + `CM_Disable_DevNode` / `CM_Enable_DevNode` rejecting empty/NUL IDs).
+     - `enforce_internal_single_display()` (`SetDisplayConfig(0, NULL, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_INTERNAL)`).
+   - **Process Termination & Hypervisor CPUID Detection:**
+     - `DEFAULT_TERMINATION_EXIT_CODE = 1`, `SYSTEM_IDLE_PID = 0`, `SYSTEM_KERNEL_PID = 4`.
+     - `terminate_process_by_pid(pid, exit_code)`: rejects PID `0` and `4` (`ConfigError::InvalidValue`), opens `OpenProcess(PROCESS_TERMINATE, 0, pid)` in `OwnedHandle`, calls `TerminateProcess`.
+     - `HypervisorInfo { hypervisor_present: bool, vendor_id: String }`, pure parser `parse_cpuid_hypervisor_leaf(leaf1_ecx, leaf4000_0000)`, and `detect_hypervisor_cpuid()` (using `core::arch::x86_64::__cpuid` on `x86_64`, returning non-present safely elsewhere).
+   - **SCM Services & HKLM Policy Registry:**
+     - `DEFAULT_SERVICE_DISABLED_START_TYPE = 4` (`SERVICE_DISABLED`), `DEFAULT_SERVICE_RESTORE_START_TYPE = 3` (`SERVICE_DEMAND_START`).
+     - `set_service_start_type(service_name, disabled)` (`OpenSCManagerW` + `OpenServiceW` wrapped in RAII `CloseServiceHandle` guards + `ChangeServiceConfigW`).
+     - `set_hklm_dword_value(subkey, value_name, data)` & `delete_hklm_value(subkey, value_name)` (`RegCreateKeyExW` / `RegOpenKeyExW` wrapped in RAII `RegCloseKey` guards + `RegSetValueExW(REG_DWORD)` / `RegDeleteValueW`).
+   - **Desktop Clipboard, Display Affinity & Low-Level Keyboard Hook:**
+     - `DEFAULT_DISPLAY_AFFINITY_NONE = 0`, `DEFAULT_DISPLAY_AFFINITY_MONITOR = 1`, `DEFAULT_DISPLAY_AFFINITY_EXCLUDE_CAPTURE = 17` (`WDA_EXCLUDEFROMCAPTURE`).
+     - `clear_win32_clipboard()` (`OpenClipboard` + unconditional RAII `CloseClipboard` guard + `EmptyClipboard`).
+     - `set_window_display_affinity(hwnd_raw, affinity)` (`SetWindowDisplayAffinity`, rejecting null `hwnd_raw == 0` or unsupported affinity value).
+     - Pure keystroke classifier `should_suppress_ll_keystroke(vk_code, alt_down, ctrl_down, shift_down, win_down)` + RAII `LowLevelKeyboardHookGuard::install(suppress_flag)` (`SetWindowsHookExW(WH_KEYBOARD_LL)` + `UnhookWindowsHookEx` on `Drop`).
+   - Every OS-mutating call above returns `Err(OuwfError::IoctlFailed { status: STATUS_NOT_SUPPORTED })` on non-Windows while validating inputs deterministically upfront.
+3. **Safe `openuwf-service` & `openuwf-ui` Hooks (`#![forbid(unsafe_code)]`):**
+   - `WfpNetworkContainmentEngine::install_live_wfp_rules(&self)` / `clear_live_wfp_rules(&self)` (`wfp.rs`).
+   - `PnpPeripheralControlEngine::enforce_live_device_block` & `enforce_live_single_display` (`peripheral.rs`).
+   - `ProcessSentinel::terminate_live_pid` & `detect_live_hypervisor` (`process.rs`).
+   - `WindowsUpdateController::enforce_live_update_containment` & `restore_live_update_containment` (`update.rs`).
+   - `Win32DesktopShellEngine::enforce_live_clipboard_clear` & `apply_window_display_affinity` (`desktop.rs`).
+   - `ApplicationWindow` (`openuwf-ui/src/window.rs`) invokes `openuwf_win32::set_window_display_affinity(hwnd.ptr() as usize, DEFAULT_DISPLAY_AFFINITY_EXCLUDE_CAPTURE)` on `#[cfg(windows)]` `wm_create` when capture exclusion is active.
