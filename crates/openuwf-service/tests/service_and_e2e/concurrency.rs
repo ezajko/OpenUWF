@@ -20,10 +20,12 @@ use crate::common::{authenticate_session, create_test_coordinator};
 
 #[test]
 fn test_concurrent_wmi_ipc_and_lockdown_coordinator_stress() {
-    let mut auth = AuthConfig::default();
-    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
-    auth.session_ttl_seconds = 600;
-    auth.max_failed_attempts = 10;
+    let auth = AuthConfig {
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        session_ttl_seconds: 600,
+        max_failed_attempts: 10,
+        ..Default::default()
+    };
 
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
@@ -124,8 +126,10 @@ fn test_concurrent_wmi_ipc_and_lockdown_coordinator_stress() {
         let tok = initial_token;
         handles.push(thread::spawn(move || {
             for _ in 0..25 {
-                let mut profile = LockdownProfile::default();
-                profile.name = String::from("stress-exam");
+                let profile = LockdownProfile {
+                    name: String::from("stress-exam"),
+                    ..Default::default()
+                };
                 let _ = disp.dispatch(&IpcRequest::WithSession {
                     session_token: tok,
                     request: Box::new(IpcRequest::ApplyLockdownProfile { profile }),
@@ -151,9 +155,11 @@ fn test_concurrent_wmi_ipc_and_lockdown_coordinator_stress() {
 
 #[test]
 fn test_concurrent_session_challenge_auth_and_validation() {
-    let mut auth = AuthConfig::default();
-    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
-    auth.session_ttl_seconds = 600;
+    let auth = AuthConfig {
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        session_ttl_seconds: 600,
+        ..Default::default()
+    };
 
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));

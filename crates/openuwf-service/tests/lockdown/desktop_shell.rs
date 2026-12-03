@@ -56,10 +56,11 @@ fn test_desktop_shell_hotkey_interception() {
 #[test]
 fn test_desktop_shell_watermark_rendering() {
     let mut engine = Win32DesktopShellEngine::new();
-    let mut policy = DesktopPolicy::default();
-
-    // Disabled watermark
-    policy.enable_watermark = false;
+    let mut policy = DesktopPolicy {
+        // Disabled watermark
+        enable_watermark: false,
+        ..Default::default()
+    };
     assert!(engine.apply_policy(&policy).is_ok());
     assert_eq!(
         engine.render_watermark_text("LAB-PC-01", "Student01", 1700000000),
@@ -99,9 +100,10 @@ fn test_desktop_shell_clipboard_focus_loss() {
 #[test]
 fn test_desktop_shell_display_affinity_modes() {
     let mut engine = Win32DesktopShellEngine::new();
-    let mut policy = DesktopPolicy::default();
-
-    policy.enable_display_affinity = true;
+    let mut policy = DesktopPolicy {
+        enable_display_affinity: true,
+        ..Default::default()
+    };
     assert!(engine.apply_policy(&policy).is_ok());
     assert_eq!(engine.display_affinity_mode(), WDA_MONITOR);
 
@@ -126,9 +128,11 @@ fn test_desktop_shell_apply_and_clear_lifecycle() {
 #[test]
 fn test_desktop_shell_blocks_ctrl_shift_esc_for_task_manager() {
     let mut engine = Win32DesktopShellEngine::new();
-    let mut policy = DesktopPolicy::default();
-    policy.suppress_system_hotkeys = false;
-    policy.disable_task_manager = true;
+    let mut policy = DesktopPolicy {
+        suppress_system_hotkeys: false,
+        disable_task_manager: true,
+        ..Default::default()
+    };
     engine.apply_policy(&policy).unwrap();
 
     // Ctrl+Shift+Esc must be intercepted whenever disable_task_manager is true even if general hotkeys aren't suppressed

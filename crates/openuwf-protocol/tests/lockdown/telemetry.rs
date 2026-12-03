@@ -17,22 +17,30 @@ fn test_telemetry_config_defaults_and_validation() {
     assert_eq!(cfg.heartbeat_interval_seconds, 30);
     assert!(cfg.validate().is_ok());
 
-    let mut bad = TelemetryConfig::default();
-    bad.beacon_enabled = true;
-    bad.beacon_port = 0;
+    let bad = TelemetryConfig {
+        beacon_enabled: true,
+        beacon_port: 0,
+        ..Default::default()
+    };
     assert!(bad.validate().is_err());
 
-    let mut bad_interval = TelemetryConfig::default();
-    bad_interval.heartbeat_interval_seconds = 1;
+    let bad_interval = TelemetryConfig {
+        heartbeat_interval_seconds: 1,
+        ..Default::default()
+    };
     assert!(bad_interval.validate().is_err());
 
-    let mut bad_skew = TelemetryConfig::default();
-    bad_skew.max_replay_skew_seconds = 2;
+    let bad_skew = TelemetryConfig {
+        max_replay_skew_seconds: 2,
+        ..Default::default()
+    };
     assert!(bad_skew.validate().is_err());
 
-    let mut bad_dest = TelemetryConfig::default();
-    bad_dest.beacon_enabled = true;
-    bad_dest.multicast_group = String::new();
+    let bad_dest = TelemetryConfig {
+        beacon_enabled: true,
+        multicast_group: String::new(),
+        ..Default::default()
+    };
     assert!(bad_dest.validate().is_err());
 
     assert!(OpenUwfConfig::default().validate().is_ok());
@@ -89,12 +97,16 @@ fn test_heartbeat_packet_and_signed_envelope_roundtrip() {
 
 #[test]
 fn test_telemetry_config_replay_limits_validation() {
-    let mut bad_future = TelemetryConfig::default();
-    bad_future.max_replay_skew_seconds = 30;
-    bad_future.max_future_skew_seconds = 31;
+    let bad_future = TelemetryConfig {
+        max_replay_skew_seconds: 30,
+        max_future_skew_seconds: 31,
+        ..Default::default()
+    };
     assert!(bad_future.validate().is_err());
 
-    let mut bad_cap = TelemetryConfig::default();
-    bad_cap.max_tracked_nonces = 0;
+    let bad_cap = TelemetryConfig {
+        max_tracked_nonces: 0,
+        ..Default::default()
+    };
     assert!(bad_cap.validate().is_err());
 }

@@ -247,7 +247,7 @@ impl OpenUwfWmiDispatcher {
 
                 for inst in list {
                     if let WmiInstance::Volume(ref v) = inst {
-                        let session_ok = expected_session.map_or(true, |s| v.current_session == s);
+                        let session_ok = expected_session.is_none_or(|s| v.current_session == s);
                         if session_ok && v.drive_letter.to_ascii_uppercase() == target_drive {
                             return Ok(inst);
                         }

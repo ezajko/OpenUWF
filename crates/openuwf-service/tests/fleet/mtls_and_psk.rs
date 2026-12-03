@@ -26,11 +26,13 @@ use crate::common::{
 
 #[test]
 fn test_mtls_management_server_auth_and_dispatch() {
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.transport_mode = FleetTransportMode::Mtls;
-    mtls.require_client_cert = true;
-    mtls.allowed_client_common_names = vec![String::from("console.university.edu")];
+    let mtls = MtlsConfig {
+        enabled: true,
+        transport_mode: FleetTransportMode::Mtls,
+        require_client_cert: true,
+        allowed_client_common_names: vec![String::from("console.university.edu")],
+        ..Default::default()
+    };
 
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coordinator = Arc::new(Mutex::new(create_test_coordinator()));
@@ -121,10 +123,12 @@ fn test_mtls_empty_cn_allowlist_and_future_skew_rejected() {
         Err(OuwfError::AuthenticationFailed)
     ));
 
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.transport_mode = FleetTransportMode::Mtls;
-    mtls.require_client_cert = true;
+    let mut mtls = MtlsConfig {
+        enabled: true,
+        transport_mode: FleetTransportMode::Mtls,
+        require_client_cert: true,
+        ..Default::default()
+    };
     mtls.allowed_client_common_names.clear(); // Empty allowlist must deny all certs
 
     let backend = Arc::new(MockWriteFilterBackend::default());
@@ -165,9 +169,11 @@ fn test_telemetry_commands_authenticated_dispatch() {
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let beacon = create_test_beacon(backend.clone(), coord.clone(), "host");
 
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.require_client_cert = false;
+    let mtls = MtlsConfig {
+        enabled: true,
+        require_client_cert: false,
+        ..Default::default()
+    };
     let verifier = KeyedSha256Verifier::new(b"k".to_vec());
     let server = MtlsManagementServer::new(
         mtls,
@@ -225,9 +231,11 @@ fn test_fleet_server_tcp_loop_stops_cleanly() {
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let beacon = create_test_beacon(backend.clone(), coord.clone(), "HOST");
 
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.require_client_cert = false;
+    let mtls = MtlsConfig {
+        enabled: true,
+        require_client_cert: false,
+        ..Default::default()
+    };
     let verifier = KeyedSha256Verifier::new(b"tcp-test-key".to_vec());
     let server = Arc::new(MtlsManagementServer::new(
         mtls,
@@ -346,9 +354,11 @@ fn test_fleet_hmac_fail_closed_psk_default_cert_and_disabled_drop() {
     let _ = fs::remove_dir_all(&temp_dir);
 
     // 3. Disabled mode on serve_on_listener must refuse/drop TCP connections instead of cleartext execution
-    let mut disabled_mtls = MtlsConfig::default();
-    disabled_mtls.enabled = true;
-    disabled_mtls.transport_mode = FleetTransportMode::Disabled;
+    let disabled_mtls = MtlsConfig {
+        enabled: true,
+        transport_mode: FleetTransportMode::Disabled,
+        ..Default::default()
+    };
     let disabled_server = Arc::new(MtlsManagementServer::new(
         disabled_mtls,
         60,

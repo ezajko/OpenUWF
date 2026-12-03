@@ -29,6 +29,8 @@ pub struct FleetHeartbeatPacket {
 }
 
 /// Authenticated remote management command executed via mTLS 1.3 server.
+// `ApplyLockdown` preserves the unboxed `LockdownProfile` DTO contract from Spec 10.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RemoteFleetCommand {
     QueryTelemetry,

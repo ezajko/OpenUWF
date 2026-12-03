@@ -188,8 +188,10 @@ fn test_peripheral_apply_and_clear_lifecycle() {
 #[test]
 fn test_peripheral_rejected_monitor_does_not_leak() {
     let mut engine = PnpPeripheralControlEngine::new();
-    let mut p_policy = PeripheralPolicy::default();
-    p_policy.display_policy = DisplayTopologyPolicy::EnforceSingleDisplay;
+    let p_policy = PeripheralPolicy {
+        display_policy: DisplayTopologyPolicy::EnforceSingleDisplay,
+        ..Default::default()
+    };
     engine.apply_policy(&p_policy).unwrap();
 
     // Register primary monitor -> accepted

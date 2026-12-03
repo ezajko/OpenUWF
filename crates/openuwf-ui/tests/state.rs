@@ -252,8 +252,10 @@ fn test_ui_controller_wraps_privileged_requests_after_login() {
 
 #[test]
 fn test_application_window_config_validation_and_lockdown_tab() {
-    let mut invalid_cfg = UiConfig::default();
-    invalid_cfg.hotkey_modifiers = 0;
+    let invalid_cfg = UiConfig {
+        hotkey_modifiers: 0,
+        ..Default::default()
+    };
     let bad_app = ApplicationWindow::new(Arc::new(UiController::new(invalid_cfg)));
     assert!(bad_app.run().is_err());
     assert!(bad_app.run_with_visibility(true).is_err());

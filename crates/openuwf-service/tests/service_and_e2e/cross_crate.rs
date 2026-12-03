@@ -50,9 +50,11 @@ fn test_e2e_ctl_fleet_send_against_service_tcp_listener() {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let beacon = create_test_beacon(backend.clone(), coord.clone(), "LAB-PC-01");
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.require_client_cert = false;
+    let mtls = MtlsConfig {
+        enabled: true,
+        require_client_cert: false,
+        ..Default::default()
+    };
 
     let server = Arc::new(MtlsManagementServer::new(
         mtls,
@@ -119,9 +121,11 @@ fn test_e2e_service_tcp_negative_malformed_json_eof_and_bad_sig() {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let beacon = create_test_beacon(backend.clone(), coord.clone(), "LAB-PC-02");
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.require_client_cert = false;
+    let mtls = MtlsConfig {
+        enabled: true,
+        require_client_cert: false,
+        ..Default::default()
+    };
 
     let server = Arc::new(MtlsManagementServer::new(
         mtls,
@@ -225,8 +229,10 @@ fn test_e2e_ctl_to_service_ipc_wire_framing_with_session() {
         }
     }
 
-    let mut auth_cfg = AuthConfig::default();
-    auth_cfg.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let auth_cfg = AuthConfig {
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        ..Default::default()
+    };
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
@@ -294,9 +300,11 @@ fn test_e2e_ctl_to_service_ipc_wire_framing_with_session() {
 
 #[test]
 fn test_e2e_expired_with_session_and_full_privileged_matrix() {
-    let mut zero_ttl_auth = AuthConfig::default();
-    zero_ttl_auth.session_ttl_seconds = 0;
-    zero_ttl_auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let zero_ttl_auth = AuthConfig {
+        session_ttl_seconds: 0,
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        ..Default::default()
+    };
 
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
@@ -321,8 +329,10 @@ fn test_e2e_expired_with_session_and_full_privileged_matrix() {
 
     // Full privileged request matrix against valid dispatcher
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
-    let mut valid_auth = AuthConfig::default();
-    valid_auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let valid_auth = AuthConfig {
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        ..Default::default()
+    };
     let dispatcher = IpcDispatcher::new(backend, maintenance, valid_auth)
         .with_passphrase("ttl-pass", [0x36; 16])
         .unwrap()
@@ -451,11 +461,13 @@ fn test_e2e_fleet_psk_aead_chacha20poly1305_roundtrip_and_wrong_key_rejected() {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let beacon = create_test_beacon(backend.clone(), coord.clone(), "PSK-NODE-01");
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.transport_mode = FleetTransportMode::PskAead;
-    mtls.require_client_cert = false;
-    mtls.psk_key_path = psk_path.to_string_lossy().into_owned();
+    let mtls = MtlsConfig {
+        enabled: true,
+        transport_mode: FleetTransportMode::PskAead,
+        require_client_cert: false,
+        psk_key_path: psk_path.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
 
     let server = Arc::new(MtlsManagementServer::new(
         mtls,
@@ -548,14 +560,16 @@ fn test_e2e_fleet_mtls_rustls_client_cert_verification_and_cn_allowlist() {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let beacon = create_test_beacon(backend.clone(), coord.clone(), "MTLS-NODE-01");
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.transport_mode = FleetTransportMode::Mtls;
-    mtls.require_client_cert = true;
-    mtls.ca_certificate_path = ca_path.to_string_lossy().into_owned();
-    mtls.server_certificate_path = srv_cert_path.to_string_lossy().into_owned();
-    mtls.server_private_key_path = srv_key_path.to_string_lossy().into_owned();
-    mtls.allowed_client_common_names = vec![String::from("admin-console")];
+    let mtls = MtlsConfig {
+        enabled: true,
+        transport_mode: FleetTransportMode::Mtls,
+        require_client_cert: true,
+        ca_certificate_path: ca_path.to_string_lossy().into_owned(),
+        server_certificate_path: srv_cert_path.to_string_lossy().into_owned(),
+        server_private_key_path: srv_key_path.to_string_lossy().into_owned(),
+        allowed_client_common_names: vec![String::from("admin-console")],
+        ..Default::default()
+    };
 
     let server = Arc::new(MtlsManagementServer::new(
         mtls,
@@ -623,14 +637,16 @@ fn test_e2e_fleet_mtls_rustls_client_cert_verification_and_cn_allowlist() {
 
 #[test]
 fn test_e2e_deep_freeze_prepare_thaw_space_registers_c_drive_passthrough_extents() {
-    let mut cfg = OpenUwfConfig::default();
-    cfg.protection_mode = ProtectionMode::DeepFreeze;
-    cfg.thaw_space = ThawSpaceConfig {
-        enabled: true,
-        drive_letter: 'T',
-        vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
-        size_mb: 512,
-        auto_mount: true,
+    let cfg = OpenUwfConfig {
+        protection_mode: ProtectionMode::DeepFreeze,
+        thaw_space: ThawSpaceConfig {
+            enabled: true,
+            drive_letter: 'T',
+            vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
+            size_mb: 512,
+            auto_mount: true,
+        },
+        ..Default::default()
     };
 
     let svc = OpenUwfService::new(cfg.clone(), true);
@@ -761,14 +777,16 @@ fn test_e2e_mtls_rejects_missing_client_cert_and_untrusted_ca() {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let beacon = create_test_beacon(backend.clone(), coord.clone(), "MTLS-NEG");
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.transport_mode = FleetTransportMode::Mtls;
-    mtls.require_client_cert = true;
-    mtls.ca_certificate_path = ca_path.to_string_lossy().into_owned();
-    mtls.server_certificate_path = srv_cert_path.to_string_lossy().into_owned();
-    mtls.server_private_key_path = srv_key_path.to_string_lossy().into_owned();
-    mtls.allowed_client_common_names = vec![String::from("admin-console")];
+    let mtls = MtlsConfig {
+        enabled: true,
+        transport_mode: FleetTransportMode::Mtls,
+        require_client_cert: true,
+        ca_certificate_path: ca_path.to_string_lossy().into_owned(),
+        server_certificate_path: srv_cert_path.to_string_lossy().into_owned(),
+        server_private_key_path: srv_key_path.to_string_lossy().into_owned(),
+        allowed_client_common_names: vec![String::from("admin-console")],
+        ..Default::default()
+    };
 
     let server = Arc::new(MtlsManagementServer::new(
         mtls,

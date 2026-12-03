@@ -9,10 +9,13 @@ use openuwf_service::MaintenanceRunner;
 
 #[test]
 fn test_maintenance_runner_idle_and_nominal_run() {
-    let mut cfg = MaintenanceConfig::default();
-    cfg.script_runner_path =
-        String::from(r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe");
-    cfg.execution_timeout_seconds = 900;
+    let cfg = MaintenanceConfig {
+        script_runner_path: String::from(
+            r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe",
+        ),
+        execution_timeout_seconds: 900,
+        ..Default::default()
+    };
 
     let runner = MaintenanceRunner::new(cfg);
     assert!(!runner.is_active());

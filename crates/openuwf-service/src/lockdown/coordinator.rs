@@ -28,6 +28,7 @@ pub struct StandardLockdownCoordinator {
 }
 
 impl StandardLockdownCoordinator {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         network: Box<dyn NetworkContainmentEngine>,
         peripherals: Box<dyn PeripheralControlEngine>,
@@ -72,7 +73,7 @@ impl StandardLockdownCoordinator {
         let expected_hash: [u8; 32] =
             if configured.len() == 64 && configured.bytes().all(|b| b.is_ascii_hexdigit()) {
                 let mut out = [0u8; 32];
-                for (idx, chunk) in configured.as_bytes().chunks_exact(2).enumerate() {
+                for (idx, chunk) in configured.as_bytes().as_chunks::<2>().0.iter().enumerate() {
                     if let Ok(s) = std::str::from_utf8(chunk) {
                         out[idx] = u8::from_str_radix(s, 16).unwrap_or(0);
                     }
@@ -363,17 +364,17 @@ impl LockdownCoordinator for StandardLockdownCoordinator {
             }
 
             let seconds_left = expires_at - current_time_utc;
-            let minutes_left = (seconds_left + 59) / 60;
+            let minutes_left = seconds_left.div_ceil(60);
 
             if let Some(profile) = &self.profile {
                 for &milestone in &profile.session.warning_milestones_minutes {
-                    if minutes_left == milestone as u64 {
-                        if self.last_notified_milestone != Some(milestone) {
-                            self.last_notified_milestone = Some(milestone);
-                            return Ok(SessionTickOutcome::WarningMilestone {
-                                minutes_remaining: milestone,
-                            });
-                        }
+                    if minutes_left == milestone as u64
+                        && self.last_notified_milestone != Some(milestone)
+                    {
+                        self.last_notified_milestone = Some(milestone);
+                        return Ok(SessionTickOutcome::WarningMilestone {
+                            minutes_remaining: milestone,
+                        });
                     }
                 }
             }

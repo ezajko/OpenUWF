@@ -377,8 +377,10 @@ fn test_wfp_whitelist_port_scoping_ipv6_quic_doh_and_strict_cidr() {
 #[test]
 fn test_wfp_block_blacklisted_mode_compilation() {
     let engine = WfpNetworkContainmentEngine::new();
-    let mut net = NetworkPolicy::default();
-    net.mode = TrafficFilterMode::BlockBlacklisted;
+    let mut net = NetworkPolicy {
+        mode: TrafficFilterMode::BlockBlacklisted,
+        ..Default::default()
+    };
     net.blocked_hosts.push(String::from("bad.example.com"));
     assert!(engine.compile_rules(&net).is_ok());
 }

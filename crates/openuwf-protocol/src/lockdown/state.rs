@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use super::session::PostSessionAction;
 
 /// High-level lifecycle states of the Workstation Lockdown Framework.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LockdownState {
+    #[default]
     Unlocked,
     Validating {
         profile_name: String,
@@ -30,12 +31,6 @@ pub enum LockdownState {
         profile_name: String,
         action: PostSessionAction,
     },
-}
-
-impl Default for LockdownState {
-    fn default() -> Self {
-        Self::Unlocked
-    }
 }
 
 impl LockdownState {

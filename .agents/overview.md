@@ -411,6 +411,19 @@
   - Console `--console` mode installs an RAII `ConsoleCtrlHookGuard` (supporting `CTRL_C_EVENT`, `CTRL_BREAK_EVENT`, `CTRL_CLOSE_EVENT`, `CTRL_SHUTDOWN_EVENT`) while Windows SCM mode dispatches `StartPending` -> `Running` -> `StopPending` -> `Stopped` transitions deterministically with explicit `ServiceExitCode` reporting.
 - **Citations:** `windows-service 0.8` (`define_windows_service!`, `service_dispatcher`, `service_control_handler`, `ServiceStatus`); Microsoft Docs (`SetConsoleCtrlHandler`, `HandlerRoutine`); `docs/specs/12-win32-ffi-and-service-adapters.md` §6.6.
 
+---
+
+## ADR-029: Workspace-Wide Clippy `1.100.0` Remediation Preserving Spec 09/10 DTO Contracts
+
+- **Date:** 2026-12-03
+- **Status:** Accepted
+- **Context:** Rust `1.100.0` `cargo clippy --workspace --all-targets -- -D warnings` flagged pre-existing lints across `openuwf-protocol`, `openuwf-ctl`, `openuwf-service`, `openuwf-ui`, and `openuwf-driver` (`derivable_impls`, `manual_strip`, `collapsible_if`, `chunks_exact_to_as_chunks`, `manual_div_ceil`, `unnecessary_map_or`, `manual_is_multiple_of`, `declare_interior_mutable_const`, `needless_range_loop`, `op_ref`, `missing_safety_doc`, `field_reassign_with_default`, `too_many_arguments`, `type_complexity`, and `large_enum_variant`).
+- **Decision:** Remediate every lint idiomatically without altering spec-defined public APIs: derive `Default` where applicable, use safe iterators/`strip_prefix`/`strip_suffix`/`as_chunks`/`div_ceil`/`is_none_or`/`is_multiple_of`/`core::array::from_fn`, document kernel `# Safety` invariants on `driver_entry`/`driver_unload`/`add_device`/`driver_dispatch`, refactor `field_reassign_with_default` to struct-update `..Default::default()` initializers, and retain unboxed `LockdownProfile` variants on `IpcResponse::LockdownStatus` and `RemoteFleetCommand::ApplyLockdown` via targeted `#[allow(clippy::large_enum_variant)]` rather than changing Spec 09/10 public DTO field types.
+- **Consequences:**
+  - Full CI-equivalent `cargo clippy --workspace --exclude openuwf-driver --all-targets -- -D warnings` and `cargo clippy -p openuwf-driver --all-targets -- -D warnings` pass with `0` warnings.
+  - All `376` workspace tests (`309` user-mode + `67` driver) continue to pass without downstream API breakage.
+- **Citations:** `docs/specs/09-workstation-lockdown-framework.md`; `docs/specs/10-fleet-telemetry-and-remote-management.md`; `crates/openuwf-driver/src/entry.rs`; `.github/workflows/ci.yml`.
+
 
 
 

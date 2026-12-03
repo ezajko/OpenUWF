@@ -34,7 +34,7 @@ impl SplitMix64 {
 
 fn fill_pattern_block(seed: u64) -> [u8; BLOCK_SIZE] {
     let mut out = [0u8; BLOCK_SIZE];
-    for (idx, chunk) in out.chunks_exact_mut(8).enumerate() {
+    for (idx, chunk) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let word = seed.wrapping_add((idx as u64).wrapping_mul(0x517C_C1B7_2722_0A95));
         chunk.copy_from_slice(&word.to_le_bytes());
     }

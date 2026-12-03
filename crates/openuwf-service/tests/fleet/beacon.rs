@@ -21,9 +21,11 @@ fn test_udp_telemetry_beacon_loopback_emit_and_receive() {
         .unwrap();
     let local_addr = listener.local_addr().unwrap();
 
-    let mut cfg = TelemetryConfig::default();
-    cfg.beacon_enabled = true;
-    cfg.unicast_targets = vec![local_addr.to_string()];
+    let cfg = TelemetryConfig {
+        beacon_enabled: true,
+        unicast_targets: vec![local_addr.to_string()],
+        ..Default::default()
+    };
 
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coord = Arc::new(Mutex::new(create_test_coordinator()));

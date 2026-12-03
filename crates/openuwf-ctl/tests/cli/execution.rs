@@ -85,14 +85,16 @@ fn test_status_reports_deep_freeze_mode_and_thaw_space_from_config() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let mut cfg = OpenUwfConfig::default();
-    cfg.protection_mode = ProtectionMode::DeepFreeze;
-    cfg.thaw_space = ThawSpaceConfig {
-        enabled: true,
-        drive_letter: 'T',
-        vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
-        size_mb: 4096,
-        auto_mount: true,
+    let cfg = OpenUwfConfig {
+        protection_mode: ProtectionMode::DeepFreeze,
+        thaw_space: ThawSpaceConfig {
+            enabled: true,
+            drive_letter: 'T',
+            vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
+            size_mb: 4096,
+            auto_mount: true,
+        },
+        ..Default::default()
     };
     std::fs::write(&tmp_cfg, toml::to_string(&cfg).unwrap()).unwrap();
 
@@ -131,14 +133,16 @@ fn test_thawspace_cli_subcommands_status_init_attach_detach() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let mut cfg = OpenUwfConfig::default();
-    cfg.protection_mode = ProtectionMode::DeepFreeze;
-    cfg.thaw_space = ThawSpaceConfig {
-        enabled: true,
-        drive_letter: 'T',
-        vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
-        size_mb: 2048,
-        auto_mount: true,
+    let cfg = OpenUwfConfig {
+        protection_mode: ProtectionMode::DeepFreeze,
+        thaw_space: ThawSpaceConfig {
+            enabled: true,
+            drive_letter: 'T',
+            vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
+            size_mb: 2048,
+            auto_mount: true,
+        },
+        ..Default::default()
     };
     std::fs::write(&tmp_cfg, toml::to_string(&cfg).unwrap()).unwrap();
 

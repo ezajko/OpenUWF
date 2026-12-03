@@ -126,6 +126,8 @@ impl IpcRequest {
 }
 
 /// Response payloads returned from Session 0 Service to user-mode clients.
+// `LockdownStatus` preserves the unboxed `Option<LockdownProfile>` DTO contract from Spec 09.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum IpcResponse {
     Success,

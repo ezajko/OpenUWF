@@ -86,7 +86,7 @@ impl ThawSpaceConfig {
 }
 
 /// Master configuration model representing the entire OpenUWF runtime state.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct OpenUwfConfig {
     #[serde(default)]
     pub protection_mode: ProtectionMode,
@@ -102,23 +102,6 @@ pub struct OpenUwfConfig {
     pub mtls: MtlsConfig,
     #[serde(default)]
     pub telemetry: TelemetryConfig,
-}
-
-impl Default for OpenUwfConfig {
-    fn default() -> Self {
-        Self {
-            protection_mode: ProtectionMode::default(),
-            thaw_space: ThawSpaceConfig::default(),
-            service: ServiceConfig::default(),
-            overlay: OverlayConfig::default(),
-            watchdog: WatchdogConfig::default(),
-            auth: AuthConfig::default(),
-            maintenance: MaintenanceConfig::default(),
-            lockdown: LockdownConfig::default(),
-            mtls: MtlsConfig::default(),
-            telemetry: TelemetryConfig::default(),
-        }
-    }
 }
 
 impl OpenUwfConfig {

@@ -323,8 +323,10 @@ fn test_pre_flight_report() {
 
 #[test]
 fn test_network_policy_block_blacklisted_validation() {
-    let mut net = NetworkPolicy::default();
-    net.mode = TrafficFilterMode::BlockBlacklisted;
+    let mut net = NetworkPolicy {
+        mode: TrafficFilterMode::BlockBlacklisted,
+        ..Default::default()
+    };
     assert!(
         net.validate().is_err(),
         "BlockBlacklisted with empty block lists must fail validation"
@@ -344,8 +346,10 @@ fn test_session_policy_rejects_placeholder_and_empty_break_glass_secret() {
         "changeme",
         "<sha256-hex>",
     ] {
-        let mut sess = SessionPolicy::default();
-        sess.break_glass_secret = Some(String::from(bad));
+        let sess = SessionPolicy {
+            break_glass_secret: Some(String::from(bad)),
+            ..Default::default()
+        };
         assert!(
             sess.validate().is_err(),
             "placeholder secret '{bad}' must be rejected"
@@ -374,8 +378,10 @@ fn test_session_policy_rejects_placeholder_and_empty_break_glass_secret() {
 
 #[test]
 fn test_lockdown_profile_edge_cases() {
-    let mut p = LockdownProfile::default();
-    p.name = String::from("   ");
+    let p = LockdownProfile {
+        name: String::from("   "),
+        ..Default::default()
+    };
     assert!(p.validate().is_err());
 
     let mut p_nan = LockdownProfile::default();
@@ -397,16 +403,20 @@ fn test_lockdown_profile_edge_cases() {
     assert!(!peri.is_device_permitted("HID\\VID_16C0&PID_0486", Some(0x03)));
     assert!(peri.is_device_permitted("HID\\VID_16C0&PID_0001", Some(0x03)));
 
-    let mut net = NetworkPolicy::default();
-    net.mode = TrafficFilterMode::BlockAllExceptWhitelist;
+    let mut net = NetworkPolicy {
+        mode: TrafficFilterMode::BlockAllExceptWhitelist,
+        ..Default::default()
+    };
     net.allowed_hosts.push(String::new());
     assert!(net.validate().is_err());
 }
 
 #[test]
 fn test_lockdown_policy_hardening_and_remaining_boundaries() {
-    let mut periph = PeripheralPolicy::default();
-    periph.allow_hid_devices = true;
+    let mut periph = PeripheralPolicy {
+        allow_hid_devices: true,
+        ..Default::default()
+    };
     periph.blocked_usb_classes.push(0x03);
     assert!(!periph.is_device_permitted(r"USB\VID_1234&PID_5678", Some(0x03)));
 
@@ -414,24 +424,32 @@ fn test_lockdown_policy_hardening_and_remaining_boundaries() {
     periph.blocked_device_ids.push(String::from("*VID_DEAD*"));
     assert!(!periph.is_device_permitted(r"USB\VID_DEAD&PID_BEEF\123", None));
 
-    let mut exec = ExecutionPolicy::default();
-    exec.auto_respawn_kiosk = true;
-    exec.kiosk_primary_binary = Some(String::from("   "));
+    let exec = ExecutionPolicy {
+        auto_respawn_kiosk: true,
+        kiosk_primary_binary: Some(String::from("   ")),
+        ..Default::default()
+    };
     assert!(exec.validate().is_err());
 
-    let mut desk = DesktopPolicy::default();
-    desk.enable_watermark = true;
-    desk.watermark_text_template = String::from("   ");
+    let desk = DesktopPolicy {
+        enable_watermark: true,
+        watermark_text_template: String::from("   "),
+        ..Default::default()
+    };
     assert!(desk.validate().is_err());
 
-    let mut prof = LockdownProfile::default();
-    prof.name = String::from("../evil");
+    let mut prof = LockdownProfile {
+        name: String::from("../evil"),
+        ..Default::default()
+    };
     assert!(prof.validate().is_err());
     prof.name = String::from("sub\\evil");
     assert!(prof.validate().is_err());
 
-    let mut desk2 = DesktopPolicy::default();
-    desk2.watermark_opacity = 0.0;
+    let mut desk2 = DesktopPolicy {
+        watermark_opacity: 0.0,
+        ..Default::default()
+    };
     assert!(desk2.validate().is_ok());
     desk2.watermark_opacity = 1.0;
     assert!(desk2.validate().is_ok());
@@ -440,16 +458,20 @@ fn test_lockdown_policy_hardening_and_remaining_boundaries() {
     desk2.watermark_opacity = f32::NEG_INFINITY;
     assert!(desk2.validate().is_err());
 
-    let mut env = EnvironmentPolicy::default();
-    env.max_audio_output_volume_pct = Some(0);
+    let mut env = EnvironmentPolicy {
+        max_audio_output_volume_pct: Some(0),
+        ..Default::default()
+    };
     assert!(env.validate().is_ok());
     env.max_audio_output_volume_pct = Some(100);
     assert!(env.validate().is_ok());
     env.max_audio_output_volume_pct = Some(101);
     assert!(env.validate().is_err());
 
-    let mut periph2 = PeripheralPolicy::default();
-    periph2.pnp_check_interval_ms = 49;
+    let mut periph2 = PeripheralPolicy {
+        pnp_check_interval_ms: 49,
+        ..Default::default()
+    };
     assert!(periph2.validate().is_err());
     periph2.pnp_check_interval_ms = 50;
     assert!(periph2.validate().is_ok());
@@ -459,15 +481,19 @@ fn test_lockdown_policy_hardening_and_remaining_boundaries() {
     periph2.blocked_device_ids.push(String::from("*BAD_DEV"));
     assert!(!periph2.is_device_permitted(r"USB\MY_BAD_DEV", Some(0x03)));
 
-    let mut ws = WorkspacePolicy::default();
-    ws.enabled = true;
-    ws.max_scratchpad_bytes = 1024 * 1024 - 1;
+    let mut ws = WorkspacePolicy {
+        enabled: true,
+        max_scratchpad_bytes: 1024 * 1024 - 1,
+        ..Default::default()
+    };
     assert!(ws.validate().is_err());
     ws.max_scratchpad_bytes = 1024 * 1024;
     assert!(ws.validate().is_ok());
 
-    let mut sess = SessionPolicy::default();
-    sess.tick_interval_seconds = 0;
+    let sess = SessionPolicy {
+        tick_interval_seconds: 0,
+        ..Default::default()
+    };
     assert!(sess.validate().is_err());
 
     assert!(!LockdownState::Validating {

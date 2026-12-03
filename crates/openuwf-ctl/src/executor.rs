@@ -65,9 +65,10 @@ fn load_or_create_profile(
             )
         })?
     } else {
-        let mut p = LockdownProfile::default();
-        p.name = path_or_name.to_string();
-        p
+        LockdownProfile {
+            name: path_or_name.to_string(),
+            ..Default::default()
+        }
     };
 
     if let Some(d) = duration_override {

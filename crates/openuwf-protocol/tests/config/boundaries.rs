@@ -42,16 +42,20 @@ fn test_expand_system_path_edge_cases() {
 
 #[test]
 fn test_service_and_overlay_hardening_boundaries() {
-    let mut svc = ServiceConfig::default();
-    svc.pipe_name = String::from(r"\\.\pipe\");
+    let svc = ServiceConfig {
+        pipe_name: String::from(r"\\.\pipe\"),
+        ..Default::default()
+    };
     assert!(svc.validate().is_err());
 
     let mut svc2 = ServiceConfig::default();
     svc2.telemetry_pipe_name = svc2.pipe_name.clone();
     assert!(svc2.validate().is_err());
 
-    let mut ov = OverlayConfig::default();
-    ov.tier2_swap_file_bytes = 0;
+    let ov = OverlayConfig {
+        tier2_swap_file_bytes: 0,
+        ..Default::default()
+    };
     assert!(ov.validate().is_err());
 }
 
@@ -78,22 +82,27 @@ fn test_auth_maintenance_watchdog_and_telemetry_boundaries() {
     auth.passphrase_hash = Some(valid_verifier.encode());
     assert!(auth.validate().is_ok());
 
-    let mut maint = MaintenanceConfig::default();
-    maint.execution_timeout_seconds = 59;
+    let mut maint = MaintenanceConfig {
+        execution_timeout_seconds: 59,
+        ..Default::default()
+    };
     assert!(maint.validate().is_err());
     maint = MaintenanceConfig::default();
     maint.script_runner_path.clear();
     assert!(maint.validate().is_err());
 
-    let mut lc = LockdownConfig::default();
-    lc.auto_apply_on_boot = true;
-    lc.default_profile = String::from("   ");
+    let mut lc = LockdownConfig {
+        auto_apply_on_boot: true,
+        default_profile: String::from("   "),
+    };
     assert!(lc.validate().is_err());
     lc.default_profile = String::from("default-lab");
     assert!(lc.validate().is_ok());
 
-    let mut wd = WatchdogConfig::default();
-    wd.poll_interval_ms = 249;
+    let mut wd = WatchdogConfig {
+        poll_interval_ms: 249,
+        ..Default::default()
+    };
     assert!(wd.validate().is_err());
     wd.poll_interval_ms = 250;
     wd.critical_reboot_delay_seconds = 9;
@@ -101,13 +110,17 @@ fn test_auth_maintenance_watchdog_and_telemetry_boundaries() {
     wd.critical_reboot_delay_seconds = 10;
     assert!(wd.validate().is_ok());
 
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.listen_address = String::from("   ");
+    let mtls = MtlsConfig {
+        enabled: true,
+        listen_address: String::from("   "),
+        ..Default::default()
+    };
     assert!(mtls.validate().is_err());
 
-    let mut tel = TelemetryConfig::default();
-    tel.beacon_enabled = true;
+    let mut tel = TelemetryConfig {
+        beacon_enabled: true,
+        ..Default::default()
+    };
     tel.multicast_group.clear();
     tel.unicast_targets.push(String::from("10.0.0.5:9000"));
     assert!(tel.validate().is_ok());

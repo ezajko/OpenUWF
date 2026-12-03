@@ -92,6 +92,9 @@ pub static mut G_CONTROL_DEVICE: *mut ControlDeviceExtension = core::ptr::null_m
 /// Driver Unload Routine.
 ///
 /// Cleans up Control Device Object and frees all non-paged pool memory.
+///
+/// # Safety
+/// - `driver_object` must be null or a valid `DRIVER_OBJECT` supplied by the I/O Manager at `PASSIVE_LEVEL` during driver unload with no active I/O remaining.
 pub unsafe extern "system" fn driver_unload(driver_object: *mut DRIVER_OBJECT) {
     // SAFETY:
     // 1. Pointer Validity: `driver_object` is supplied by the OS I/O Manager during driver unload.
@@ -107,6 +110,9 @@ pub unsafe extern "system" fn driver_unload(driver_object: *mut DRIVER_OBJECT) {
 /// PnP AddDevice routine.
 ///
 /// Attaches FiDO above the Volume device stack (`partmgr.sys`).
+///
+/// # Safety
+/// - Executed at `PASSIVE_LEVEL` by the PnP Manager; any non-null `driver_object` and `physical_device_object` pointers must be valid WDM objects.
 pub unsafe extern "system" fn add_device(
     driver_object: *mut DRIVER_OBJECT,
     physical_device_object: PDEVICE_OBJECT,
@@ -125,6 +131,9 @@ pub unsafe extern "system" fn add_device(
 }
 
 /// Generic IRP Dispatch Routine.
+///
+/// # Safety
+/// - Invoked by the Windows I/O Manager at `PASSIVE_LEVEL` or `DISPATCH_LEVEL`; any non-null `device_object` and `irp` pointers must remain valid for the duration of dispatch.
 pub unsafe extern "system" fn driver_dispatch(
     device_object: PDEVICE_OBJECT,
     irp: *mut c_void,
@@ -144,6 +153,9 @@ pub unsafe extern "system" fn driver_dispatch(
 /// Windows Driver Entry Point.
 ///
 /// Creates \Device\OpenUWFControl and sets up dispatch tables.
+///
+/// # Safety
+/// - Invoked once by the kernel at `PASSIVE_LEVEL` during driver load; `driver_object` must point to a uniquely mutable kernel `DRIVER_OBJECT` if non-null.
 pub unsafe extern "system" fn driver_entry(
     driver_object: *mut DRIVER_OBJECT,
     _registry_path: *const UNICODE_STRING,

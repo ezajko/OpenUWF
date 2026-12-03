@@ -22,8 +22,10 @@ fn test_coordinator_lifecycle_nominal_path() {
     let mut coordinator = create_test_coordinator();
     assert_eq!(coordinator.current_state(), LockdownState::Unlocked);
 
-    let mut profile = LockdownProfile::default();
-    profile.name = String::from("biology-midterm");
+    let mut profile = LockdownProfile {
+        name: String::from("biology-midterm"),
+        ..Default::default()
+    };
     profile.session.duration_minutes = 90;
 
     // Apply profile
@@ -103,8 +105,10 @@ fn test_coordinator_subdomain_enforcement_failure_rolls_back() {
 fn test_coordinator_break_glass_authorization() {
     let mut coordinator = create_test_coordinator();
 
-    let mut profile = LockdownProfile::default();
-    profile.name = String::from("exam-locked");
+    let mut profile = LockdownProfile {
+        name: String::from("exam-locked"),
+        ..Default::default()
+    };
     profile.session.break_glass_secret = Some(String::from("PIN-9988"));
 
     assert!(coordinator.apply_profile(profile).is_ok());
@@ -131,8 +135,10 @@ fn test_coordinator_break_glass_authorization() {
 fn test_coordinator_timer_ticks_and_expiration() {
     let mut coordinator = create_test_coordinator();
 
-    let mut profile = LockdownProfile::default();
-    profile.name = String::from("timed-exam");
+    let mut profile = LockdownProfile {
+        name: String::from("timed-exam"),
+        ..Default::default()
+    };
     profile.session.duration_minutes = 60;
     profile.session.warning_milestones_minutes = vec![15, 5, 1];
 

@@ -89,9 +89,11 @@ fn test_config_store_rejects_corrupt_toml_and_invalid_values() {
 #[test]
 fn test_profile_repository_list_and_load() {
     let dir = create_temp_test_dir("cfg_profiles");
-    let mut profile = LockdownProfile::default();
-    profile.name = String::from("lab-kiosk");
-    profile.description = String::from("Public Library Kiosk");
+    let profile = LockdownProfile {
+        name: String::from("lab-kiosk"),
+        description: String::from("Public Library Kiosk"),
+        ..Default::default()
+    };
 
     let raw = toml::to_string_pretty(&profile).unwrap();
     fs::write(dir.join("lab-kiosk.toml"), raw).unwrap();
@@ -145,14 +147,16 @@ fn test_service_lifecycle_stop_and_thaw_space_auto_mount_false() {
     svc_idle.stop();
 
     // prepare_thaw_space with auto_mount == false provisions VHDX without attaching
-    let mut cfg = OpenUwfConfig::default();
-    cfg.protection_mode = ProtectionMode::DeepFreeze;
-    cfg.thaw_space = ThawSpaceConfig {
-        enabled: true,
-        drive_letter: 'T',
-        vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
-        size_mb: 1024,
-        auto_mount: false,
+    let cfg = OpenUwfConfig {
+        protection_mode: ProtectionMode::DeepFreeze,
+        thaw_space: ThawSpaceConfig {
+            enabled: true,
+            drive_letter: 'T',
+            vhdx_path: String::from(r"C:\ProgramData\OpenUWF\thawspace.vhdx"),
+            size_mb: 1024,
+            auto_mount: false,
+        },
+        ..Default::default()
     };
     let svc = OpenUwfService::new(cfg, true);
     let state = svc.prepare_thaw_space().unwrap();
@@ -195,8 +199,10 @@ fn test_config_store_overwrites_stale_tmp_and_rejects_symlinks_and_readonly_dir(
         // 4. ProfileRepository::list_profiles ignores symlinked `.toml` files cleanly.
         let prof_dir = dir.join("profiles");
         fs::create_dir_all(&prof_dir).unwrap();
-        let mut p = LockdownProfile::default();
-        p.name = String::from("outside-prof");
+        let p = LockdownProfile {
+            name: String::from("outside-prof"),
+            ..Default::default()
+        };
         let outside_prof = dir.join("outside_prof.toml");
         fs::write(&outside_prof, toml::to_string_pretty(&p).unwrap()).unwrap();
         symlink(&outside_prof, prof_dir.join("outside-prof.toml")).unwrap();

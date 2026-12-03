@@ -36,8 +36,10 @@ fn test_dispatcher_status_flow() {
 fn test_dispatcher_thaw_and_protection() {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
-    let mut auth = AuthConfig::default();
-    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let auth = AuthConfig {
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        ..Default::default()
+    };
     let dispatcher = IpcDispatcher::new(backend.clone(), maintenance, auth)
         .with_passphrase("dispatch-pass", [0x12; 16])
         .unwrap();
@@ -76,8 +78,10 @@ fn test_dispatcher_thaw_and_protection() {
 fn test_dispatcher_auth_token_issuance() {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
-    let mut auth = AuthConfig::default();
-    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let auth = AuthConfig {
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        ..Default::default()
+    };
     let dispatcher = IpcDispatcher::new(backend, maintenance, auth)
         .with_passphrase("token-pass", [0x34; 16])
         .unwrap();
@@ -134,8 +138,10 @@ fn test_dispatcher_fail_closed_unconfigured_verifier_and_admin_bypass_policy() {
     ));
 
     // When allow_elevated_admin_bypass == true: elevated admins may proceed, non-admins fail closed
-    let mut bypass_auth = AuthConfig::default();
-    bypass_auth.allow_elevated_admin_bypass = true;
+    let bypass_auth = AuthConfig {
+        allow_elevated_admin_bypass: true,
+        ..Default::default()
+    };
     let bypass_dispatcher = IpcDispatcher::new(backend, maintenance, bypass_auth);
     assert!(matches!(
         bypass_dispatcher.dispatch_with_elevation(
@@ -182,9 +188,11 @@ fn test_dispatcher_fail_closed_unconfigured_verifier_and_admin_bypass_policy() {
 
 #[test]
 fn test_dispatcher_full_command_coverage_and_zero_ttl_token() {
-    let mut auth = AuthConfig::default();
-    auth.session_ttl_seconds = 0;
-    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let auth = AuthConfig {
+        session_ttl_seconds: 0,
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        ..Default::default()
+    };
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
     let dispatcher = IpcDispatcher::new(backend.clone(), maintenance.clone(), auth)
@@ -196,8 +204,10 @@ fn test_dispatcher_full_command_coverage_and_zero_ttl_token() {
     assert!(!dispatcher.validate_token(&token0));
 
     // Exercise all remaining dispatch variants via elevated bypass
-    let mut bypass_auth = AuthConfig::default();
-    bypass_auth.allow_elevated_admin_bypass = true;
+    let bypass_auth = AuthConfig {
+        allow_elevated_admin_bypass: true,
+        ..Default::default()
+    };
     let bypass_dispatcher = IpcDispatcher::new(backend, maintenance, bypass_auth);
 
     assert!(matches!(
@@ -264,8 +274,10 @@ fn test_ipc_dispatcher_with_lockdown() {
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
     let coordinator = Arc::new(Mutex::new(create_test_coordinator()));
 
-    let mut auth = AuthConfig::default();
-    auth.allow_elevated_admin_bypass = true;
+    let auth = AuthConfig {
+        allow_elevated_admin_bypass: true,
+        ..Default::default()
+    };
     let dispatcher = IpcDispatcher::new(backend, maintenance, auth).with_lockdown(coordinator);
 
     // Query initial status

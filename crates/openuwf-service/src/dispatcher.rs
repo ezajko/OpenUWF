@@ -129,10 +129,10 @@ impl IpcDispatcher {
             return self.dispatch_inner(inner);
         }
 
-        if request.is_privileged() {
-            if !(self.auth_config.allow_elevated_admin_bypass && is_elevated_admin) {
-                return Err(OuwfError::AuthenticationFailed);
-            }
+        if request.is_privileged()
+            && !(self.auth_config.allow_elevated_admin_bypass && is_elevated_admin)
+        {
+            return Err(OuwfError::AuthenticationFailed);
         }
 
         self.dispatch_inner(request)

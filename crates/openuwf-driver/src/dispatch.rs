@@ -379,6 +379,7 @@ pub fn dispatch_control_device(
 }
 
 /// Dispatches an IRP arriving at a Volume Filter Device Object (FiDO), with optional IOCTL code.
+#[allow(clippy::too_many_arguments)]
 pub fn dispatch_volume_filter_with_ioctl<F, W, R>(
     vol: &mut VolumeFilterExtension,
     major_function: IrpMajorFunction,
@@ -414,6 +415,7 @@ where
 }
 
 /// Dispatches an IRP arriving at a Volume Filter Device Object (FiDO).
+#[allow(clippy::too_many_arguments)]
 pub fn dispatch_volume_filter<F, W, R>(
     vol: &mut VolumeFilterExtension,
     major_function: IrpMajorFunction,
@@ -650,7 +652,7 @@ pub fn dispatch_volume_device_control(
             information: 0,
         };
     };
-    if length == 0 || length % range_size != 0 || end > buf.len() {
+    if length == 0 || !length.is_multiple_of(range_size) || end > buf.len() {
         return DispatchAction::Complete {
             status: STATUS_INVALID_PARAMETER,
             information: 0,

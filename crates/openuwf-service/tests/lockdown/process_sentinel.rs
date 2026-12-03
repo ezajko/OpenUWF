@@ -190,8 +190,10 @@ fn test_process_sentinel_kiosk_auto_respawn_timing() {
 #[test]
 fn test_process_sentinel_none_bypass_blocked() {
     let mut sentinel = ProcessSentinel::new();
-    let mut exec = ExecutionPolicy::default();
-    exec.mode = ExecutionContainmentMode::AllowlistOnly;
+    let mut exec = ExecutionPolicy {
+        mode: ExecutionContainmentMode::AllowlistOnly,
+        ..Default::default()
+    };
     exec.binaries.push(MonitoredBinary {
         executable_name: String::from("exam.exe"),
         path_pattern: Some(String::from(r"C:\Program Files\Exam\*")),

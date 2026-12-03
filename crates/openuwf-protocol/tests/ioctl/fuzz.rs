@@ -16,9 +16,11 @@ fn test_fuzz_superblock_bitflips_fail_crc_and_refuse_transition() {
     };
 
     for _ in 0..500 {
-        let mut sb = OuwfBootSuperblock::default();
-        sb.thaw_reboots_remaining = ((next_u64() % 10) + 1) as u32;
-        sb.is_active = 0;
+        let mut sb = OuwfBootSuperblock {
+            thaw_reboots_remaining: ((next_u64() % 10) + 1) as u32,
+            is_active: 0,
+            ..Default::default()
+        };
         sb.update_checksum();
         assert!(sb.is_valid());
 

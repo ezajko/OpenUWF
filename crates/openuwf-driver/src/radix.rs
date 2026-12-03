@@ -401,7 +401,6 @@ impl ArtNode16 {
         let p_len = core::cmp::min(prefix.len(), MAX_PREFIX_LEN);
         p[..p_len].copy_from_slice(&prefix[..p_len]);
 
-        const INIT: AtomicTaggedPtr = AtomicTaggedPtr::null();
         Box::new(Self {
             header: ArtNodeHeader {
                 node_type: ArtNodeType::Node16,
@@ -410,7 +409,7 @@ impl ArtNode16 {
                 count: 0,
             },
             keys: [0u8; 16],
-            children: [INIT; 16],
+            children: core::array::from_fn(|_| AtomicTaggedPtr::null()),
         })
     }
 }
@@ -432,7 +431,6 @@ impl ArtNode48 {
         let p_len = core::cmp::min(prefix.len(), MAX_PREFIX_LEN);
         p[..p_len].copy_from_slice(&prefix[..p_len]);
 
-        const INIT: AtomicTaggedPtr = AtomicTaggedPtr::null();
         Box::new(Self {
             header: ArtNodeHeader {
                 node_type: ArtNodeType::Node48,
@@ -441,7 +439,7 @@ impl ArtNode48 {
                 count: 0,
             },
             child_index: [EMPTY_INDEX_48; 256],
-            children: [INIT; 48],
+            children: core::array::from_fn(|_| AtomicTaggedPtr::null()),
         })
     }
 }
@@ -462,7 +460,6 @@ impl ArtNode256 {
         let p_len = core::cmp::min(prefix.len(), MAX_PREFIX_LEN);
         p[..p_len].copy_from_slice(&prefix[..p_len]);
 
-        const INIT: AtomicTaggedPtr = AtomicTaggedPtr::null();
         Box::new(Self {
             header: ArtNodeHeader {
                 node_type: ArtNodeType::Node256,
@@ -470,7 +467,7 @@ impl ArtNode256 {
                 prefix: p,
                 count: 0,
             },
-            children: [INIT; 256],
+            children: core::array::from_fn(|_| AtomicTaggedPtr::null()),
         })
     }
 }
@@ -545,8 +542,8 @@ unsafe fn free_art_subtree(tagged_val: usize) {
     match header.node_type {
         ArtNodeType::Node4 => {
             let node = Box::from_raw(node_ptr as *mut ArtNode4);
-            for i in 0..node.header.count as usize {
-                let child = node.children[i].load(Ordering::Relaxed);
+            for slot in node.children.iter().take(node.header.count as usize) {
+                let child = slot.load(Ordering::Relaxed);
                 free_art_subtree(child);
             }
             let size = core::mem::size_of::<ArtNode4>();
@@ -555,8 +552,8 @@ unsafe fn free_art_subtree(tagged_val: usize) {
         }
         ArtNodeType::Node16 => {
             let node = Box::from_raw(node_ptr as *mut ArtNode16);
-            for i in 0..node.header.count as usize {
-                let child = node.children[i].load(Ordering::Relaxed);
+            for slot in node.children.iter().take(node.header.count as usize) {
+                let child = slot.load(Ordering::Relaxed);
                 free_art_subtree(child);
             }
             let size = core::mem::size_of::<ArtNode16>();
@@ -565,8 +562,8 @@ unsafe fn free_art_subtree(tagged_val: usize) {
         }
         ArtNodeType::Node48 => {
             let node = Box::from_raw(node_ptr as *mut ArtNode48);
-            for i in 0..node.header.count as usize {
-                let child = node.children[i].load(Ordering::Relaxed);
+            for slot in node.children.iter().take(node.header.count as usize) {
+                let child = slot.load(Ordering::Relaxed);
                 free_art_subtree(child);
             }
             let size = core::mem::size_of::<ArtNode48>();
@@ -575,8 +572,8 @@ unsafe fn free_art_subtree(tagged_val: usize) {
         }
         ArtNodeType::Node256 => {
             let node = Box::from_raw(node_ptr as *mut ArtNode256);
-            for i in 0..256 {
-                let child = node.children[i].load(Ordering::Relaxed);
+            for slot in &node.children {
+                let child = slot.load(Ordering::Relaxed);
                 if (child & PTR_MASK) != 0 {
                     free_art_subtree(child);
                 }
@@ -845,7 +842,7 @@ impl RadixTree {
                 if prefix_len > remaining_key {
                     return Ok(None);
                 }
-                if &key_bytes[depth..depth + prefix_len] != &header.prefix[..prefix_len] {
+                if key_bytes[depth..depth + prefix_len] != header.prefix[..prefix_len] {
                     return Ok(None);
                 }
                 depth += prefix_len;
@@ -962,7 +959,7 @@ impl RadixTree {
                 if prefix_len > remaining_key {
                     return Ok(None);
                 }
-                if &key_bytes[depth..depth + prefix_len] != &header.prefix[..prefix_len] {
+                if key_bytes[depth..depth + prefix_len] != header.prefix[..prefix_len] {
                     return Ok(None);
                 }
                 depth += prefix_len;

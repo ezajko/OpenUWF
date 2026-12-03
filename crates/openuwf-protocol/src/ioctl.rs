@@ -286,21 +286,11 @@ const _: () = assert!(core::mem::align_of::<OuwfAntiTamperReq>() == 4);
 
 /// Physical sector extent allocated to the Tier 2 swap file.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OuwfSwapExtentDescriptor {
     pub virtual_block_start: u64,
     pub physical_lba: u64,
     pub block_count: u64,
-}
-
-impl Default for OuwfSwapExtentDescriptor {
-    fn default() -> Self {
-        Self {
-            virtual_block_start: 0,
-            physical_lba: 0,
-            block_count: 0,
-        }
-    }
 }
 
 const _: () = assert!(core::mem::size_of::<OuwfSwapExtentDescriptor>() == 24);

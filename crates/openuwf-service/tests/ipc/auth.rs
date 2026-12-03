@@ -67,9 +67,11 @@ fn test_dispatcher_auth_lockout_and_token_validation() {
     assert!(!dispatcher2.validate_token(&[0u8; 32]));
 
     // Expired challenge (challenge_ttl_seconds == 0) must be rejected fail-closed
-    let mut expired_cfg = AuthConfig::default();
-    expired_cfg.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
-    expired_cfg.challenge_ttl_seconds = 0;
+    let expired_cfg = AuthConfig {
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        challenge_ttl_seconds: 0,
+        ..Default::default()
+    };
     let dispatcher3 = IpcDispatcher::new(
         Arc::new(MockWriteFilterBackend::default()),
         Arc::new(MaintenanceRunner::new(Default::default())),
@@ -91,11 +93,13 @@ fn test_dispatcher_auth_lockout_and_token_validation() {
 
 #[test]
 fn test_auth_lockout_resets_after_expiry_and_token_cap() {
-    let mut auth = AuthConfig::default();
-    auth.max_failed_attempts = 2;
-    auth.lockout_duration_seconds = 0; // Immediate expiry for deterministic test
-    auth.session_ttl_seconds = 60;
-    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let auth = AuthConfig {
+        max_failed_attempts: 2,
+        lockout_duration_seconds: 0, // Immediate expiry for deterministic test
+        session_ttl_seconds: 60,
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        ..Default::default()
+    };
 
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
@@ -150,8 +154,10 @@ fn test_auth_lockout_resets_after_expiry_and_token_cap() {
 
 #[test]
 fn test_dispatcher_enforces_session_tokens_for_privileged_requests() {
-    let mut auth = AuthConfig::default();
-    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let auth = AuthConfig {
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        ..Default::default()
+    };
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maintenance = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));
     let dispatcher = IpcDispatcher::new(backend, maintenance, auth)

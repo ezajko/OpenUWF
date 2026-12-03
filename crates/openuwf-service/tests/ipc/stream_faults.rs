@@ -77,8 +77,10 @@ impl Write for ChunkedFaultStream {
 
 #[test]
 fn test_ipc_pipe_server_and_client_survive_chunked_reads_and_eintr() {
-    let mut auth = AuthConfig::default();
-    auth.pbkdf2_iterations = MIN_PBKDF2_ITERATIONS;
+    let auth = AuthConfig {
+        pbkdf2_iterations: MIN_PBKDF2_ITERATIONS,
+        ..Default::default()
+    };
 
     let backend = Arc::new(MockWriteFilterBackend::default());
     let maint = Arc::new(MaintenanceRunner::new(MaintenanceConfig::default()));

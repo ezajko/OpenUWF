@@ -72,8 +72,10 @@ fn test_superblock_corruption_and_boundary_fields() {
 
 #[test]
 fn test_superblock_corrupted_transition_and_generation_wrap() {
-    let mut sb = OuwfBootSuperblock::default();
-    sb.thaw_reboots_remaining = 3;
+    let mut sb = OuwfBootSuperblock {
+        thaw_reboots_remaining: 3,
+        ..Default::default()
+    };
     sb.update_checksum();
     sb.magic = 0xDEAD_BEEF;
     let bad_crc = sb.checksum_crc32;
@@ -81,10 +83,12 @@ fn test_superblock_corrupted_transition_and_generation_wrap() {
     assert_eq!(sb.checksum_crc32, bad_crc);
     assert_eq!(sb.thaw_reboots_remaining, 3);
 
-    let mut valid_sb = OuwfBootSuperblock::default();
-    valid_sb.generation = u32::MAX;
-    valid_sb.thaw_reboots_remaining = 1;
-    valid_sb.is_active = 0;
+    let mut valid_sb = OuwfBootSuperblock {
+        generation: u32::MAX,
+        thaw_reboots_remaining: 1,
+        is_active: 0,
+        ..Default::default()
+    };
     valid_sb.update_checksum();
     assert!(valid_sb.transition_reboot());
     assert_eq!(valid_sb.generation, 0);
@@ -98,10 +102,12 @@ fn test_crc32_vectors_and_superblock_all_fields_tamper() {
     assert_eq!(crc32_ieee(b""), 0x0000_0000);
     assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
 
-    let mut perm_thawed = OuwfBootSuperblock::default();
-    perm_thawed.is_active = 0;
-    perm_thawed.thaw_reboots_remaining = 0;
-    perm_thawed.generation = 7;
+    let mut perm_thawed = OuwfBootSuperblock {
+        is_active: 0,
+        thaw_reboots_remaining: 0,
+        generation: 7,
+        ..Default::default()
+    };
     perm_thawed.update_checksum();
     assert!(!perm_thawed.transition_reboot());
     assert_eq!(perm_thawed.generation, 7);

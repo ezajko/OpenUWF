@@ -54,9 +54,11 @@ fn test_replay_guard_no_nonce_burn_on_bad_sig_and_evicts_expired() {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let beacon = create_test_beacon(backend.clone(), coord.clone(), "host");
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.require_client_cert = false;
+    let mtls = MtlsConfig {
+        enabled: true,
+        require_client_cert: false,
+        ..Default::default()
+    };
     let verifier = KeyedSha256Verifier::new(b"fleet-key".to_vec());
     let server = MtlsManagementServer::new(
         mtls,
@@ -112,9 +114,11 @@ fn test_replay_guard_future_skew_cap_nonce_limit_and_bounded_server_line() {
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
     let beacon = create_test_beacon(backend.clone(), coord.clone(), "BOUNDED");
-    let mut mtls = MtlsConfig::default();
-    mtls.enabled = true;
-    mtls.require_client_cert = false;
+    let mtls = MtlsConfig {
+        enabled: true,
+        require_client_cert: false,
+        ..Default::default()
+    };
     let server = Arc::new(
         MtlsManagementServer::new(
             mtls,

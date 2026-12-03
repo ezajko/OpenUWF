@@ -529,6 +529,7 @@ impl ShardedOverlayMap {
     /// Uses snapshot + generation CAS validation so a failed I/O or concurrent modification
     /// leaves uncommitted/newer blocks intact.
     /// Returns `(committed_count, freed_tier1_bytes, freed_tier2_bytes, freed_tier2_lbas)`.
+    #[allow(clippy::type_complexity)]
     pub fn commit_range<F, E>(
         &self,
         start_block: u64,

@@ -46,9 +46,11 @@ fn test_control_device_swap_and_superblock_ioctls() {
         _ => panic!("expected Complete"),
     }
 
-    let mut sb = OuwfBootSuperblock::default();
-    sb.thaw_reboots_remaining = 3;
-    sb.is_active = 0;
+    let mut sb = OuwfBootSuperblock {
+        thaw_reboots_remaining: 3,
+        is_active: 0,
+        ..Default::default()
+    };
     sb.update_checksum();
 
     let sb_bytes = struct_as_bytes(&sb);

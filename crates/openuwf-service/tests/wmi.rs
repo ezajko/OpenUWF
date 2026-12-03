@@ -494,8 +494,10 @@ fn test_wmi_lockdown_fail_closed_and_payload_parsing() {
         );
     }
 
-    let mut profile = LockdownProfile::default();
-    profile.name = String::from("json-profile");
+    let profile = LockdownProfile {
+        name: String::from("json-profile"),
+        ..Default::default()
+    };
     let json_payload = serde_json::to_string(&profile).unwrap();
     let mut json_params = HashMap::new();
     json_params.insert(

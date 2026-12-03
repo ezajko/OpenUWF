@@ -148,11 +148,9 @@ impl PeripheralPolicy {
         if pattern.starts_with('*') && pattern.ends_with('*') && pattern.len() >= 2 {
             let inner = &pattern[1..pattern.len() - 1];
             text.contains(inner)
-        } else if pattern.ends_with('*') {
-            let prefix = &pattern[..pattern.len() - 1];
+        } else if let Some(prefix) = pattern.strip_suffix('*') {
             text.starts_with(prefix)
-        } else if pattern.starts_with('*') {
-            let suffix = &pattern[1..];
+        } else if let Some(suffix) = pattern.strip_prefix('*') {
             text.ends_with(suffix)
         } else {
             text == pattern || text.contains(pattern)

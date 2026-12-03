@@ -65,10 +65,11 @@ fn test_mtls_config_validation() {
 
 #[test]
 fn test_overlay_threshold_validation() {
-    let mut config = OverlayConfig::default();
-
-    config.warning_threshold_percent = 95;
-    config.critical_reboot_threshold_percent = 90;
+    let mut config = OverlayConfig {
+        warning_threshold_percent: 95,
+        critical_reboot_threshold_percent: 90,
+        ..Default::default()
+    };
     assert_eq!(
         config.validate(),
         Err(ConfigError::InvalidValue(
@@ -97,9 +98,10 @@ fn test_overlay_threshold_validation() {
 
 #[test]
 fn test_service_config_pipe_validation() {
-    let mut config = ServiceConfig::default();
-
-    config.pipe_name = String::from("invalid_pipe_name");
+    let mut config = ServiceConfig {
+        pipe_name: String::from("invalid_pipe_name"),
+        ..Default::default()
+    };
     assert_eq!(
         config.validate(),
         Err(ConfigError::InvalidValue(
@@ -129,9 +131,10 @@ fn test_service_config_pipe_validation() {
 
 #[test]
 fn test_watchdog_config_validation() {
-    let mut config = WatchdogConfig::default();
-
-    config.poll_interval_ms = 100;
+    let mut config = WatchdogConfig {
+        poll_interval_ms: 100,
+        ..Default::default()
+    };
     assert_eq!(
         config.validate(),
         Err(ConfigError::InvalidValue(
@@ -193,9 +196,11 @@ fn test_extended_config_validation_rules() {
 
 #[test]
 fn test_fleet_transport_mode_psk_aead_validation() {
-    let mut cfg = MtlsConfig::default();
-    cfg.enabled = true;
-    cfg.transport_mode = FleetTransportMode::PskAead;
+    let mut cfg = MtlsConfig {
+        enabled: true,
+        transport_mode: FleetTransportMode::PskAead,
+        ..Default::default()
+    };
     cfg.ca_certificate_path.clear();
     cfg.server_certificate_path.clear();
     cfg.server_private_key_path.clear();

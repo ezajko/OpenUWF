@@ -20,10 +20,11 @@ fn test_default_ui_config_validity() {
 
 #[test]
 fn test_ui_config_validation_rejections() {
-    let mut config = UiConfig::default();
-
-    // Invalid pipe prefix
-    config.pipe_name = String::from("invalid_pipe");
+    let mut config = UiConfig {
+        // Invalid pipe prefix
+        pipe_name: String::from("invalid_pipe"),
+        ..Default::default()
+    };
     assert_eq!(
         config.validate(),
         Err(ConfigError::InvalidValue(
@@ -62,9 +63,10 @@ fn test_ui_config_validation_rejections() {
 
 #[test]
 fn test_ui_config_prefix_only_pipe_and_hotkey_bounds() {
-    let mut config = UiConfig::default();
-
-    config.pipe_name = String::from(r"\\.\pipe\");
+    let mut config = UiConfig {
+        pipe_name: String::from(r"\\.\pipe\"),
+        ..Default::default()
+    };
     assert!(config.validate().is_err());
     config.pipe_name = String::from(r"\\.\pipe\OpenUWF_IPC");
 
@@ -80,9 +82,11 @@ fn test_ui_config_prefix_only_pipe_and_hotkey_bounds() {
 
 #[test]
 fn test_ui_config_boundaries_and_json_roundtrip() {
-    let mut config = UiConfig::default();
-    config.timeout_secs = 1;
-    config.telemetry_refresh_ms = 500;
+    let mut config = UiConfig {
+        timeout_secs: 1,
+        telemetry_refresh_ms: 500,
+        ..Default::default()
+    };
     assert!(config.validate().is_ok());
 
     config.telemetry_refresh_ms = 499;
