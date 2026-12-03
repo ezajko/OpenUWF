@@ -1,8 +1,27 @@
 name: OpenUWF CI
 
-# Automatic push/pull_request triggers disabled until explicitly re-enabled.
+# Automatic push/pull_request triggers on trunk remain disabled until explicitly re-enabled.
+# Trigger on demand via workflow_dispatch or by force-pushing an ephemeral ci/windows or ci/all branch.
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: "CI suite to execute"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - linux
+  push:
+    branches:
+      - "ci/windows"
+      - "ci/all"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -11,6 +30,7 @@ env:
 jobs:
   linux-checks:
     name: Linux Format, no_std & Test Suite
+    if: (github.event_name == 'workflow_dispatch' && inputs.suite != 'windows') || github.ref == 'refs/heads/ci/all' || github.ref == 'refs/heads/ci/windows'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,6 +59,7 @@ jobs:
 
   coverage:
     name: Code Coverage Thresholds (cargo-llvm-cov)
+    if: (github.event_name == 'workflow_dispatch' && inputs.suite == 'all') || github.ref == 'refs/heads/ci/all'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +77,7 @@ jobs:
 
   miri:
     name: Miri Undefined Behavior Verification
+    if: (github.event_name == 'workflow_dispatch' && inputs.suite == 'all') || github.ref == 'refs/heads/ci/all'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,6 +98,7 @@ jobs:
 
   tsan:
     name: ThreadSanitizer (TSan) Concurrency Checks
+    if: (github.event_name == 'workflow_dispatch' && inputs.suite == 'all') || github.ref == 'refs/heads/ci/all'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -96,6 +119,7 @@ jobs:
 
   fuzz-smoke:
     name: Fuzz Targets Build & Timed Smoke Run
+    if: (github.event_name == 'workflow_dispatch' && inputs.suite == 'all') || github.ref == 'refs/heads/ci/all'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -115,16 +139,21 @@ jobs:
 
   windows-build:
     name: Windows User-Mode Build & Tests
+    if: (github.event_name == 'workflow_dispatch' && inputs.suite != 'linux') || github.ref == 'refs/heads/ci/all' || github.ref == 'refs/heads/ci/windows'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+          components: clippy
       - uses: Swatinem/rust-cache@v2
 
       - name: Check all Windows user-mode targets
         run: cargo check --workspace --exclude openuwf-driver --all-targets
+
+      - name: Run Clippy lints on Windows user-mode workspace
+        run: cargo clippy --workspace --exclude openuwf-driver --all-targets -- -D warnings
 
       - name: Run openuwf-win32 native Windows contract tests
         run: cargo test -p openuwf-win32 --all-targets
