@@ -217,7 +217,7 @@ pub(crate) mod handle {
         // 3. Bounds: Writes one scalar BOOL to `&mut is_member`.
         // 4. Error Propagation: Zero return reads `GetLastError()` immediately.
         let checked = unsafe {
-            CheckTokenMembership(token.as_raw(), sid_buf.as_ptr().cast(), &mut is_member)
+            CheckTokenMembership(token.as_raw(), sid_buf.as_mut_ptr().cast(), &mut is_member)
         };
         if checked == 0 {
             return Err(last_error());

@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use openuwf_protocol::{ConfigError, OuwfError};
 
-use crate::{encode_utf16_null_terminated, STATUS_NOT_SUPPORTED};
+use crate::encode_utf16_null_terminated;
+#[cfg(not(windows))]
+use crate::STATUS_NOT_SUPPORTED;
 
 /// Default dynamic Windows Filtering Platform (WFP) session display name.
 pub const DEFAULT_WFP_SESSION_NAME: &str = "OpenUWF Containment Session";
@@ -539,8 +541,8 @@ mod win32_impl {
         spec: &WfpFilterSpec,
     ) -> Result<u64, OuwfError> {
         let mut name_wide = encode_utf16_null_terminated(spec.name.trim())?;
-        let mut v4_mask = FWP_V4_ADDR_AND_MASK::default();
-        let mut v6_mask = FWP_V6_ADDR_AND_MASK::default();
+        let mut v4_mask: FWP_V4_ADDR_AND_MASK;
+        let mut v6_mask: FWP_V6_ADDR_AND_MASK;
         let mut conditions = [FWPM_FILTER_CONDITION0::default(); 2];
         let mut cond_count = 0usize;
 

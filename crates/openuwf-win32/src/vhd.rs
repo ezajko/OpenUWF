@@ -9,7 +9,9 @@ use openuwf_protocol::{
     expand_system_path, ConfigError, OuwfError, ProtocolError, ThawSpaceConfig,
 };
 
-use crate::{encode_utf16_null_terminated, STATUS_NOT_SUPPORTED};
+use crate::encode_utf16_null_terminated;
+#[cfg(not(windows))]
+use crate::STATUS_NOT_SUPPORTED;
 
 /// Canonical Fixed `.vhdx` logical sector size (bytes).
 pub const DEFAULT_VHD_SECTOR_SIZE_BYTES: u32 = 512;

@@ -10,7 +10,9 @@ use std::io::{self, Read, Write};
 
 use openuwf_protocol::{ConfigError, OuwfError, ServiceConfig};
 
-use crate::{encode_utf16_null_terminated, STATUS_NOT_SUPPORTED};
+use crate::encode_utf16_null_terminated;
+#[cfg(not(windows))]
+use crate::STATUS_NOT_SUPPORTED;
 
 /// Default privileged Windows Named Pipe path.
 pub const DEFAULT_ADMIN_PIPE_PATH: &str = r"\\.\pipe\OpenUWF_IPC";

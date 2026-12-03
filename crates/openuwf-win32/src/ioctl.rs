@@ -7,7 +7,9 @@
 
 use openuwf_protocol::{ConfigError, OuwfError, ProtocolError};
 
-use crate::{encode_utf16_null_terminated, STATUS_NOT_SUPPORTED};
+use crate::encode_utf16_null_terminated;
+#[cfg(not(windows))]
+use crate::STATUS_NOT_SUPPORTED;
 
 /// Default Win32 symbolic link exposed by the OpenUWF control device.
 pub const DEFAULT_DEVICE_PATH: &str = r"\\.\OpenUWFControl";

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use openuwf_protocol::{ConfigError, OuwfError};
 
+#[cfg(not(windows))]
 use crate::STATUS_NOT_SUPPORTED;
 
 /// Default Windows SCM registered service name.
@@ -229,14 +230,10 @@ mod win32_impl {
         }
     }
 
+    // SAFETY: `windows_service::define_windows_service!` generates an `extern "system"` wrapper
+    // parsing Win32 SCM `argv` array into `Vec<OsString>` and delegating into `scm_service_main`.
     #[allow(unsafe_code)]
-    mod ffi_entry {
-        use super::*;
-
-        // SAFETY: `windows_service::define_windows_service!` generates an `extern "system"` wrapper
-        // parsing Win32 SCM `argv` array into `Vec<OsString>` and delegating into `scm_service_main`.
-        define_windows_service!(ffi_openuwf_service_main, scm_service_main);
-    }
+    define_windows_service!(ffi_openuwf_service_main, scm_service_main);
 
     fn scm_service_main(_arguments: Vec<OsString>) {
         let pending = PENDING_SERVICE
@@ -330,7 +327,7 @@ mod win32_impl {
                 runner,
             });
         }
-        service_dispatcher::start(&cfg.service_name, ffi_entry::ffi_openuwf_service_main)
+        service_dispatcher::start(&cfg.service_name, ffi_openuwf_service_main)
             .map_err(|e| OuwfError::IpcTransport(format!("Windows SCM dispatcher error: {e}")))
     }
 }

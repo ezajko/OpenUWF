@@ -7,7 +7,9 @@
 
 use openuwf_protocol::{ConfigError, OuwfError};
 
-use crate::{encode_utf16_null_terminated, STATUS_NOT_SUPPORTED};
+use crate::encode_utf16_null_terminated;
+#[cfg(not(windows))]
+use crate::STATUS_NOT_SUPPORTED;
 
 pub const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
 pub const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;

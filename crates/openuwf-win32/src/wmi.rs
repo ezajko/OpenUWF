@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use openuwf_protocol::{ConfigError, OuwfError, ProtocolError, ServiceConfig};
 
-use crate::{encode_utf16_null_terminated, STATUS_NOT_SUPPORTED};
+use crate::encode_utf16_null_terminated;
+#[cfg(not(windows))]
+use crate::STATUS_NOT_SUPPORTED;
 
 /// Default WMI namespace for OpenUWF CIM classes.
 pub const DEFAULT_WMI_NAMESPACE: &str = r"root\openuwf";
@@ -272,8 +274,8 @@ mod win32_impl {
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, SAFEARRAY,
     };
     use windows_sys::Win32::System::Ole::{
-        SafeArrayCreateVector, SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound,
-        SafeArrayGetUBound, SafeArrayPutElement,
+        SafeArrayCreateVector, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
+        SafeArrayPutElement,
     };
     use windows_sys::Win32::System::Variant::{
         VariantClear, VariantInit, VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_EMPTY, VT_I4, VT_NULL,
