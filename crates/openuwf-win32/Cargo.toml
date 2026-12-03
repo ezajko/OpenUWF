@@ -8,4 +8,17 @@ repository.workspace = true
 description = "Audited Win32, COM, WFP, SetupAPI, SCM, and IOCTL FFI isolation shim for OpenUWF"
 
 [dependencies]
+openuwf-protocol = { path = "../openuwf-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_System_Threading",
+] }
 

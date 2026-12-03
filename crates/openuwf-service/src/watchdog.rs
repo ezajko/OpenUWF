@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use openuwf_protocol::{OverlayConfig, WatchdogConfig};
+use openuwf_protocol::{OuwfError, OverlayConfig, WatchdogConfig};
+use openuwf_win32::{initiate_system_shutdown, ShutdownConfig};
 
 use crate::backend::WriteFilterBackend;
 
@@ -77,5 +78,23 @@ impl OverlayWatchdog {
             callback(action);
             thread::sleep(Duration::from_millis(self.watchdog_config.poll_interval_ms));
         }
+    }
+
+    /// Initiates a Windows system reboot using `WatchdogConfig::critical_reboot_delay_seconds`.
+    pub fn trigger_critical_reboot(
+        &self,
+        custom_message: Option<&str>,
+        force_close_apps: bool,
+    ) -> Result<(), OuwfError> {
+        let mut cfg = ShutdownConfig {
+            timeout_secs: self.watchdog_config.critical_reboot_delay_seconds,
+            force_close_apps,
+            reboot_after_shutdown: true,
+            ..ShutdownConfig::default()
+        };
+        if let Some(message) = custom_message {
+            cfg.message = message.to_owned();
+        }
+        initiate_system_shutdown(&cfg)
     }
 }

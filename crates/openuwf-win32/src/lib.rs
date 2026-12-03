@@ -1,17 +1,120 @@
-//! Audited Win32/COM/WFP/SetupAPI/SCM/IOCTL FFI Isolation Crate (ADR-014)
+//! Audited Win32, COM, WFP, SetupAPI, SCM, and IOCTL FFI Isolation Shim
+//!
+//! All user-mode FFI calls live strictly in this crate (`#![deny(unsafe_code)]`),
+//! while sibling user-mode crates remain `#![forbid(unsafe_code)]`. Every `unsafe`
+//! block is isolated to thin FFI boundaries with explicit 4-point `// SAFETY:`
+//! documentation and deterministic `OuwfError` mapping.
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
-//!
-//! All user-mode `unsafe` FFI calls are strictly isolated in this crate under
-//! `#![deny(unsafe_code)]` with explicit 4-point `// SAFETY:` justifications,
-//! allowing `openuwf-protocol`, `openuwf-service`, `openuwf-ctl`, and
-//! `openuwf-ui` to enforce `#![forbid(unsafe_code)]`.
 
 #![deny(unsafe_code)]
 
+use openuwf_protocol::{ConfigError, OuwfError};
+
+pub mod ioctl;
 pub mod power;
 
-pub use power::{
-    set_thread_execution_state, ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
-    ES_SYSTEM_REQUIRED, ES_USER_PRESENT,
+pub use ioctl::{
+    cluster_extents_to_lba_extents, parse_retrieval_pointers_buffer, FileClusterExtent,
+    FileLbaExtent, FsctlRetrievalPointers, IoctlDeviceConfig, RetrievalPointersConfig,
+    Win32DeviceHandle, DEFAULT_DEVICE_PATH, DEFAULT_MAX_IOCTL_IN_BYTES,
+    DEFAULT_MAX_IOCTL_OUT_BYTES, DEFAULT_RETRIEVAL_GROWTH_RETRIES,
+    DEFAULT_RETRIEVAL_INITIAL_CAPACITY_BYTES, DEFAULT_RETRIEVAL_MAX_EXTENTS,
 };
+pub use power::{
+    initiate_system_shutdown, set_thread_execution_state, ShutdownConfig,
+    DEFAULT_SHUTDOWN_TIMEOUT_SECS, ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
+    ES_SYSTEM_REQUIRED, ES_USER_PRESENT, MAX_SHUTDOWN_MESSAGE_CHARS, MAX_SHUTDOWN_TIMEOUT_SECS,
+    SHUTDOWN_REASON_PLANNED_APPLICATION_MAINTENANCE,
+};
+
+/// NTSTATUS indicating that an operation is unavailable on the current OS/platform.
+pub const STATUS_NOT_SUPPORTED: u32 = 0xC000_00BB;
+
+/// Encodes a UTF-8 Rust string as NUL-terminated UTF-16 for Win32 `*W` APIs,
+/// rejecting any interior NUL code units before an FFI call occurs.
+pub fn encode_utf16_null_terminated(input: &str) -> Result<Vec<u16>, OuwfError> {
+    if input.contains('\0') {
+        return Err(OuwfError::Config(ConfigError::InvalidValue(
+            "Win32 wide string must not contain interior NUL characters",
+        )));
+    }
+    let mut wide: Vec<u16> = input.encode_utf16().collect();
+    wide.push(0);
+    Ok(wide)
+}
+
+/// Maps Win32 `GetLastError()` codes onto deterministic NTSTATUS-aligned `u32` values.
+pub fn map_win32_error_to_ntstatus(win32_error: u32) -> u32 {
+    match win32_error {
+        2 | 3 => 0xC000_0034, // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND -> STATUS_OBJECT_NAME_NOT_FOUND
+        5 => 0xC000_0022,     // ERROR_ACCESS_DENIED -> STATUS_ACCESS_DENIED
+        50 => STATUS_NOT_SUPPORTED, // ERROR_NOT_SUPPORTED -> STATUS_NOT_SUPPORTED
+        87 => 0xC000_000D,    // ERROR_INVALID_PARAMETER -> STATUS_INVALID_PARAMETER
+        122 | 234 => 0xC000_0023, // ERROR_INSUFFICIENT_BUFFER / ERROR_MORE_DATA -> STATUS_BUFFER_TOO_SMALL
+        1300 | 1314 => 0xC000_0061, // ERROR_NOT_ALL_ASSIGNED / ERROR_PRIVILEGE_NOT_HELD -> STATUS_PRIVILEGE_NOT_HELD
+        other => 0xC007_0000 | (other & 0xFFFF),
+    }
+}
+
+/// Converts a Win32 error code into `OuwfError::IoctlFailed`.
+#[cfg(windows)]
+pub(crate) fn win32_error_to_ouwf(win32_error: u32) -> OuwfError {
+    OuwfError::IoctlFailed {
+        status: map_win32_error_to_ntstatus(win32_error),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod handle {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+
+    /// RAII wrapper owning a validated Win32 `HANDLE` stored as an integer slot so enclosing
+    /// mutex-synchronized wrappers remain `Send + Sync` without `unsafe impl`.
+    #[derive(Debug)]
+    pub(crate) struct OwnedHandle {
+        raw: usize,
+    }
+
+    impl OwnedHandle {
+        /// Wraps a newly created handle after rejecting null and `INVALID_HANDLE_VALUE`.
+        pub(crate) fn from_raw(handle: HANDLE) -> Result<Self, u32> {
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return Err(last_error());
+            }
+            Ok(Self {
+                raw: handle as usize,
+            })
+        }
+
+        pub(crate) fn as_raw(&self) -> HANDLE {
+            self.raw as HANDLE
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn last_error() -> u32 {
+        // SAFETY:
+        // 1. Invariants: GetLastError takes no pointer inputs and reads the calling thread's TEB slot.
+        // 2. Thread/Token Cleanup: Pure TEB read; no OS handles or allocations acquired.
+        // 3. Bounds: Returns a scalar u32 WIN32_ERROR value without slicing memory.
+        // 4. Error Propagation: Returned Win32 code is immediately mapped to OuwfError by callers.
+        unsafe { GetLastError() }
+    }
+
+    impl Drop for OwnedHandle {
+        #[allow(unsafe_code)]
+        fn drop(&mut self) {
+            if self.raw != 0 {
+                let handle = self.raw as HANDLE;
+                self.raw = 0;
+                // SAFETY:
+                // 1. Invariants: `handle` was validated non-null and != INVALID_HANDLE_VALUE in from_raw.
+                // 2. Thread/Token Cleanup: OwnedHandle holds unique ownership and zeros `self.raw` before closing.
+                // 3. Bounds: CloseHandle accepts a single scalar HANDLE with no buffer parameters.
+                // 4. Error Propagation: Drop cannot propagate errors; reclamation executes unconditionally on drop.
+                let _: i32 = unsafe { CloseHandle(handle) };
+            }
+        }
+    }
+}

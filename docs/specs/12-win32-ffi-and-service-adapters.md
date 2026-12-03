@@ -123,3 +123,30 @@ Target `openuwf-win32` modules for `A-16b` Windows CI completion:
 - `wmi.rs`: `IWbemDecoupledRegistrar` COM registration (`CoInitializeEx`, `CoCreateInstance(CLSID_WbemDecoupledRegistrar)`, `Register` / `UnRegister`) forwarding into `OpenUwfWmiDispatcher`
 - `lockdown.rs`: `FwpmEngineOpen0` / `FwpmFilterAdd0` (WFP), `CM_Disable_DevNode` / `SetDisplayConfig` (PnP & monitors), `TerminateProcess` / `__cpuid`, `OpenSCManagerW` / `ChangeServiceConfigW` / `RegSetValueExW`, `SetWindowsHookExW(WH_KEYBOARD_LL)` + `EmptyClipboard` + `SetWindowDisplayAffinity`
 - `scm.rs`: `windows-service` SCM dispatcher + `Ctrl+C` console control handler (`SetConsoleCtrlHandler`)
+
+### 6.1 `A-16b.1` Contract: `power.rs`, `ioctl.rs`, and Service Adapters
+
+1. **Crate Dependencies (`crates/openuwf-win32/Cargo.toml`):**
+   - Depends on `openuwf-protocol` for `OuwfError`, `ConfigError`, and `ProtocolError`.
+   - Depends on `[target.'cfg(windows)'.dependencies] windows-sys = "0.61.2"` enabling features: `Win32_Foundation`, `Win32_Security`, `Win32_Storage_FileSystem`, `Win32_System_IO`, `Win32_System_Ioctl`, `Win32_System_Power`, `Win32_System_Shutdown`, `Win32_System_Threading`.
+2. **Shared Pure Rust Helpers (`crates/openuwf-win32/src/lib.rs`):**
+   - `STATUS_NOT_SUPPORTED: u32 = 0xC00000BB`.
+   - `encode_utf16_null_terminated(input: &str) -> Result<Vec<u16>, OuwfError>`: rejects any interior `'\0'` code unit (`OuwfError::Config(ConfigError::InvalidValue(...))`) and appends trailing `0u16`.
+   - `map_win32_error_to_ntstatus(win32_error: u32) -> u32`: deterministic Win32-to-NTSTATUS mapping (`2 | 3 -> 0xC0000034`, `5 -> 0xC0000022`, `50 -> 0xC00000BB`, `87 -> 0xC000000D`, `122 | 234 -> 0xC0000023`, `1300 | 1314 -> 0xC0000061`, fallback `0xC007_0000 | (win32_error & 0xFFFF)`).
+3. **`power.rs` (`SetThreadExecutionState` & `InitiateSystemShutdownExW`):**
+   - Constants: `DEFAULT_SHUTDOWN_TIMEOUT_SECS = 15`, `MAX_SHUTDOWN_TIMEOUT_SECS = 86_400`, `MAX_SHUTDOWN_MESSAGE_CHARS = 512`, `SHUTDOWN_REASON_PLANNED_APPLICATION_MAINTENANCE = 0x8004_0001`.
+   - `ShutdownConfig { message, timeout_secs, force_close_apps, reboot_after_shutdown, reason_flags }` implements `Default` and `validate(&self) -> Result<(), OuwfError>` (rejecting empty/whitespace messages, interior NULs, messages exceeding `MAX_SHUTDOWN_MESSAGE_CHARS`, and `timeout_secs > MAX_SHUTDOWN_TIMEOUT_SECS`).
+   - `set_thread_execution_state(flags: u32) -> u32`: binds `SetThreadExecutionState(flags)` on `#[cfg(windows)]`; safe no-op returning `flags` on non-Windows.
+   - `initiate_system_shutdown(cfg: &ShutdownConfig) -> Result<(), OuwfError>`: validates `cfg` and encodes `cfg.message` before platform branching. On `#[cfg(windows)]`, acquires an RAII `ProcessTokenGuard` (`OpenProcessToken` + `LookupPrivilegeValueW(SE_SHUTDOWN_NAME)` + `AdjustTokenPrivileges` verified with `GetLastError() == 0`), drops the token guard via `CloseHandle`, and invokes `InitiateSystemShutdownExW`. On `#[cfg(not(windows))]`, returns `Err(OuwfError::IoctlFailed { status: STATUS_NOT_SUPPORTED })`.
+4. **`ioctl.rs` (`Win32DeviceHandle` & `FsctlRetrievalPointers`):**
+   - Constants: `DEFAULT_DEVICE_PATH = r"\\.\OpenUWFControl"`, `DEFAULT_MAX_IOCTL_IN_BYTES = 16 * 1024 * 1024`, `DEFAULT_MAX_IOCTL_OUT_BYTES = 16 * 1024 * 1024`, `DEFAULT_RETRIEVAL_INITIAL_CAPACITY_BYTES = 4096`, `DEFAULT_RETRIEVAL_MAX_EXTENTS = 65_536`, `DEFAULT_RETRIEVAL_GROWTH_RETRIES = 8`.
+   - `IoctlDeviceConfig { device_path, max_in_bytes, max_out_bytes }` (`Default`, `validate()`): requires `device_path` to start with `\\.\` or `\\?\` with non-empty suffix and no interior NUL, and non-zero `max_in_bytes` / `max_out_bytes`.
+   - `Win32DeviceHandle` (`Send + Sync` serialized internally via `Mutex`, RAII `Drop` closing `HANDLE`): `open`, `open_path`, `config`, and `transact_ioctl(ioctl_code, in_buffer, out_capacity)`. Validates buffer sizes against `max_in_bytes` / `max_out_bytes`, requires `DeviceIoControl` `bytes_returned <= out_buf.len() as u32`, truncates returned vector to exact `bytes_returned`, and returns `OuwfError::IoctlFailed { status: STATUS_NOT_SUPPORTED }` on non-Windows.
+   - `RetrievalPointersConfig { initial_buffer_bytes, max_buffer_bytes, max_extents, max_growth_retries, volume_sector_offset }` (`Default`, `validate()`).
+   - Pure cross-platform parser `parse_retrieval_pointers_buffer(bytes: &[u8], max_extents: usize) -> Result<Vec<FileClusterExtent>, OuwfError>` matching Windows C ABI `RETRIEVAL_POINTERS_BUFFER` (`ExtentCount: u32`, 4-byte alignment padding, `StartingVcn: i64`, followed by `ExtentCount` pairs `{ NextVcn: i64, Lcn: i64 }`), rejecting truncated payloads, `extent_count > max_extents`, or non-monotonic `NextVcn <= prev_vcn`.
+   - Pure converter `cluster_extents_to_lba_extents(extents, sectors_per_cluster, volume_sector_offset) -> Result<Vec<FileLbaExtent>, OuwfError>` rejecting `sectors_per_cluster == 0`, sparse/negative `Lcn < 0`, and checked arithmetic overflow.
+   - `FsctlRetrievalPointers::query_cluster_extents` & `FsctlRetrievalPointers::query_lba_extents` issue `FSCTL_GET_RETRIEVAL_POINTERS` (handling `ERROR_MORE_DATA` growth and multi-chunk VCN continuation) and `GetDiskFreeSpaceW` on Windows, and return `STATUS_NOT_SUPPORTED` on non-Windows.
+5. **Safe Service Adapters (`crates/openuwf-service`, `#![forbid(unsafe_code)]`):**
+   - `Win32DriverIoctlTransport` (`backend/driver.rs`) implements `DriverIoctlTransport` over lazily opened `Win32DeviceHandle` configured from `ServiceConfig`, and `OpenUwfService::new_win32_driver(config)` wires it explicitly while preserving the existing `OpenUwfService::new_with_backend(..., ServiceBackendKind::Driver, None)` error contract.
+   - `OverlayWatchdog::trigger_critical_reboot(&self, message: Option<&str>, force_close_apps: bool) -> Result<(), OuwfError>` (`watchdog.rs`) builds `ShutdownConfig` from `WatchdogConfig::reboot_countdown_seconds` and delegates to `openuwf_win32::initiate_system_shutdown`.
+   - `Win32ThawSpaceManager::query_file_lba_extents` (`thaw_space.rs`) delegates to `FsctlRetrievalPointers::query_lba_extents` and maps `FileLbaExtent` to `ThawSpaceExtent`.

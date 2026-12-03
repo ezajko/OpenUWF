@@ -344,6 +344,17 @@
 - **Decision:** Partition `A-16` (`R-03`) into host-verified portable seams (`A-16a`) and Windows-toolchain `#[cfg(windows)]` FFI (`A-16b`). Author `docs/specs/12-win32-ffi-and-service-adapters.md` citing MSDN APIs and 4-point `// SAFETY:` contracts, then implement `#![forbid(unsafe_code)]` portable adapters: `OpenUwfDriverBackend` over `DriverIoctlTransport` (explicit little-endian `IOCTL_OUWF_*` wire codecs with fail-closed magic/version/NTSTATUS validation), `IpcPipeServer` enforcing `IpcEndpointRole::Telemetry` non-privileged isolation and pre-allocation `max_frame_size_bytes` caps, `transact_over_stream` client framing extraction in `openuwf-ctl`, `ServiceBackendKind::Driver` wiring in `OpenUwfService::new_with_backend`, and `WindowsUpdateController::with_home_sku_hardening()` (`WaaSMedicSvc` + `UpdateOrchestrator`/`WaaSMedic` tasks).
 - **Rationale:** Enables deterministic compilation and integration testing of IOCTL marshaling and dual-pipe security boundaries on Linux without introducing unverified `#[cfg(windows)]` `unsafe` FFI code until an MSVC/Windows target toolchain is attached (`A-16b`).
 
+---
+
+### ADR-023: Audited `windows-sys 0.61.2` Power & IOCTL/FSCTL Shims (`A-16b.1`)
+- **Date:** 2026-12-03 | **Status:** Accepted
+- **Decision:** Implement the first Batch 5 native Windows FFI slice (`A-16b.1`) inside `crates/openuwf-win32` (`#![deny(unsafe_code)]`) using `[target.'cfg(windows)'.dependencies] windows-sys = "0.61.2"` (already pinned in `Cargo.lock` alongside `windows-service`), backing all `#[cfg(windows)]` `unsafe` calls with explicit 4-point `// SAFETY:` comments, RAII `OwnedHandle` (`CloseHandle` on `Drop`), zero `unsafe impl Send/Sync` (via `Mutex<OwnedHandle>` integer handle slot), and safe `#![forbid(unsafe_code)]` service adapters:
+  - `power.rs`: `SetThreadExecutionState`, `ShutdownConfig`, `initiate_system_shutdown` (`OpenProcessToken` + `LookupPrivilegeValueW(SE_SHUTDOWN_NAME)` + `AdjustTokenPrivileges` checked via `GetLastError() == 0`, followed by `InitiateSystemShutdownExW`).
+  - `ioctl.rs`: `Win32DeviceHandle` (`CreateFileW` + `DeviceIoControl` with explicit capacity bounds and clamped `bytes_returned`) and `FsctlRetrievalPointers` (`FSCTL_GET_RETRIEVAL_POINTERS` + `GetDiskFreeSpaceW`) built atop pure cross-platform C-ABI `parse_retrieval_pointers_buffer` and checked `cluster_extents_to_lba_extents`.
+  - `openuwf-service` safe adapters (`#![forbid(unsafe_code)]`): `Win32DriverIoctlTransport` + `OpenUwfService::new_win32_driver`, `OverlayWatchdog::trigger_critical_reboot`, and `Win32ThawSpaceManager::query_file_lba_extents`.
+- **Verification Scope:** All pure validation, UTF-16 encoding guards, NTSTATUS mappings, C-ABI `RETRIEVAL_POINTERS_BUFFER` parsers, non-Windows `STATUS_NOT_SUPPORTED` parity, and safe service adapters pass on Linux (`347` tests total: `280` user-mode + `67` driver); `#[cfg(windows)]` FFI compilation and execution await the Windows CI workflow (`windows-build`).
+- **Citations:** Microsoft Docs (`SetThreadExecutionState`, `InitiateSystemShutdownExW`, `AdjustTokenPrivileges`, `CreateFileW`, `DeviceIoControl`, `FSCTL_GET_RETRIEVAL_POINTERS`, `RETRIEVAL_POINTERS_BUFFER`, `GetDiskFreeSpaceW`); `docs/specs/12-win32-ffi-and-service-adapters.md` §6.1.
+
 
 
 

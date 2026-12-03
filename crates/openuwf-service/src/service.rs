@@ -11,7 +11,7 @@ use openuwf_protocol::{
 
 use crate::backend::{
     DriverIoctlTransport, MockWriteFilterBackend, NativeMsUwfBackend, OpenUwfDriverBackend,
-    WriteFilterBackend,
+    Win32DriverIoctlTransport, WriteFilterBackend,
 };
 use crate::dispatcher::IpcDispatcher;
 use crate::lockdown::{
@@ -80,6 +80,16 @@ impl OpenUwfService {
             }
         };
         Ok(Self::build_with_backend(config, backend, use_mock_thaw))
+    }
+
+    /// Initializes `OpenUwfService` wired to `OpenUwfDriverBackend` via the default Win32 IOCTL transport.
+    pub fn new_win32_driver(config: OpenUwfConfig) -> Result<Self, OuwfError> {
+        let transport = Win32DriverIoctlTransport::from_service_config(&config.service)?;
+        Self::new_with_backend(
+            config,
+            ServiceBackendKind::Driver,
+            Some(Arc::new(transport)),
+        )
     }
 
     fn build_with_backend(

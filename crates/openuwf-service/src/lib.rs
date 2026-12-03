@@ -18,7 +18,7 @@ pub mod wmi;
 
 pub use backend::{
     DriverIoctlTransport, MockWriteFilterBackend, NativeMsUwfBackend, OpenUwfDriverBackend,
-    WriteFilterBackend,
+    Win32DriverIoctlTransport, WriteFilterBackend,
 };
 pub use config_store::{ConfigStore, ProfileRepository};
 pub use dispatcher::IpcDispatcher;

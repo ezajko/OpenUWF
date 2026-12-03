@@ -3,7 +3,7 @@
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 use std::collections::HashSet;
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use openuwf_protocol::error::{ConfigError, ProtocolError};
 use openuwf_protocol::ioctl::{
@@ -14,8 +14,9 @@ use openuwf_protocol::ioctl::{
     OUWF_PROTOCOL_VERSION,
 };
 use openuwf_protocol::{
-    FilterStatusDto, OuwfError, OverlayConfig, OverlayTelemetryDto, VolumeStatusDto,
+    FilterStatusDto, OuwfError, OverlayConfig, OverlayTelemetryDto, ServiceConfig, VolumeStatusDto,
 };
+use openuwf_win32::{IoctlDeviceConfig, Win32DeviceHandle};
 
 use super::WriteFilterBackend;
 use crate::thaw_space::extract_drive_letter;
@@ -33,6 +34,67 @@ pub trait DriverIoctlTransport: Send + Sync {
         in_buffer: &[u8],
         out_capacity: usize,
     ) -> Result<Vec<u8>, OuwfError>;
+}
+
+/// Safe `DriverIoctlTransport` adapter delegating synchronous IOCTLs to `openuwf_win32::Win32DeviceHandle`.
+pub struct Win32DriverIoctlTransport {
+    config: IoctlDeviceConfig,
+    handle: Mutex<Option<Win32DeviceHandle>>,
+}
+
+impl Win32DriverIoctlTransport {
+    /// Creates a lazy-opening transport using validated `IoctlDeviceConfig` bounds.
+    pub fn new(config: IoctlDeviceConfig) -> Result<Self, OuwfError> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            handle: Mutex::new(None),
+        })
+    }
+
+    /// Builds a validated transport bound to `ServiceConfig::driver_device_name` and `max_frame_size_bytes`.
+    pub fn from_service_config(service: &ServiceConfig) -> Result<Self, OuwfError> {
+        let defaults = IoctlDeviceConfig::default();
+        let max_frame =
+            usize::try_from(service.max_frame_size_bytes).unwrap_or(defaults.max_out_bytes);
+        Self::new(IoctlDeviceConfig {
+            device_path: service.driver_device_name.clone(),
+            max_in_bytes: max_frame,
+            max_out_bytes: max_frame,
+        })
+    }
+}
+
+impl DriverIoctlTransport for Win32DriverIoctlTransport {
+    fn transact_ioctl(
+        &self,
+        ioctl_code: u32,
+        in_buffer: &[u8],
+        out_capacity: usize,
+    ) -> Result<Vec<u8>, OuwfError> {
+        if in_buffer.len() > self.config.max_in_bytes {
+            return Err(OuwfError::Config(ConfigError::InvalidValue(
+                "IOCTL input buffer exceeds configured max_in_bytes",
+            )));
+        }
+        if out_capacity == 0 || out_capacity > self.config.max_out_bytes {
+            return Err(OuwfError::Config(ConfigError::InvalidValue(
+                "IOCTL output capacity must be within 1..=max_out_bytes",
+            )));
+        }
+        let mut guard = self.handle.lock().map_err(|_| {
+            OuwfError::IpcTransport(String::from("Win32DriverIoctlTransport lock poisoned"))
+        })?;
+        if guard.is_none() {
+            *guard = Some(Win32DeviceHandle::open(&self.config)?);
+        }
+        match guard.as_ref() {
+            Some(handle) => handle.transact_ioctl(ioctl_code, in_buffer, out_capacity),
+            None => Err(OuwfError::IpcTransport(String::from(
+                "Win32DeviceHandle was not initialized",
+            ))),
+        }
+    }
 }
 
 /// Write filter backend communicating with `openuwf.sys` over `IOCTL_OUWF_*`.

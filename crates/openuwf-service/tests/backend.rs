@@ -12,3 +12,5 @@ mod maintenance;
 mod mock_backend;
 #[path = "backend/watchdog.rs"]
 mod watchdog;
+#[path = "backend/win32_adapters.rs"]
+mod win32_adapters;

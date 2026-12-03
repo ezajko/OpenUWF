@@ -137,6 +137,23 @@ impl ThawSpaceManager for MockThawSpaceManager {
 #[derive(Default)]
 pub struct Win32ThawSpaceManager;
 
+impl Win32ThawSpaceManager {
+    /// Queries physical disk LBA extents for a host backing file via `FSCTL_GET_RETRIEVAL_POINTERS`.
+    pub fn query_file_lba_extents(
+        file_path: &str,
+        cfg: &openuwf_win32::RetrievalPointersConfig,
+    ) -> Result<Vec<ThawSpaceExtent>, OuwfError> {
+        let extents = openuwf_win32::FsctlRetrievalPointers::query_lba_extents(file_path, cfg)?;
+        Ok(extents
+            .into_iter()
+            .map(|ext| ThawSpaceExtent {
+                starting_lba: ext.starting_lba,
+                sector_count: ext.sector_count,
+            })
+            .collect())
+    }
+}
+
 impl ThawSpaceManager for Win32ThawSpaceManager {
     fn provision(&self, _cfg: &ThawSpaceConfig) -> Result<(), OuwfError> {
         Err(OuwfError::IoctlFailed { status: 0xC00000BB })
