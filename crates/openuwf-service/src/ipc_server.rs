@@ -10,7 +10,8 @@ use openuwf_protocol::ipc::{
     decode_header, decode_payload, encode_frame, IpcMessageType, IpcRequest, IpcResponse,
     OUWF_IPC_FRAME_HEADER_SIZE,
 };
-use openuwf_protocol::OuwfError;
+use openuwf_protocol::{OuwfError, ServiceConfig};
+use openuwf_win32::{NamedPipeServerConfig, Win32NamedPipeListener, Win32NamedPipeServerInstance};
 
 use crate::dispatcher::IpcDispatcher;
 
@@ -143,6 +144,30 @@ impl IpcPipeServer {
             count += 1;
         }
         Ok(count)
+    }
+
+    /// Creates a validated SDDL-secured Win32 Named Pipe listener matching this endpoint's role.
+    pub fn new_win32_listener(
+        &self,
+        service: &ServiceConfig,
+    ) -> Result<Win32NamedPipeListener, OuwfError> {
+        let is_admin = self.role == IpcEndpointRole::Admin;
+        let cfg = NamedPipeServerConfig::for_endpoint(service, is_admin)?;
+        Win32NamedPipeListener::new(cfg)
+    }
+
+    /// Accepts one Win32 Named Pipe client, checks token elevation via `ImpersonateNamedPipeClient`,
+    /// and serves framed requests until clean EOF.
+    pub fn serve_win32_connection(
+        &self,
+        instance: &Win32NamedPipeServerInstance,
+    ) -> Result<usize, OuwfError> {
+        let mut conn = instance.accept()?;
+        let is_admin = match self.role {
+            IpcEndpointRole::Admin => conn.is_client_elevated_admin()?,
+            IpcEndpointRole::Telemetry => false,
+        };
+        self.serve_connection(&mut conn, is_admin)
     }
 
     fn map_error_response(err: OuwfError) -> IpcResponse {

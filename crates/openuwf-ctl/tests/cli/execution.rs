@@ -647,6 +647,22 @@ fn test_ctl_remaining_commands_quiet_json_and_exit_codes() {
             Err(OuwfError::IpcTransport(_))
         ));
     }
+
+    assert_eq!(
+        openuwf_ctl::transport::timeout_secs_to_ms(5).unwrap(),
+        5_000
+    );
+    assert_eq!(
+        openuwf_ctl::transport::timeout_secs_to_ms(u64::MAX).unwrap(),
+        u32::MAX
+    );
+    assert!(openuwf_ctl::transport::timeout_secs_to_ms(0).is_err());
+
+    let mut zero_timeout_pipe = NamedPipeTransport::new(r"\\.\pipe\OpenUWF_IPC".into(), 0);
+    assert!(matches!(
+        zero_timeout_pipe.transact(&IpcRequest::GetStatus),
+        Err(OuwfError::Config(_))
+    ));
 }
 
 #[test]

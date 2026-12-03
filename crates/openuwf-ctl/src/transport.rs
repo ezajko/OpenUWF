@@ -6,9 +6,23 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use openuwf_protocol::{
-    decode_header, decode_payload, encode_frame, IpcMessageType, OUWF_IPC_FRAME_HEADER_SIZE,
+    decode_header, decode_payload, encode_frame, ConfigError, IpcMessageType,
+    OUWF_IPC_FRAME_HEADER_SIZE,
 };
 use openuwf_protocol::{IpcRequest, IpcResponse, OuwfError};
+#[cfg(windows)]
+use openuwf_win32::{NamedPipeClientConfig, Win32NamedPipeClient};
+
+/// Converts a client wait timeout in seconds to Win32 milliseconds, rejecting zero timeout.
+pub fn timeout_secs_to_ms(timeout_secs: u64) -> Result<u32, OuwfError> {
+    if timeout_secs == 0 {
+        return Err(OuwfError::Config(ConfigError::InvalidValue(
+            "Named pipe client timeout_secs must be non-zero",
+        )));
+    }
+    let ms = timeout_secs.saturating_mul(1_000);
+    Ok(u32::try_from(ms).unwrap_or(u32::MAX))
+}
 
 /// Abstraction trait representing communication with Session 0 OpenUWFService.
 pub trait IpcTransport: Send + Sync {
@@ -35,26 +49,21 @@ impl NamedPipeTransport {
 impl IpcTransport for NamedPipeTransport {
     fn transact(&mut self, request: &IpcRequest) -> Result<IpcResponse, OuwfError> {
         let seq_id = self.seq.fetch_add(1, Ordering::Relaxed);
+        let _timeout_ms = timeout_secs_to_ms(self.timeout_secs)?;
+
         #[cfg(windows)]
         {
-            use std::fs::OpenOptions;
-
-            let mut pipe = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&self.pipe_path)
-                .map_err(|e| {
-                    OuwfError::IpcTransport(format!(
-                        "Failed to open named pipe '{}': {}",
-                        self.pipe_path, e
-                    ))
-                })?;
-
+            let client_cfg = NamedPipeClientConfig {
+                pipe_path: self.pipe_path.clone(),
+                timeout_ms: _timeout_ms,
+                ..NamedPipeClientConfig::default()
+            };
+            let mut pipe = Win32NamedPipeClient::connect(&client_cfg)?;
             transact_over_stream(&mut pipe, seq_id, request)
         }
         #[cfg(not(windows))]
         {
-            let _ = (request, self.timeout_secs, seq_id);
+            let _ = (request, seq_id);
             Err(OuwfError::IpcTransport(format!(
                 "Named pipes are only available natively on Windows. Target pipe was: '{}'",
                 self.pipe_path

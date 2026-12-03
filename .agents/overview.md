@@ -355,6 +355,18 @@
 - **Verification Scope:** All pure validation, UTF-16 encoding guards, NTSTATUS mappings, C-ABI `RETRIEVAL_POINTERS_BUFFER` parsers, non-Windows `STATUS_NOT_SUPPORTED` parity, and safe service adapters pass on Linux (`347` tests total: `280` user-mode + `67` driver); `#[cfg(windows)]` FFI compilation and execution await the Windows CI workflow (`windows-build`).
 - **Citations:** Microsoft Docs (`SetThreadExecutionState`, `InitiateSystemShutdownExW`, `AdjustTokenPrivileges`, `CreateFileW`, `DeviceIoControl`, `FSCTL_GET_RETRIEVAL_POINTERS`, `RETRIEVAL_POINTERS_BUFFER`, `GetDiskFreeSpaceW`); `docs/specs/12-win32-ffi-and-service-adapters.md` §6.1.
 
+---
+
+### ADR-024: Audited SDDL Named Pipes, `RevertToSelf` Impersonation & `WaitNamedPipeW` Client (`A-16b.2`)
+- **Date:** 2026-12-03 | **Status:** Accepted
+- **Decision:** Implement `crates/openuwf-win32/src/pipe.rs` (`windows-sys 0.61.2` with `Win32_Security_Authorization` and `Win32_System_Pipes`) providing:
+  - `Win32NamedPipeListener` / `Win32NamedPipeServerInstance` / `Win32NamedPipeConnection` wrapping `ConvertStringSecurityDescriptorToSecurityDescriptorW(SDDL_REVISION_1)` (freed via RAII `LocalFree`), `CreateNamedPipeW` (`PIPE_ACCESS_DUPLEX | PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS`), `ConnectNamedPipe`, `DisconnectNamedPipe` on `Drop`, and `std::io::Read + Write` (mapping `ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_NO_DATA` to clean `Ok(0)` EOF).
+  - `Win32NamedPipeConnection::is_client_elevated_admin` wrapping `ImpersonateNamedPipeClient` in an unconditional RAII `RevertToSelf` guard and verifying `OpenThreadToken` (`openasself = 1`) + `CheckTokenMembership(WinBuiltinAdministratorsSid)`.
+  - `Win32NamedPipeClient` implementing `WaitNamedPipeW` + `CreateFileW` timeout-bounded retry and `std::io::Read + Write`.
+  - Wire safe adapters cleanly while keeping `openuwf-service` and `openuwf-ctl` on `#![forbid(unsafe_code)]`: `IpcPipeServer::new_win32_listener` / `serve_win32_connection` (forcing `is_admin = false` on `IpcEndpointRole::Telemetry`), and `NamedPipeTransport::transact` (`#[cfg(windows)]`) via `[target.'cfg(windows)'.dependencies] openuwf-win32` + shared `timeout_secs_to_ms` validation.
+- **Verification Scope:** All config validation, timeout conversion, listener config parity, non-Windows `STATUS_NOT_SUPPORTED` contracts, and cross-crate IPC framing pass on Linux (`352` tests total: `285` user-mode + `67` driver); `#[cfg(windows)]` loopback pipe + SDDL + impersonation test (`test_win32_named_pipe_windows_loopback_echo_and_impersonation`) awaits `windows-build` CI.
+- **Citations:** Microsoft Docs (`ConvertStringSecurityDescriptorToSecurityDescriptorW`, `CreateNamedPipeW`, `ConnectNamedPipe`, `ImpersonateNamedPipeClient`, `RevertToSelf`, `OpenThreadToken`, `CheckTokenMembership`, `WaitNamedPipeW`, `PIPE_REJECT_REMOTE_CLIENTS`); `docs/specs/12-win32-ffi-and-service-adapters.md` §6.2.
+
 
 
 

@@ -116,3 +116,36 @@ fn test_dual_pipe_ipc_server_framing_and_privilege_isolation() {
         Err(OuwfError::Protocol(ProtocolError::PayloadTooLarge(_)))
     ));
 }
+
+#[test]
+fn test_ipc_pipe_server_win32_listener_config_and_non_windows_parity() {
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let maintenance = Arc::new(MaintenanceRunner::new(
+        openuwf_protocol::MaintenanceConfig::default(),
+    ));
+    let dispatcher = Arc::new(IpcDispatcher::new(
+        backend,
+        maintenance,
+        openuwf_protocol::AuthConfig::default(),
+    ));
+
+    let admin_server = IpcPipeServer::new(dispatcher.clone(), IpcEndpointRole::Admin, 65_536);
+    let telemetry_server = IpcPipeServer::new(dispatcher, IpcEndpointRole::Telemetry, 65_536);
+
+    let mut svc_cfg = openuwf_protocol::ServiceConfig::default();
+    let admin_listener = admin_server.new_win32_listener(&svc_cfg).unwrap();
+    assert_eq!(admin_listener.config().pipe_path, svc_cfg.pipe_name);
+    let tele_listener = telemetry_server.new_win32_listener(&svc_cfg).unwrap();
+    assert_eq!(
+        tele_listener.config().pipe_path,
+        svc_cfg.telemetry_pipe_name
+    );
+
+    svc_cfg.pipe_name = String::from("invalid-pipe-path");
+    assert!(admin_server.new_win32_listener(&svc_cfg).is_err());
+
+    #[cfg(not(windows))]
+    {
+        assert!(admin_listener.create_instance().is_err());
+    }
+}

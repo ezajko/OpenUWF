@@ -150,3 +150,26 @@ Target `openuwf-win32` modules for `A-16b` Windows CI completion:
    - `Win32DriverIoctlTransport` (`backend/driver.rs`) implements `DriverIoctlTransport` over lazily opened `Win32DeviceHandle` configured from `ServiceConfig`, and `OpenUwfService::new_win32_driver(config)` wires it explicitly while preserving the existing `OpenUwfService::new_with_backend(..., ServiceBackendKind::Driver, None)` error contract.
    - `OverlayWatchdog::trigger_critical_reboot(&self, message: Option<&str>, force_close_apps: bool) -> Result<(), OuwfError>` (`watchdog.rs`) builds `ShutdownConfig` from `WatchdogConfig::reboot_countdown_seconds` and delegates to `openuwf_win32::initiate_system_shutdown`.
    - `Win32ThawSpaceManager::query_file_lba_extents` (`thaw_space.rs`) delegates to `FsctlRetrievalPointers::query_lba_extents` and maps `FileLbaExtent` to `ThawSpaceExtent`.
+
+### 6.2 `A-16b.2` Contract: `pipe.rs` (SDDL Named Pipes, Client Impersonation & CLI Transport)
+
+1. **Additional `windows-sys 0.61.2` Features (`crates/openuwf-win32/Cargo.toml`):**
+   - Enable `Win32_Security_Authorization` and `Win32_System_Pipes` alongside the `A-16b.1` feature set.
+   - `crates/openuwf-ctl/Cargo.toml` adds `[target.'cfg(windows)'.dependencies] openuwf-win32 = { path = "../openuwf-win32" }` while preserving `#![forbid(unsafe_code)]`.
+2. **Named Constants & Configuration (`crates/openuwf-win32/src/pipe.rs`):**
+   - `DEFAULT_ADMIN_PIPE_PATH = r"\\.\pipe\OpenUWF_IPC"`, `DEFAULT_TELEMETRY_PIPE_PATH = r"\\.\pipe\OpenUWF_Telemetry"`.
+   - `DEFAULT_ADMIN_PIPE_SDDL = "D:(A;;GA;;;SY)(A;;GA;;;BA)"` (SYSTEM & Builtin Administrators full control).
+   - `DEFAULT_TELEMETRY_PIPE_SDDL = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)"` (Authenticated Users read/write for unprivileged telemetry polling while `IpcPipeServer` rejects any `is_privileged()` request).
+   - `DEFAULT_PIPE_MAX_INSTANCES = 16`, `MAX_PIPE_INSTANCES = 255` (`PIPE_UNLIMITED_INSTANCES`), `DEFAULT_PIPE_BUFFER_BYTES = 65_536`, `DEFAULT_PIPE_TIMEOUT_MS = 5_000`, `DEFAULT_PIPE_CONNECT_RETRY_MS = 50`.
+   - `NamedPipeServerConfig { pipe_path, sddl, max_instances, out_buffer_bytes, in_buffer_bytes, default_timeout_ms, reject_remote_clients }`: provides `Default` (`admin_default()`), `telemetry_default()`, `for_endpoint(service, is_admin_endpoint)`, and `validate()` (requiring `\\.\pipe\` prefix + non-empty suffix + no interior NUL, non-empty NUL-free `sddl`, `1..=MAX_PIPE_INSTANCES`, non-zero buffer sizes and timeout).
+   - `NamedPipeClientConfig { pipe_path, timeout_ms, retry_backoff_ms }`: provides `Default` and `validate()` (requiring `\\.\pipe\` prefix + non-empty suffix + no interior NUL, non-zero `timeout_ms` and `retry_backoff_ms`).
+3. **Server Listener, RAII SDDL/Connection & Admin Impersonation (`Win32NamedPipeListener`, `Win32NamedPipeServerInstance`, `Win32NamedPipeConnection`):**
+   - `Win32NamedPipeListener::create_instance(&self)` validates config, converts `sddl` via `ConvertStringSecurityDescriptorToSecurityDescriptorW(SDDL_REVISION_1)` into an RAII `LocalSecurityDescriptor` (calling `LocalFree` unconditionally on `Drop`), creates the duplex byte-mode server instance via `CreateNamedPipeW(PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS)`, and returns `Err(STATUS_NOT_SUPPORTED)` on non-Windows.
+   - `Win32NamedPipeServerInstance::accept(&self)` blocks on `ConnectNamedPipe` (treating `ERROR_PIPE_CONNECTED` as connected) and returns `Win32NamedPipeConnection<'_>` implementing `std::io::Read + std::io::Write` (mapping `ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_NO_DATA` reads to clean `Ok(0)` EOF) and calling `FlushFileBuffers` + `DisconnectNamedPipe` in `Drop`.
+   - `Win32NamedPipeConnection::is_client_elevated_admin(&self) -> Result<bool, OuwfError>` invokes `ImpersonateNamedPipeClient`, immediately arms an RAII `ImpersonationGuard` calling `RevertToSelf()` unconditionally on `Drop`, opens the thread token via `OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE)` into `OwnedHandle`, builds `WinBuiltinAdministratorsSid` via `CreateWellKnownSid`, and checks `CheckTokenMembership` (`Ok(is_member != 0)`).
+4. **Client Transport (`Win32NamedPipeClient`):**
+   - `Win32NamedPipeClient::connect(&config)` validates config and loops up to `timeout_ms` using `CreateFileW(GENERIC_READ | GENERIC_WRITE, 0, OPEN_EXISTING)` paired with `WaitNamedPipeW` on `ERROR_PIPE_BUSY` and `retry_backoff_ms` backoff on transient `ERROR_FILE_NOT_FOUND`; implements `std::io::Read + std::io::Write`; returns `Err(STATUS_NOT_SUPPORTED)` on non-Windows.
+5. **Service & CLI Safe Wiring (`#![forbid(unsafe_code)]`):**
+   - `IpcPipeServer::new_win32_listener(&self, service: &ServiceConfig)` constructs `Win32NamedPipeListener` matching `IpcEndpointRole`.
+   - `IpcPipeServer::serve_win32_connection(&self, instance: &Win32NamedPipeServerInstance)` accepts one client, queries `is_client_elevated_admin()` (forced `false` when `self.role == IpcEndpointRole::Telemetry`), and runs `self.serve_connection(&mut conn, is_admin)`.
+   - `openuwf-ctl::transport::NamedPipeTransport::transact` on `#[cfg(windows)]` replaces bare `std::fs::OpenOptions` with `Win32NamedPipeClient::connect` using `timeout_secs_to_ms(self.timeout_secs)` -> `transact_over_stream`.

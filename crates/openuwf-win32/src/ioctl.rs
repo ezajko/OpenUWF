@@ -151,7 +151,13 @@ impl Win32DeviceHandle {
         #[cfg(windows)]
         {
             use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
-            let owned = open_win32_file_handle(&path_wide, GENERIC_READ | GENERIC_WRITE)?;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+            let owned = crate::handle::open_file_raw(
+                &path_wide,
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+            )
+            .map_err(crate::win32_error_to_ouwf)?;
             Ok(Self {
                 config: config.clone(),
                 handle: std::sync::Mutex::new(owned),
@@ -438,36 +444,6 @@ impl FsctlRetrievalPointers {
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn open_win32_file_handle(
-    path_wide: &[u16],
-    desired_access: u32,
-) -> Result<crate::handle::OwnedHandle, OuwfError> {
-    use core::ptr::{null, null_mut};
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-    };
-
-    // SAFETY:
-    // 1. Invariants: `path_wide` was created by `encode_utf16_null_terminated` and is NUL-terminated.
-    // 2. Thread/Token Cleanup: Returned handle is wrapped in `OwnedHandle` ensuring `CloseHandle` on Drop.
-    // 3. Bounds: SecurityAttributes and TemplateFile are NULL; string terminates at 0u16.
-    // 4. Error Propagation: Null / `INVALID_HANDLE_VALUE` checks `GetLastError()` immediately into `OuwfError`.
-    let raw = unsafe {
-        CreateFileW(
-            path_wide.as_ptr(),
-            desired_access,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            null(),
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            null_mut(),
-        )
-    };
-    crate::handle::OwnedHandle::from_raw(raw).map_err(crate::win32_error_to_ouwf)
-}
-
-#[cfg(windows)]
-#[allow(unsafe_code)]
 fn call_device_io_control_raw(
     handle: &crate::handle::OwnedHandle,
     ioctl_code: u32,
@@ -520,9 +496,12 @@ fn query_cluster_extents_win32(
     use windows_sys::Win32::Foundation::{
         ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, GENERIC_READ,
     };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
     use windows_sys::Win32::System::Ioctl::FSCTL_GET_RETRIEVAL_POINTERS;
 
-    let file = open_win32_file_handle(path_wide, GENERIC_READ)?;
+    let file =
+        crate::handle::open_file_raw(path_wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .map_err(crate::win32_error_to_ouwf)?;
     let mut buf_size = cfg.initial_buffer_bytes;
     let mut out_buf = vec![0u8; buf_size];
     let mut next_vcn: i64 = 0;

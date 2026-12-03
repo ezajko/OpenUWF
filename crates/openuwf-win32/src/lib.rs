@@ -12,6 +12,7 @@
 use openuwf_protocol::{ConfigError, OuwfError};
 
 pub mod ioctl;
+pub mod pipe;
 pub mod power;
 
 pub use ioctl::{
@@ -20,6 +21,13 @@ pub use ioctl::{
     Win32DeviceHandle, DEFAULT_DEVICE_PATH, DEFAULT_MAX_IOCTL_IN_BYTES,
     DEFAULT_MAX_IOCTL_OUT_BYTES, DEFAULT_RETRIEVAL_GROWTH_RETRIES,
     DEFAULT_RETRIEVAL_INITIAL_CAPACITY_BYTES, DEFAULT_RETRIEVAL_MAX_EXTENTS,
+};
+pub use pipe::{
+    NamedPipeClientConfig, NamedPipeServerConfig, Win32NamedPipeClient, Win32NamedPipeConnection,
+    Win32NamedPipeListener, Win32NamedPipeServerInstance, DEFAULT_ADMIN_PIPE_PATH,
+    DEFAULT_ADMIN_PIPE_SDDL, DEFAULT_PIPE_BUFFER_BYTES, DEFAULT_PIPE_CONNECT_RETRY_MS,
+    DEFAULT_PIPE_MAX_INSTANCES, DEFAULT_PIPE_TIMEOUT_MS, DEFAULT_TELEMETRY_PIPE_PATH,
+    DEFAULT_TELEMETRY_PIPE_SDDL, MAX_PIPE_INSTANCES,
 };
 pub use power::{
     initiate_system_shutdown, set_thread_execution_state, ShutdownConfig,
@@ -67,7 +75,11 @@ pub(crate) fn win32_error_to_ouwf(win32_error: u32) -> OuwfError {
 
 #[cfg(windows)]
 pub(crate) mod handle {
+    use core::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING,
+    };
 
     /// RAII wrapper owning a validated Win32 `HANDLE` stored as an integer slot so enclosing
     /// mutex-synchronized wrappers remain `Send + Sync` without `unsafe impl`.
@@ -90,6 +102,31 @@ pub(crate) mod handle {
         pub(crate) fn as_raw(&self) -> HANDLE {
             self.raw as HANDLE
         }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn open_file_raw(
+        path_wide: &[u16],
+        desired_access: u32,
+        share_mode: u32,
+    ) -> Result<OwnedHandle, u32> {
+        // SAFETY:
+        // 1. Invariants: `path_wide` was validated via `encode_utf16_null_terminated` and ends with 0u16.
+        // 2. Thread/Token Cleanup: Returned handle is immediately wrapped in `OwnedHandle` for `CloseHandle` on Drop.
+        // 3. Bounds: SecurityAttributes and TemplateFile are NULL; path ends at NUL terminator.
+        // 4. Error Propagation: Null / `INVALID_HANDLE_VALUE` captures `GetLastError()` immediately via `from_raw`.
+        let raw = unsafe {
+            CreateFileW(
+                path_wide.as_ptr(),
+                desired_access,
+                share_mode,
+                null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            )
+        };
+        OwnedHandle::from_raw(raw)
     }
 
     #[allow(unsafe_code)]
