@@ -375,6 +375,16 @@
 - **Verification Scope:** `openuwf-win32` passes `cargo clippy --no-deps --all-targets -- -D warnings` with zero warnings, and all `358` host tests (`291` user-mode + `67` driver) pass on Linux; `#[cfg(windows)]` `VirtDisk.dll` calls await `windows-build` CI / Windows VM verification.
 - **Citations:** Microsoft Docs (`CreateVirtualDisk`, `OpenVirtualDisk`, `AttachVirtualDisk`, `DetachVirtualDisk`, `GetVirtualDiskPhysicalPath`, `CREATE_VIRTUAL_DISK_PARAMETERS`); `docs/specs/11-protection-modes-and-driver-optimizations.md` §2.3; `docs/specs/12-win32-ffi-and-service-adapters.md` §6.3.
 
+---
+
+### ADR-026: Audited `IWbemDecoupledRegistrar` COM Provider Bridge (`A-16b.4`)
+- **Date:** 2026-12-03 | **Status:** Accepted
+- **Decision:** Implement `crates/openuwf-win32/src/wmi.rs` (`windows-sys 0.61.2` `Win32_System_Com`, `Win32_System_Ole`, `Win32_System_Variant`, `Win32_System_Wmi`) using SDK-verified `#[repr(C)]` COM vtables (`wbemcli.h` / `wbemprov.h`) and verified IIDs (`IWbemDecoupledRegistrar`, `IWbemProviderInit`, `IWbemProviderInitSink`, `IWbemServices`, `IWbemObjectSink`, `IWbemClassObject`):
+  - `Win32WmiRegistrar::register` initializes MTA COM (`COINIT_MULTITHREADED` with RAII `CoUninitialize` ownership guard), activates `WbemDecoupledRegistrar` (`CLSCTX_INPROC_SERVER`), registers `OpenUwfWmiProvider` under `cfg.namespace`, isolates `Initialize` / `CreateInstanceEnumAsync` / `GetObjectAsync` / `ExecMethodAsync` inside `std::panic::catch_unwind` boundaries, and enforces `CoImpersonateClient` + RAII `CoRevertToSelf` + shared `handle::is_current_thread_token_admin` (`WinBuiltinAdministratorsSid`) on `ExecMethodAsync`.
+  - Wire `impl WmiProviderHandler for OpenUwfWmiDispatcher` + `register_win32_provider` in `crates/openuwf-service/src/wmi/mod.rs` (`#![forbid(unsafe_code)]`) matching exact `mof/openuwf.mof` property names (`WarningThresholdPercent`, `CriticalRebootThresholdPercent`, `Protected`), and deduplicate `is_current_thread_token_admin` across `pipe.rs` and `wmi.rs`.
+- **Verification Scope:** `openuwf-win32` passes `cargo clippy --no-deps --all-targets -- -D warnings` with zero warnings, and all `364` host tests (`297` user-mode + `67` driver) pass on Linux; `#[cfg(windows)]` COM activation awaits `windows-build` CI / Windows VM testing.
+- **Citations:** Microsoft Docs (`IWbemDecoupledRegistrar`, `IWbemProviderInit`, `IWbemServices`, `CoInitializeEx`, `CoImpersonateClient`); `docs/specs/08-decoupled-wmi-provider.md`; `docs/specs/12-win32-ffi-and-service-adapters.md` §6.4.
+
 
 
 

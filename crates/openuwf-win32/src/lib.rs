@@ -15,6 +15,7 @@ pub mod ioctl;
 pub mod pipe;
 pub mod power;
 pub mod vhd;
+pub mod wmi;
 
 pub use ioctl::{
     cluster_extents_to_lba_extents, parse_retrieval_pointers_buffer, FileClusterExtent,
@@ -40,6 +41,11 @@ pub use vhd::{
     parse_utf16_path_buffer, VirtualDiskConfig, VirtualDiskHandle, BYTES_PER_MIB,
     DEFAULT_VHD_BLOCK_SIZE_BYTES, DEFAULT_VHD_MAX_SIZE_MB, DEFAULT_VHD_MIN_SIZE_MB,
     DEFAULT_VHD_PHYSICAL_PATH_CHARS, DEFAULT_VHD_SECTOR_SIZE_BYTES,
+};
+pub use wmi::{
+    parse_wmi_object_path, Win32WmiRegistrar, WmiInvokeResult, WmiObjectPayload, WmiProviderConfig,
+    WmiProviderHandler, WmiVariantValue, DEFAULT_WMI_MAX_ARRAY_ITEMS, DEFAULT_WMI_NAMESPACE,
+    DEFAULT_WMI_PROVIDER_NAME,
 };
 
 /// NTSTATUS indicating that an operation is unavailable on the current OS/platform.
@@ -144,6 +150,61 @@ pub(crate) mod handle {
         // 3. Bounds: Returns a scalar u32 WIN32_ERROR value without slicing memory.
         // 4. Error Propagation: Returned Win32 code is immediately mapped to OuwfError by callers.
         unsafe { GetLastError() }
+    }
+
+    /// Checks whether the current thread's active impersonation token belongs to Builtin Administrators.
+    #[allow(unsafe_code)]
+    pub(crate) fn is_current_thread_token_admin() -> Result<bool, u32> {
+        use windows_sys::Win32::Security::{
+            CheckTokenMembership, CreateWellKnownSid, WinBuiltinAdministratorsSid,
+            SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+        let mut raw_token = null_mut();
+        // SAFETY:
+        // 1. Invariants: Caller holds an active impersonation context; `raw_token` is stack-allocated.
+        // 2. Thread/Token Cleanup: Opened token handle wraps immediately in `OwnedHandle` (`CloseHandle` on Drop).
+        // 3. Bounds: Writes one HANDLE into `&mut raw_token`; `openasself = 1` opens using process context.
+        // 4. Error Propagation: Zero return returns `GetLastError()` immediately.
+        let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw_token) };
+        if opened == 0 {
+            return Err(last_error());
+        }
+        let token = OwnedHandle::from_raw(raw_token)?;
+
+        let mut sid_buf = [0u8; SECURITY_MAX_SID_SIZE as usize];
+        let mut cb_sid: u32 = SECURITY_MAX_SID_SIZE;
+        // SAFETY:
+        // 1. Invariants: `sid_buf` has `SECURITY_MAX_SID_SIZE` bytes and `cb_sid` equals its capacity.
+        // 2. Thread/Token Cleanup: Pure stack SID buffer; `token` releases via `OwnedHandle`.
+        // 3. Bounds: Writes at most `SECURITY_MAX_SID_SIZE` bytes.
+        // 4. Error Propagation: Zero return reads `GetLastError()` immediately.
+        let sid_ok = unsafe {
+            CreateWellKnownSid(
+                WinBuiltinAdministratorsSid,
+                null_mut(),
+                sid_buf.as_mut_ptr().cast(),
+                &mut cb_sid,
+            )
+        };
+        if sid_ok == 0 {
+            return Err(last_error());
+        }
+
+        let mut is_member: i32 = 0;
+        // SAFETY:
+        // 1. Invariants: `token.as_raw()` is an open impersonation token; `sid_buf` contains Builtin Admins SID.
+        // 2. Thread/Token Cleanup: `token` drops unconditionally on scope exit.
+        // 3. Bounds: Writes one scalar BOOL to `&mut is_member`.
+        // 4. Error Propagation: Zero return reads `GetLastError()` immediately.
+        let checked = unsafe {
+            CheckTokenMembership(token.as_raw(), sid_buf.as_ptr().cast(), &mut is_member)
+        };
+        if checked == 0 {
+            return Err(last_error());
+        }
+        Ok(is_member != 0)
     }
 
     impl Drop for OwnedHandle {

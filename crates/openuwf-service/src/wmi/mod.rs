@@ -10,7 +10,11 @@ use std::sync::{Arc, Mutex};
 use crate::backend::WriteFilterBackend;
 use crate::lockdown::{LockdownCoordinator, PreFlightChecker};
 use openuwf_protocol::lockdown::{LockdownProfile, LockdownState};
-use openuwf_protocol::OpenUwfConfig;
+use openuwf_protocol::{OpenUwfConfig, OuwfError, ServiceConfig};
+use openuwf_win32::{
+    Win32WmiRegistrar, WmiInvokeResult, WmiObjectPayload, WmiProviderConfig, WmiProviderHandler,
+    WmiVariantValue,
+};
 
 // WMI Status Codes & HRESULTs
 pub const WBEM_S_NO_ERROR: u32 = 0;
@@ -547,4 +551,155 @@ impl OpenUwfWmiDispatcher {
             _ => Err(WBEM_E_INVALID_PARAMETER),
         }
     }
+}
+
+fn wmi_value_to_variant(val: WmiValue) -> WmiVariantValue {
+    match val {
+        WmiValue::String(s) => WmiVariantValue::String(s),
+        WmiValue::Boolean(b) => WmiVariantValue::Bool(b),
+        WmiValue::Uint32(n) => WmiVariantValue::U32(n),
+        WmiValue::Uint64(n) => WmiVariantValue::U64(n),
+        WmiValue::StringArray(items) => WmiVariantValue::StringArray(items),
+    }
+}
+
+fn variant_to_wmi_value(val: &WmiVariantValue) -> WmiValue {
+    match val {
+        WmiVariantValue::String(s) => WmiValue::String(s.clone()),
+        WmiVariantValue::Bool(b) => WmiValue::Boolean(*b),
+        WmiVariantValue::U32(n) => WmiValue::Uint32(*n),
+        WmiVariantValue::U64(n) => WmiValue::Uint64(*n),
+        WmiVariantValue::StringArray(items) => WmiValue::StringArray(items.clone()),
+    }
+}
+
+fn wmi_instance_to_payload(instance: WmiInstance) -> WmiObjectPayload {
+    match instance {
+        WmiInstance::Filter(f) => WmiObjectPayload {
+            class_name: String::from("UWF_Filter"),
+            properties: vec![
+                (String::from("Id"), WmiVariantValue::String(f.id)),
+                (
+                    String::from("CurrentEnabled"),
+                    WmiVariantValue::Bool(f.current_enabled),
+                ),
+                (
+                    String::from("NextEnabled"),
+                    WmiVariantValue::Bool(f.next_enabled),
+                ),
+                (
+                    String::from("ThawCountdown"),
+                    WmiVariantValue::U32(f.thaw_countdown),
+                ),
+            ],
+        },
+        WmiInstance::Volume(v) => WmiObjectPayload {
+            class_name: String::from("UWF_Volume"),
+            properties: vec![
+                (
+                    String::from("CurrentSession"),
+                    WmiVariantValue::Bool(v.current_session),
+                ),
+                (
+                    String::from("DriveLetter"),
+                    WmiVariantValue::String(v.drive_letter),
+                ),
+                (
+                    String::from("VolumeName"),
+                    WmiVariantValue::String(v.volume_name),
+                ),
+                (
+                    String::from("Protected"),
+                    WmiVariantValue::Bool(v.is_protected),
+                ),
+            ],
+        },
+        WmiInstance::Overlay(o) => WmiObjectPayload {
+            class_name: String::from("UWF_Overlay"),
+            properties: vec![
+                (String::from("Id"), WmiVariantValue::String(o.id)),
+                (
+                    String::from("Tier1RamUsedBytes"),
+                    WmiVariantValue::U64(o.tier1_ram_used_bytes),
+                ),
+                (
+                    String::from("Tier1RamMaxBytes"),
+                    WmiVariantValue::U64(o.tier1_ram_max_bytes),
+                ),
+                (
+                    String::from("Tier2DiskUsedBytes"),
+                    WmiVariantValue::U64(o.tier2_disk_used_bytes),
+                ),
+                (
+                    String::from("Tier2DiskMaxBytes"),
+                    WmiVariantValue::U64(o.tier2_disk_max_bytes),
+                ),
+                (
+                    String::from("WarningThresholdPercent"),
+                    WmiVariantValue::U32(o.warning_threshold_percent),
+                ),
+                (
+                    String::from("CriticalRebootThresholdPercent"),
+                    WmiVariantValue::U32(o.critical_reboot_threshold_percent),
+                ),
+            ],
+        },
+        WmiInstance::Lockdown(l) => WmiObjectPayload {
+            class_name: String::from("OpenUWF_Lockdown"),
+            properties: vec![
+                (String::from("Id"), WmiVariantValue::String(l.id)),
+                (String::from("State"), WmiVariantValue::String(l.state)),
+                (
+                    String::from("ActiveProfile"),
+                    WmiVariantValue::String(l.active_profile),
+                ),
+                (
+                    String::from("SecondsRemaining"),
+                    WmiVariantValue::U32(l.seconds_remaining),
+                ),
+            ],
+        },
+    }
+}
+
+impl WmiProviderHandler for OpenUwfWmiDispatcher {
+    fn enumerate_instances(&self, class_name: &str) -> Result<Vec<WmiObjectPayload>, u32> {
+        let instances = OpenUwfWmiDispatcher::enumerate_instances(self, class_name)?;
+        Ok(instances.into_iter().map(wmi_instance_to_payload).collect())
+    }
+
+    fn get_instance(&self, class_name: &str, object_key: &str) -> Result<WmiObjectPayload, u32> {
+        let inst = OpenUwfWmiDispatcher::get_instance(self, class_name, object_key)?;
+        Ok(wmi_instance_to_payload(inst))
+    }
+
+    fn execute_method(
+        &self,
+        class_name: &str,
+        method_name: &str,
+        params: &[(String, WmiVariantValue)],
+    ) -> Result<WmiInvokeResult, u32> {
+        let mut map = HashMap::with_capacity(params.len());
+        for (k, v) in params {
+            map.insert(k.clone(), variant_to_wmi_value(v));
+        }
+        let result = OpenUwfWmiDispatcher::execute_method(self, class_name, method_name, &map)?;
+        Ok(WmiInvokeResult {
+            return_value: result.return_value,
+            out_params: result
+                .out_params
+                .into_iter()
+                .map(|(k, v)| (k, wmi_value_to_variant(v)))
+                .collect(),
+        })
+    }
+}
+
+/// Registers `OpenUwfWmiDispatcher` with Windows WMI via `IWbemDecoupledRegistrar`.
+pub fn register_win32_provider(
+    dispatcher: Arc<OpenUwfWmiDispatcher>,
+    service: &ServiceConfig,
+) -> Result<Win32WmiRegistrar, OuwfError> {
+    let cfg = WmiProviderConfig::from_service_config(service)?;
+    Win32WmiRegistrar::register(&cfg, dispatcher)
 }

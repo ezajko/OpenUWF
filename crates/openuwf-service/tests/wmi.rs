@@ -538,3 +538,53 @@ fn test_wmi_remaining_instances_and_invalid_threshold() {
         .execute_method("UWF_Overlay", "SetWarningThreshold", &params)
         .is_err());
 }
+
+#[test]
+fn test_wmi_com_provider_handler_adapter_and_registration_contract() {
+    use openuwf_win32::{WmiProviderHandler, WmiVariantValue, STATUS_NOT_SUPPORTED};
+
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let coord = Arc::new(Mutex::new(create_test_coordinator()));
+    let wmi =
+        Arc::new(OpenUwfWmiDispatcher::new(backend, OpenUwfConfig::default()).with_lockdown(coord));
+    let handler: Arc<dyn WmiProviderHandler> = wmi.clone();
+
+    let filter_objs = handler.enumerate_instances("UWF_Filter").unwrap();
+    assert_eq!(filter_objs.len(), 1);
+    assert_eq!(filter_objs[0].class_name, "UWF_Filter");
+
+    let vol_obj = handler
+        .get_instance("UWF_Volume", r#"CurrentSession=true,DriveLetter="C:""#)
+        .unwrap();
+    assert_eq!(vol_obj.class_name, "UWF_Volume");
+
+    let res = handler
+        .execute_method(
+            "UWF_Overlay",
+            "SetWarningThreshold",
+            &[(String::from("Percentage"), WmiVariantValue::U32(85))],
+        )
+        .unwrap();
+    assert_eq!(res.return_value, WBEM_S_NO_ERROR);
+
+    let overlay_obj = handler.get_instance("UWF_Overlay", "UWF_Overlay").unwrap();
+    assert!(overlay_obj
+        .properties
+        .iter()
+        .any(|(k, v)| k == "WarningThresholdPercent" && *v == WmiVariantValue::U32(85)));
+
+    #[cfg(not(windows))]
+    {
+        let reg_err = openuwf_service::wmi::register_win32_provider(
+            wmi,
+            &openuwf_protocol::ServiceConfig::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            reg_err,
+            openuwf_protocol::OuwfError::IoctlFailed {
+                status: STATUS_NOT_SUPPORTED,
+            }
+        );
+    }
+}

@@ -407,10 +407,7 @@ mod win32_impl {
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
-    use windows_sys::Win32::Security::{
-        CheckTokenMembership, CreateWellKnownSid, RevertToSelf, WinBuiltinAdministratorsSid,
-        PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
-    };
+    use windows_sys::Win32::Security::{RevertToSelf, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::{
         FlushFileBuffers, ReadFile, WriteFile, PIPE_ACCESS_DUPLEX,
     };
@@ -418,10 +415,9 @@ mod win32_impl {
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ImpersonateNamedPipeClient,
         WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
     use super::{NamedPipeClientConfig, NamedPipeServerConfig};
-    use crate::handle::{last_error, open_file_raw, OwnedHandle};
+    use crate::handle::{is_current_thread_token_admin, last_error, open_file_raw, OwnedHandle};
     use crate::win32_error_to_ouwf;
 
     struct LocalSecurityDescriptor(PSECURITY_DESCRIPTOR);
@@ -552,52 +548,7 @@ mod win32_impl {
             return Err(win32_error_to_ouwf(last_error()));
         }
         let _revert_guard = ImpersonationGuard;
-
-        let mut raw_token = null_mut();
-        // SAFETY:
-        // 1. Invariants: Current thread is impersonating client; `raw_token` is initialized stack storage.
-        // 2. Thread/Token Cleanup: Opened token wraps into `OwnedHandle`; `_revert_guard` reverts impersonation on scope exit.
-        // 3. Bounds: Writes one HANDLE into `&mut raw_token`; `openasself = 1` opens token under service context.
-        // 4. Error Propagation: Zero return immediately maps `GetLastError()` into `OuwfError`.
-        let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw_token) };
-        if opened == 0 {
-            return Err(win32_error_to_ouwf(last_error()));
-        }
-        let token = OwnedHandle::from_raw(raw_token).map_err(win32_error_to_ouwf)?;
-
-        let mut sid_buf = [0u8; SECURITY_MAX_SID_SIZE as usize];
-        let mut cb_sid: u32 = SECURITY_MAX_SID_SIZE;
-        // SAFETY:
-        // 1. Invariants: `sid_buf` is sized `SECURITY_MAX_SID_SIZE` with `cb_sid` initialized to exact capacity.
-        // 2. Thread/Token Cleanup: Pure stack SID buffer; `token` and `_revert_guard` clean up on return.
-        // 3. Bounds: Writes at most `SECURITY_MAX_SID_SIZE` bytes into `sid_buf`.
-        // 4. Error Propagation: Zero return immediately maps `GetLastError()` into `OuwfError`.
-        let sid_ok = unsafe {
-            CreateWellKnownSid(
-                WinBuiltinAdministratorsSid,
-                null_mut(),
-                sid_buf.as_mut_ptr().cast(),
-                &mut cb_sid,
-            )
-        };
-        if sid_ok == 0 {
-            return Err(win32_error_to_ouwf(last_error()));
-        }
-
-        let mut is_member: i32 = 0;
-        // SAFETY:
-        // 1. Invariants: `token.as_raw()` is a live impersonation token; `sid_buf` holds valid Administrators SID.
-        // 2. Thread/Token Cleanup: `_revert_guard` (`RevertToSelf`) and `token` (`CloseHandle`) drop on return.
-        // 3. Bounds: Writes one scalar `BOOL` into `&mut is_member`.
-        // 4. Error Propagation: Zero return immediately maps `GetLastError()` into `OuwfError`.
-        let checked = unsafe {
-            CheckTokenMembership(token.as_raw(), sid_buf.as_ptr().cast(), &mut is_member)
-        };
-        if checked == 0 {
-            return Err(win32_error_to_ouwf(last_error()));
-        }
-
-        Ok(is_member != 0)
+        is_current_thread_token_admin().map_err(win32_error_to_ouwf)
     }
 
     #[allow(unsafe_code)]

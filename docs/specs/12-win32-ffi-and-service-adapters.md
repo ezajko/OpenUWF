@@ -197,3 +197,20 @@ Target `openuwf-win32` modules for `A-16b` Windows CI completion:
    - `attach`: returns `Ok(Vec::new())` if disabled; opens `.vhdx`, invokes `attach`, and resolves physical host extents via `Win32ThawSpaceManager::query_file_lba_extents` (`FSCTL_GET_RETRIEVAL_POINTERS`).
    - `detach`: returns `Ok(())` if disabled; opens `.vhdx` and invokes `detach`.
    - `status`: returns `Disabled` if disabled, `Unprovisioned` if `.vhdx` does not exist on disk, `Attached` on Windows when `VirtualDiskHandle::open` + `physical_path` succeeds, and `Detached` otherwise.
+
+### 6.4 `A-16b.4` Contract: `wmi.rs` (`IWbemDecoupledRegistrar` COM Provider Bridge)
+
+1. **Additional `windows-sys 0.61.2` Features (`crates/openuwf-win32/Cargo.toml`):**
+   - Enable `Win32_System_Com`, `Win32_System_Ole`, `Win32_System_Variant`, and `Win32_System_Wmi`.
+   - Extract shared `handle::is_current_thread_token_admin() -> Result<bool, u32>` so both `pipe.rs` and `wmi.rs` (`CoImpersonateClient` + `CoRevertToSelf` guard) share one `OpenThreadToken` + `CreateWellKnownSid(WinBuiltinAdministratorsSid)` + `CheckTokenMembership` implementation.
+2. **Named Constants, Config & Safe Data Bridge (`crates/openuwf-win32/src/wmi.rs`):**
+   - `DEFAULT_WMI_NAMESPACE = r"root\openuwf"`, `DEFAULT_WMI_PROVIDER_NAME = "OpenUwfWmiProvider"`, `DEFAULT_WMI_MAX_ARRAY_ITEMS = 4096`.
+   - `WmiProviderConfig { namespace, provider_name, max_array_items }`: `Default`, `from_service_config(&ServiceConfig)`, `validate()`.
+   - `WmiVariantValue` (`String`, `Bool`, `U32`, `U64`, `StringArray`), `WmiObjectPayload { class_name, properties }`, `WmiInvokeResult { return_value, out_params }`, and safe `WmiProviderHandler` trait (`enumerate_instances`, `get_instance`, `execute_method`).
+   - Pure cross-platform WMI object-path parser `parse_wmi_object_path(path: &str) -> Result<(String, String), OuwfError>` stripping optional `\\host\namespace:` prefixes, parsing `Class`, `Class=@`, `Class.Id="Singleton"`, and composite keys (`Class.CurrentSession=true,DriveLetter="C:"`).
+3. **COM VTables, Lifetime & Security (`Win32WmiRegistrar`):**
+   - Uses verified Windows SDK IIDs (`IID_IWbemDecoupledRegistrar = 1005cbcf-e64f-4646-bcd3-3a089d8a84b4`, `IID_IWbemProviderInit = 1be41572-91dd-11d1-aeb2-00c04fb68820`, `IID_IWbemProviderInitSink = 1be41571-91dd-11d1-aeb2-00c04fb68820`, `IID_IWbemServices = 9556dc99-828c-11cf-a37e-00aa003240c7`, `IID_IWbemObjectSink = 7c857801-7381-11cf-884d-00aa004b2e24`, `IID_IWbemClassObject = dc12a681-737f-11cf-884d-00aa004b2e24`) and SDK `#[repr(C)]` vtables matching `wbemcli.h` / `wbemprov.h`.
+   - `Win32WmiRegistrar::register(&cfg, handler)`: initializes MTA COM (`CoInitializeEx(COINIT_MULTITHREADED)` with RAII `CoUninitialize` guard only when `S_OK`/`S_FALSE`), instantiates `WbemDecoupledRegistrar` via `CoCreateInstance(..., CLSCTX_INPROC_SERVER, ...)`, registers `"OpenUwfWmiProvider"` under `cfg.namespace`, handles `IWbemProviderInit::Initialize` (`pInitSink->SetStatus(WBEM_S_INITIALIZED, 0)`), dispatches `CreateInstanceEnumAsync`, `GetObjectAsync`, and `ExecMethodAsync` inside `std::panic::catch_unwind` boundaries (preventing UB unwinds across COM), enforces `CoImpersonateClient()` + RAII `CoRevertToSelf()` + `WinBuiltinAdministratorsSid` on `ExecMethodAsync`, and calls `UnRegister()` + releases interfaces on `Drop` / `unregister()`.
+   - Returns `Err(OuwfError::IoctlFailed { status: STATUS_NOT_SUPPORTED })` on non-Windows.
+4. **Safe Service Adapter (`crates/openuwf-service/src/wmi/mod.rs`, `#![forbid(unsafe_code)]`):**
+   - `impl openuwf_win32::WmiProviderHandler for OpenUwfWmiDispatcher` converts `WmiInstance`, `WmiValue`, and `WmiMethodResult` cleanly, and `register_win32_provider(dispatcher, service_cfg)` delegates registration to `Win32WmiRegistrar`.
