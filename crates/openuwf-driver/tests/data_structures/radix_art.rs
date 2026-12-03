@@ -297,13 +297,16 @@ fn test_arctic_concurrent_readers_during_node_freezing() {
     }
 
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let start_barrier = Arc::new(std::sync::Barrier::new(5));
     let mut reader_handles = Vec::new();
     for _thread_id in 0..4 {
         let tree_clone = Arc::clone(&tree);
         let stop_clone = Arc::clone(&stop_flag);
+        let barrier_clone = Arc::clone(&start_barrier);
         reader_handles.push(thread::spawn(move || {
+            barrier_clone.wait();
             let mut reads = 0;
-            while !stop_clone.load(Ordering::Relaxed) {
+            while !stop_clone.load(Ordering::Relaxed) || reads <= 10 {
                 let target_key = (reads % 20) as u64;
                 if let Ok(Some(slot)) = tree_clone.get(target_key) {
                     let byte = slot.ram_data().unwrap()[0];
@@ -316,7 +319,9 @@ fn test_arctic_concurrent_readers_during_node_freezing() {
     }
 
     let tree_writer = Arc::clone(&tree);
+    let writer_barrier = Arc::clone(&start_barrier);
     let writer_handle = thread::spawn(move || {
+        writer_barrier.wait();
         for i in 20..100u64 {
             let mut data = [0u8; BLOCK_SIZE];
             data[0] = (i + 1) as u8;
