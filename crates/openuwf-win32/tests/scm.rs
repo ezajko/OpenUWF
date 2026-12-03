@@ -9,10 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openuwf_protocol::{ConfigError, OuwfError};
+#[cfg(not(windows))]
+use openuwf_win32::STATUS_NOT_SUPPORTED;
 use openuwf_win32::{
     is_stop_console_ctrl_event, run_windows_service, wait_for_stop_signal, ConsoleCtrlHookGuard,
     ScmServiceConfig, DEFAULT_SCM_START_WAIT_HINT_MS, DEFAULT_SCM_STOP_WAIT_HINT_MS,
-    DEFAULT_SERVICE_NAME, DEFAULT_SHUTDOWN_POLL_MS, STATUS_NOT_SUPPORTED,
+    DEFAULT_SERVICE_NAME, DEFAULT_SHUTDOWN_POLL_MS,
 };
 
 #[test]

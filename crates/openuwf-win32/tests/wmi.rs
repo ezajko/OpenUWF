@@ -7,10 +7,12 @@
 use std::sync::Arc;
 
 use openuwf_protocol::{ConfigError, OuwfError, ProtocolError, ServiceConfig};
+#[cfg(not(windows))]
+use openuwf_win32::STATUS_NOT_SUPPORTED;
 use openuwf_win32::{
     parse_wmi_object_path, Win32WmiRegistrar, WmiInvokeResult, WmiObjectPayload, WmiProviderConfig,
     WmiProviderHandler, WmiVariantValue, DEFAULT_WMI_MAX_ARRAY_ITEMS, DEFAULT_WMI_NAMESPACE,
-    DEFAULT_WMI_PROVIDER_NAME, STATUS_NOT_SUPPORTED,
+    DEFAULT_WMI_PROVIDER_NAME,
 };
 
 struct NoopWmiHandler;

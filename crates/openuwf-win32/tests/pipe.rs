@@ -5,12 +5,13 @@
 #![forbid(unsafe_code)]
 
 use openuwf_protocol::{ConfigError, OuwfError, ServiceConfig};
+#[cfg(not(windows))]
+use openuwf_win32::STATUS_NOT_SUPPORTED;
 use openuwf_win32::{
     NamedPipeClientConfig, NamedPipeServerConfig, Win32NamedPipeClient, Win32NamedPipeListener,
     DEFAULT_ADMIN_PIPE_PATH, DEFAULT_ADMIN_PIPE_SDDL, DEFAULT_PIPE_BUFFER_BYTES,
     DEFAULT_PIPE_CONNECT_RETRY_MS, DEFAULT_PIPE_MAX_INSTANCES, DEFAULT_PIPE_TIMEOUT_MS,
     DEFAULT_TELEMETRY_PIPE_PATH, DEFAULT_TELEMETRY_PIPE_SDDL, MAX_PIPE_INSTANCES,
-    STATUS_NOT_SUPPORTED,
 };
 
 #[test]

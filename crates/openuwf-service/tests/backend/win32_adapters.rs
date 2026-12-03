@@ -12,7 +12,9 @@ use openuwf_service::{
     DriverIoctlTransport, MockWriteFilterBackend, OpenUwfService, OverlayWatchdog,
     ThawSpaceManager, ThawSpaceState, Win32DriverIoctlTransport, Win32ThawSpaceManager,
 };
-use openuwf_win32::{RetrievalPointersConfig, STATUS_NOT_SUPPORTED};
+use openuwf_win32::RetrievalPointersConfig;
+#[cfg(not(windows))]
+use openuwf_win32::STATUS_NOT_SUPPORTED;
 
 #[test]
 fn test_win32_driver_transport_validates_device_path_upfront() {

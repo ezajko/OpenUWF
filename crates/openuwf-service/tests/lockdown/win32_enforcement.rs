@@ -5,11 +5,13 @@
 #![forbid(unsafe_code)]
 
 use openuwf_protocol::lockdown::{NetworkPolicy, TrafficFilterMode, UpdatePolicy};
+#[cfg(not(windows))]
 use openuwf_protocol::OuwfError;
 use openuwf_service::lockdown::{
     NetworkContainmentEngine, PnpPeripheralControlEngine, ProcessSentinel, UpdateContainmentEngine,
     WfpNetworkContainmentEngine, Win32DesktopShellEngine, WindowsUpdateController,
 };
+#[cfg(not(windows))]
 use openuwf_win32::{DEFAULT_DISPLAY_AFFINITY_EXCLUDE_CAPTURE, STATUS_NOT_SUPPORTED};
 
 #[test]

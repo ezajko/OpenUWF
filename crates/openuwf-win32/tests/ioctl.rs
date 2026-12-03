@@ -5,11 +5,13 @@
 #![forbid(unsafe_code)]
 
 use openuwf_protocol::{ConfigError, OuwfError, ProtocolError};
+#[cfg(not(windows))]
+use openuwf_win32::STATUS_NOT_SUPPORTED;
 use openuwf_win32::{
     cluster_extents_to_lba_extents, parse_retrieval_pointers_buffer, FileClusterExtent,
     FileLbaExtent, FsctlRetrievalPointers, IoctlDeviceConfig, RetrievalPointersConfig,
     Win32DeviceHandle, DEFAULT_DEVICE_PATH, DEFAULT_MAX_IOCTL_IN_BYTES,
-    DEFAULT_MAX_IOCTL_OUT_BYTES, DEFAULT_RETRIEVAL_MAX_EXTENTS, STATUS_NOT_SUPPORTED,
+    DEFAULT_MAX_IOCTL_OUT_BYTES, DEFAULT_RETRIEVAL_MAX_EXTENTS,
 };
 
 fn build_retrieval_pointers_blob(starting_vcn: i64, pairs: &[(i64, i64)]) -> Vec<u8> {

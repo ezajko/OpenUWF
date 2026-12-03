@@ -5,10 +5,12 @@
 #![forbid(unsafe_code)]
 
 use openuwf_protocol::{ConfigError, OuwfError, ProtocolError, ThawSpaceConfig};
+#[cfg(not(windows))]
+use openuwf_win32::STATUS_NOT_SUPPORTED;
 use openuwf_win32::{
     map_win32_error_to_ntstatus, parse_utf16_path_buffer, VirtualDiskConfig, VirtualDiskHandle,
     DEFAULT_VHD_BLOCK_SIZE_BYTES, DEFAULT_VHD_MAX_SIZE_MB, DEFAULT_VHD_MIN_SIZE_MB,
-    DEFAULT_VHD_PHYSICAL_PATH_CHARS, DEFAULT_VHD_SECTOR_SIZE_BYTES, STATUS_NOT_SUPPORTED,
+    DEFAULT_VHD_PHYSICAL_PATH_CHARS, DEFAULT_VHD_SECTOR_SIZE_BYTES,
 };
 
 #[test]

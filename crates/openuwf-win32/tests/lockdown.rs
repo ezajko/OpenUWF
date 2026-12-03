@@ -8,6 +8,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use openuwf_protocol::{ConfigError, OuwfError};
+#[cfg(not(windows))]
+use openuwf_win32::STATUS_NOT_SUPPORTED;
 use openuwf_win32::{
     clear_win32_clipboard, delete_hklm_value, detect_hypervisor_cpuid,
     enforce_internal_single_display, parse_cpuid_hypervisor_leaf, set_hklm_dword_value,
@@ -15,8 +17,7 @@ use openuwf_win32::{
     should_suppress_ll_keystroke, terminate_process_by_pid, LowLevelKeyboardHookGuard,
     WfpFilterAction, WfpFilterSpec, WfpSessionHandle, DEFAULT_DISPLAY_AFFINITY_EXCLUDE_CAPTURE,
     DEFAULT_DISPLAY_AFFINITY_MONITOR, DEFAULT_DISPLAY_AFFINITY_NONE, DEFAULT_TERMINATION_EXIT_CODE,
-    DEFAULT_WFP_FILTER_WEIGHT, DEFAULT_WFP_SESSION_NAME, STATUS_NOT_SUPPORTED, SYSTEM_IDLE_PID,
-    SYSTEM_KERNEL_PID,
+    DEFAULT_WFP_FILTER_WEIGHT, DEFAULT_WFP_SESSION_NAME, SYSTEM_IDLE_PID, SYSTEM_KERNEL_PID,
 };
 
 #[test]

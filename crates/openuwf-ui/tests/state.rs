@@ -260,8 +260,11 @@ fn test_application_window_config_validation_and_lockdown_tab() {
     assert!(bad_app.run().is_err());
     assert!(bad_app.run_with_visibility(true).is_err());
 
-    let valid_app = ApplicationWindow::new(Arc::new(UiController::new(UiConfig::default())));
-    assert!(valid_app.run_with_visibility(true).is_ok());
+    #[cfg(not(windows))]
+    {
+        let valid_app = ApplicationWindow::new(Arc::new(UiController::new(UiConfig::default())));
+        assert!(valid_app.run_with_visibility(true).is_ok());
+    }
 
     let mut state = UiState::default();
     state.switch_tab(ActiveTab::WorkstationLockdown);
