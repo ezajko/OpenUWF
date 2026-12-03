@@ -249,3 +249,19 @@ Target `openuwf-win32` modules for `A-16b` Windows CI completion:
    - `WindowsUpdateController::enforce_live_update_containment` & `restore_live_update_containment` (`update.rs`).
    - `Win32DesktopShellEngine::enforce_live_clipboard_clear` & `apply_window_display_affinity` (`desktop.rs`).
    - `ApplicationWindow` (`openuwf-ui/src/window.rs`) invokes `openuwf_win32::set_window_display_affinity(hwnd.ptr() as usize, DEFAULT_DISPLAY_AFFINITY_EXCLUDE_CAPTURE)` on `#[cfg(windows)]` `wm_create` when capture exclusion is active.
+
+### 6.6 `A-16b.6` Contract: `scm.rs` (`windows-service` SCM Dispatcher & Console Control Handler)
+
+1. **Dependency & Safety Isolation (`crates/openuwf-win32/Cargo.toml`, `crates/openuwf-service/Cargo.toml`):**
+   - Move `[target.'cfg(windows)'.dependencies] windows-service = "0.8"` from `openuwf-service` into `openuwf-win32`, and enable `Win32_System_Console` on `windows-sys = "0.61.2"` inside `openuwf-win32`.
+   - `define_windows_service!` expansion (which emits an internal `unsafe` block inside `windows-service`) and `SetConsoleCtrlHandler` FFI live strictly in `crates/openuwf-win32/src/scm.rs` (`#![deny(unsafe_code)]`), keeping `crates/openuwf-service/src/main.rs` on `#![forbid(unsafe_code)]`.
+2. **Constants & Configuration (`crates/openuwf-win32/src/scm.rs`):**
+   - `DEFAULT_SERVICE_NAME = "OpenUWF"`, `DEFAULT_SCM_START_WAIT_HINT_MS = 5_000`, `DEFAULT_SCM_STOP_WAIT_HINT_MS = 10_000`, `DEFAULT_SHUTDOWN_POLL_MS = 100`.
+   - `ScmServiceConfig { service_name, start_wait_hint_ms, stop_wait_hint_ms, shutdown_poll_ms }`: `Default` and `validate()` (requiring non-empty NUL-free `service_name`, `wait_hint_ms` fitting in `u32`, and non-zero `shutdown_poll_ms`).
+3. **Console Control Guard, Stop Waiter & SCM Lifecycle:**
+   - `is_stop_console_ctrl_event(ctrl_type: u32) -> bool`: pure classifier returning `true` for `CTRL_C_EVENT (0)`, `CTRL_BREAK_EVENT (1)`, `CTRL_CLOSE_EVENT (2)`, and `CTRL_SHUTDOWN_EVENT (6)`.
+   - `ConsoleCtrlHookGuard::install(stop_signal: Arc<AtomicBool>)` registers `SetConsoleCtrlHandler(..., 1)` on Windows, sets `stop_signal` on control events, and uninstalls cleanly (`SetConsoleCtrlHandler(..., 0)`) on `Drop`; returns `Err(STATUS_NOT_SUPPORTED)` on non-Windows.
+   - `wait_for_stop_signal(stop_signal: &AtomicBool, poll_interval: Duration)` blocks deterministically until `stop_signal` becomes `true`.
+   - `run_windows_service(&cfg, stop_signal, runner)` validates `cfg`, invokes `windows_service::service_dispatcher::start`, reports `StartPending -> Running -> StopPending -> Stopped` with `ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN`, sets `stop_signal` on `Stop` / `Shutdown`, and returns `Err(STATUS_NOT_SUPPORTED)` on non-Windows.
+4. **Session 0 Entrypoint (`crates/openuwf-service/src/main.rs`, `#![forbid(unsafe_code)]`):**
+   - Spawns telemetry loops (`service.spawn_telemetry_loops()`), delegates interactive console runs to `ConsoleCtrlHookGuard` + `wait_for_stop_signal` and Windows SCM runs to `run_windows_service`, then stops and joins worker threads cleanly.

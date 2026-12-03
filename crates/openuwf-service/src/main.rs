@@ -87,20 +87,39 @@ fn main() {
         }
     );
 
+    let handles = service.spawn_telemetry_loops();
+    let poll_interval = std::time::Duration::from_millis(openuwf_win32::DEFAULT_SHUTDOWN_POLL_MS);
+
     if args.console {
         println!("[INFO] Service running. Press Ctrl+C to terminate.");
-        std::thread::park();
+        #[cfg(windows)]
+        let _ctrl_guard = openuwf_win32::ConsoleCtrlHookGuard::install(service.stop_signal.clone());
+        openuwf_win32::wait_for_stop_signal(&service.stop_signal, poll_interval);
     } else {
         #[cfg(windows)]
         {
-            // Windows Service Control Manager dispatcher binding
+            let scm_cfg = openuwf_win32::ScmServiceConfig::default();
+            if let Err(err) = openuwf_win32::run_windows_service(
+                &scm_cfg,
+                service.stop_signal.clone(),
+                move |stop| {
+                    openuwf_win32::wait_for_stop_signal(&stop, poll_interval);
+                    Ok(())
+                },
+            ) {
+                eprintln!("[ERROR] Windows SCM dispatcher failed: {err}");
+                service.stop();
+            }
         }
         #[cfg(not(windows))]
         {
             println!("[WARN] SCM mode requires Windows. Falling back to console mode.");
-            std::thread::park();
+            openuwf_win32::wait_for_stop_signal(&service.stop_signal, poll_interval);
         }
     }
 
     service.stop();
+    for handle in handles {
+        let _ = handle.join();
+    }
 }

@@ -15,6 +15,7 @@ pub mod ioctl;
 pub mod lockdown;
 pub mod pipe;
 pub mod power;
+pub mod scm;
 pub mod vhd;
 pub mod wmi;
 
@@ -48,6 +49,11 @@ pub use power::{
     DEFAULT_SHUTDOWN_TIMEOUT_SECS, ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
     ES_SYSTEM_REQUIRED, ES_USER_PRESENT, MAX_SHUTDOWN_MESSAGE_CHARS, MAX_SHUTDOWN_TIMEOUT_SECS,
     SHUTDOWN_REASON_PLANNED_APPLICATION_MAINTENANCE,
+};
+pub use scm::{
+    is_stop_console_ctrl_event, run_windows_service, wait_for_stop_signal, ConsoleCtrlHookGuard,
+    ScmServiceConfig, DEFAULT_SCM_START_WAIT_HINT_MS, DEFAULT_SCM_STOP_WAIT_HINT_MS,
+    DEFAULT_SERVICE_NAME, DEFAULT_SHUTDOWN_POLL_MS,
 };
 pub use vhd::{
     parse_utf16_path_buffer, VirtualDiskConfig, VirtualDiskHandle, BYTES_PER_MIB,

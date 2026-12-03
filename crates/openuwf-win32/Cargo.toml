@@ -11,6 +11,7 @@ description = "Audited Win32, COM, WFP, SetupAPI, SCM, and IOCTL FFI isolation s
 openuwf-protocol = { path = "../openuwf-protocol" }
 
 [target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
@@ -21,6 +22,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Storage_FileSystem",
     "Win32_Storage_Vhd",
     "Win32_System_Com",
+    "Win32_System_Console",
     "Win32_System_DataExchange",
     "Win32_System_IO",
     "Win32_System_Ioctl",

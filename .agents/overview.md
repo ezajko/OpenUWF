@@ -398,6 +398,19 @@
 - **Verification Scope:** `openuwf-win32` passes `cargo clippy --no-deps --all-targets -- -D warnings` with zero warnings, and all `371` host tests (`304` user-mode + `67` driver) pass on Linux; `#[cfg(windows)]` OS calls await `windows-build` CI / Windows VM verification.
 - **Citations:** Microsoft Docs (`FwpmEngineOpen0`, `CM_Disable_DevNode`, `SetDisplayConfig`, `TerminateProcess`, `ChangeServiceConfigW`, `RegSetValueExW`, `SetWindowsHookExW`, `SetWindowDisplayAffinity`); `docs/specs/09-workstation-lockdown-framework.md`; `docs/specs/12-win32-ffi-and-service-adapters.md` §6.5.
 
+---
+
+## ADR-028: Isolated Win32 SCM Dispatcher & Console Control Bridge (`A-16b.6`)
+
+- **Date:** 2026-12-03
+- **Status:** Accepted
+- **Context:** `crates/openuwf-service/src/main.rs` enforces `#![forbid(unsafe_code)]`, whereas `windows-service::define_windows_service!` expands internally to `unsafe` FFI wrapper parsing (`parse_service_arguments`), and console shutdown (`--console`) requires Win32 `SetConsoleCtrlHandler` on Windows.
+- **Decision:** Move the `windows-service` Windows dependency into `crates/openuwf-win32` (`#![deny(unsafe_code)]`), implement `scm.rs` (`ScmServiceConfig`, `run_windows_service`, `ConsoleCtrlHookGuard`, `wait_for_stop_signal`, `is_stop_console_ctrl_event`), and wire `openuwf-service/src/main.rs` exclusively to safe `openuwf_win32::scm` primitives.
+- **Consequences:**
+  - `openuwf-service` preserves `#![forbid(unsafe_code)]` with zero `unsafe` macro leakage.
+  - Console `--console` mode installs an RAII `ConsoleCtrlHookGuard` (supporting `CTRL_C_EVENT`, `CTRL_BREAK_EVENT`, `CTRL_CLOSE_EVENT`, `CTRL_SHUTDOWN_EVENT`) while Windows SCM mode dispatches `StartPending` -> `Running` -> `StopPending` -> `Stopped` transitions deterministically with explicit `ServiceExitCode` reporting.
+- **Citations:** `windows-service 0.8` (`define_windows_service!`, `service_dispatcher`, `service_control_handler`, `ServiceStatus`); Microsoft Docs (`SetConsoleCtrlHandler`, `HandlerRoutine`); `docs/specs/12-win32-ffi-and-service-adapters.md` §6.6.
+
 
 
 
