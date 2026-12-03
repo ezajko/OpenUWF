@@ -7,10 +7,10 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use openuwf_protocol::{OpenUwfConfig, OuwfError, OverlayConfig, WatchdogConfig};
+use openuwf_protocol::{OpenUwfConfig, OuwfError, OverlayConfig, ThawSpaceConfig, WatchdogConfig};
 use openuwf_service::{
     DriverIoctlTransport, MockWriteFilterBackend, OpenUwfService, OverlayWatchdog,
-    Win32DriverIoctlTransport, Win32ThawSpaceManager,
+    ThawSpaceManager, ThawSpaceState, Win32DriverIoctlTransport, Win32ThawSpaceManager,
 };
 use openuwf_win32::{RetrievalPointersConfig, STATUS_NOT_SUPPORTED};
 
@@ -87,6 +87,51 @@ fn test_win32_thaw_space_query_file_lba_extents_contract() {
         .unwrap_err();
         assert_eq!(
             err,
+            OuwfError::IoctlFailed {
+                status: STATUS_NOT_SUPPORTED,
+            }
+        );
+    }
+}
+
+#[test]
+fn test_win32_thaw_space_manager_lifecycle_contracts() {
+    let mgr = Win32ThawSpaceManager;
+    let disabled = ThawSpaceConfig::default();
+    assert!(mgr.provision(&disabled).is_ok());
+    assert!(mgr.attach(&disabled).unwrap().is_empty());
+    assert!(mgr.detach(&disabled).is_ok());
+    assert_eq!(mgr.status(&disabled).unwrap(), ThawSpaceState::Disabled);
+
+    let unique_path = std::env::temp_dir()
+        .join(format!("openuwf_missing_{}.vhdx", std::process::id()))
+        .to_string_lossy()
+        .into_owned();
+    let enabled = ThawSpaceConfig {
+        enabled: true,
+        drive_letter: 'T',
+        vhdx_path: unique_path,
+        size_mb: 128,
+        auto_mount: true,
+    };
+    assert_eq!(mgr.status(&enabled).unwrap(), ThawSpaceState::Unprovisioned);
+
+    #[cfg(not(windows))]
+    {
+        assert_eq!(
+            mgr.provision(&enabled).unwrap_err(),
+            OuwfError::IoctlFailed {
+                status: STATUS_NOT_SUPPORTED,
+            }
+        );
+        assert_eq!(
+            mgr.attach(&enabled).unwrap_err(),
+            OuwfError::IoctlFailed {
+                status: STATUS_NOT_SUPPORTED,
+            }
+        );
+        assert_eq!(
+            mgr.detach(&enabled).unwrap_err(),
             OuwfError::IoctlFailed {
                 status: STATUS_NOT_SUPPORTED,
             }

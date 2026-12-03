@@ -155,24 +155,98 @@ impl Win32ThawSpaceManager {
 }
 
 impl ThawSpaceManager for Win32ThawSpaceManager {
-    fn provision(&self, _cfg: &ThawSpaceConfig) -> Result<(), OuwfError> {
-        Err(OuwfError::IoctlFailed { status: 0xC00000BB })
+    fn provision(&self, cfg: &ThawSpaceConfig) -> Result<(), OuwfError> {
+        cfg.validate()?;
+        if !cfg.enabled {
+            return Ok(());
+        }
+        let vcfg = openuwf_win32::VirtualDiskConfig::from_thaw_space(cfg)?;
+        #[cfg(windows)]
+        {
+            if let Some(parent) = std::path::Path::new(&vcfg.vhdx_path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        OuwfError::IpcTransport(format!(
+                            "Failed creating ThawSpace directory '{}': {e}",
+                            parent.display()
+                        ))
+                    })?;
+                }
+            }
+            if std::path::Path::new(&vcfg.vhdx_path).exists() {
+                let _ = openuwf_win32::VirtualDiskHandle::open(&vcfg)?;
+                return Ok(());
+            }
+            match openuwf_win32::VirtualDiskHandle::create_fixed(&vcfg) {
+                Ok(_) => Ok(()),
+                Err(OuwfError::IoctlFailed {
+                    status: 0xC000_0035,
+                }) => {
+                    let _ = openuwf_win32::VirtualDiskHandle::open(&vcfg)?;
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = openuwf_win32::VirtualDiskHandle::create_fixed(&vcfg)?;
+            Ok(())
+        }
     }
 
-    fn attach(&self, _cfg: &ThawSpaceConfig) -> Result<Vec<ThawSpaceExtent>, OuwfError> {
-        Err(OuwfError::IoctlFailed { status: 0xC00000BB })
+    fn attach(&self, cfg: &ThawSpaceConfig) -> Result<Vec<ThawSpaceExtent>, OuwfError> {
+        cfg.validate()?;
+        if !cfg.enabled {
+            return Ok(Vec::new());
+        }
+        let vcfg = openuwf_win32::VirtualDiskConfig::from_thaw_space(cfg)?;
+        let handle = openuwf_win32::VirtualDiskHandle::open(&vcfg)?;
+        handle.attach(&vcfg)?;
+        Self::query_file_lba_extents(
+            &vcfg.vhdx_path,
+            &openuwf_win32::RetrievalPointersConfig::default(),
+        )
     }
 
-    fn detach(&self, _cfg: &ThawSpaceConfig) -> Result<(), OuwfError> {
-        Err(OuwfError::IoctlFailed { status: 0xC00000BB })
+    fn detach(&self, cfg: &ThawSpaceConfig) -> Result<(), OuwfError> {
+        cfg.validate()?;
+        if !cfg.enabled {
+            return Ok(());
+        }
+        let vcfg = openuwf_win32::VirtualDiskConfig::from_thaw_space(cfg)?;
+        let handle = openuwf_win32::VirtualDiskHandle::open(&vcfg)?;
+        handle.detach()
     }
 
     fn status(&self, cfg: &ThawSpaceConfig) -> Result<ThawSpaceState, OuwfError> {
         if !cfg.enabled {
-            Ok(ThawSpaceState::Disabled)
-        } else {
-            Ok(ThawSpaceState::Unprovisioned)
+            return Ok(ThawSpaceState::Disabled);
         }
+        let vcfg = openuwf_win32::VirtualDiskConfig::from_thaw_space(cfg)?;
+        if !std::path::Path::new(&vcfg.vhdx_path).exists() {
+            return Ok(ThawSpaceState::Unprovisioned);
+        }
+        #[cfg(windows)]
+        if let Ok(handle) = openuwf_win32::VirtualDiskHandle::open(&vcfg) {
+            if handle.physical_path(vcfg.max_physical_path_chars).is_ok() {
+                let extents = Self::query_file_lba_extents(
+                    &vcfg.vhdx_path,
+                    &openuwf_win32::RetrievalPointersConfig::default(),
+                )
+                .unwrap_or_default();
+                return Ok(ThawSpaceState::Attached {
+                    drive_letter: cfg.drive_letter,
+                    vhdx_path: vcfg.vhdx_path,
+                    size_mb: vcfg.size_mb,
+                    extents,
+                });
+            }
+        }
+        Ok(ThawSpaceState::Detached {
+            vhdx_path: vcfg.vhdx_path,
+            size_mb: vcfg.size_mb,
+        })
     }
 }
 

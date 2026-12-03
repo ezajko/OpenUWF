@@ -14,6 +14,7 @@ use openuwf_protocol::{ConfigError, OuwfError};
 pub mod ioctl;
 pub mod pipe;
 pub mod power;
+pub mod vhd;
 
 pub use ioctl::{
     cluster_extents_to_lba_extents, parse_retrieval_pointers_buffer, FileClusterExtent,
@@ -34,6 +35,11 @@ pub use power::{
     DEFAULT_SHUTDOWN_TIMEOUT_SECS, ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
     ES_SYSTEM_REQUIRED, ES_USER_PRESENT, MAX_SHUTDOWN_MESSAGE_CHARS, MAX_SHUTDOWN_TIMEOUT_SECS,
     SHUTDOWN_REASON_PLANNED_APPLICATION_MAINTENANCE,
+};
+pub use vhd::{
+    parse_utf16_path_buffer, VirtualDiskConfig, VirtualDiskHandle, BYTES_PER_MIB,
+    DEFAULT_VHD_BLOCK_SIZE_BYTES, DEFAULT_VHD_MAX_SIZE_MB, DEFAULT_VHD_MIN_SIZE_MB,
+    DEFAULT_VHD_PHYSICAL_PATH_CHARS, DEFAULT_VHD_SECTOR_SIZE_BYTES,
 };
 
 /// NTSTATUS indicating that an operation is unavailable on the current OS/platform.
@@ -58,6 +64,7 @@ pub fn map_win32_error_to_ntstatus(win32_error: u32) -> u32 {
         2 | 3 => 0xC000_0034, // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND -> STATUS_OBJECT_NAME_NOT_FOUND
         5 => 0xC000_0022,     // ERROR_ACCESS_DENIED -> STATUS_ACCESS_DENIED
         50 => STATUS_NOT_SUPPORTED, // ERROR_NOT_SUPPORTED -> STATUS_NOT_SUPPORTED
+        80 => 0xC000_0035,    // ERROR_FILE_EXISTS -> STATUS_OBJECT_NAME_COLLISION
         87 => 0xC000_000D,    // ERROR_INVALID_PARAMETER -> STATUS_INVALID_PARAMETER
         122 | 234 => 0xC000_0023, // ERROR_INSUFFICIENT_BUFFER / ERROR_MORE_DATA -> STATUS_BUFFER_TOO_SMALL
         1300 | 1314 => 0xC000_0061, // ERROR_NOT_ALL_ASSIGNED / ERROR_PRIVILEGE_NOT_HELD -> STATUS_PRIVILEGE_NOT_HELD

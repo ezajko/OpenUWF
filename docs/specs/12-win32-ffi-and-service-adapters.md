@@ -173,3 +173,27 @@ Target `openuwf-win32` modules for `A-16b` Windows CI completion:
    - `IpcPipeServer::new_win32_listener(&self, service: &ServiceConfig)` constructs `Win32NamedPipeListener` matching `IpcEndpointRole`.
    - `IpcPipeServer::serve_win32_connection(&self, instance: &Win32NamedPipeServerInstance)` accepts one client, queries `is_client_elevated_admin()` (forced `false` when `self.role == IpcEndpointRole::Telemetry`), and runs `self.serve_connection(&mut conn, is_admin)`.
    - `openuwf-ctl::transport::NamedPipeTransport::transact` on `#[cfg(windows)]` replaces bare `std::fs::OpenOptions` with `Win32NamedPipeClient::connect` using `timeout_secs_to_ms(self.timeout_secs)` -> `transact_over_stream`.
+
+### 6.3 `A-16b.3` Contract: `vhd.rs` (`VirtDisk.dll`) and `Win32ThawSpaceManager`
+
+1. **Additional `windows-sys 0.61.2` Feature (`crates/openuwf-win32/Cargo.toml`):**
+   - Enable `Win32_Storage_Vhd` (`CreateVirtualDisk`, `OpenVirtualDisk`, `AttachVirtualDisk`, `DetachVirtualDisk`, `GetVirtualDiskPhysicalPath`).
+   - Also map Win32 `ERROR_FILE_EXISTS` (`80 -> 0xC000_0035`, `STATUS_OBJECT_NAME_COLLISION`) cleanly in `map_win32_error_to_ntstatus`.
+2. **Named Constants & Validated Config (`crates/openuwf-win32/src/vhd.rs`):**
+   - `DEFAULT_VHD_SECTOR_SIZE_BYTES = 512`, `DEFAULT_VHD_BLOCK_SIZE_BYTES = 0`, `DEFAULT_VHD_MIN_SIZE_MB = 64`, `DEFAULT_VHD_MAX_SIZE_MB = 16 * 1024 * 1024`, `DEFAULT_VHD_PHYSICAL_PATH_CHARS = 512`, `BYTES_PER_MIB = 1024 * 1024`.
+   - `VirtualDiskConfig { vhdx_path, size_mb, block_size_bytes, sector_size_bytes, full_physical_allocation, permanent_lifetime, rw_depth, max_physical_path_chars }` implements `Default`, `from_thaw_space(&ThawSpaceConfig)` (expanding env vars via `expand_system_path`), `validate()`, and `maximum_size_bytes()`.
+   - `validate()` requires non-empty NUL-free `vhdx_path` ending in `.vhdx` (case-insensitive), `size_mb` within `DEFAULT_VHD_MIN_SIZE_MB..=DEFAULT_VHD_MAX_SIZE_MB`, `sector_size_bytes` in `{0, 512, 4096}`, `rw_depth > 0`, and `max_physical_path_chars >= 16`.
+3. **Pure UTF-16 Response Parser & RAII Virtual Disk Handle (`VirtualDiskHandle`):**
+   - `parse_utf16_path_buffer(units: &[u16], byte_len: usize) -> Result<String, OuwfError>`: validates even `byte_len`, `byte_len <= units.len() * 2`, strips trailing NUL(s), rejects empty or interior-NUL paths, and decodes UTF-16 strictly.
+   - `VirtualDiskHandle` (`Send + Sync` via `Mutex<OwnedHandle>`, RAII `CloseHandle` on `Drop`):
+     - `create_fixed(&VirtualDiskConfig)`: invokes `CreateVirtualDisk(VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT, CREATE_VIRTUAL_DISK_VERSION_1, CREATE_VIRTUAL_DISK_FLAG_FULL_PHYSICAL_ALLOCATION)` (unless `full_physical_allocation == false`).
+     - `open(&VirtualDiskConfig)`: invokes `OpenVirtualDisk(VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, OPEN_VIRTUAL_DISK_VERSION_1, OPEN_VIRTUAL_DISK_FLAG_NONE)`.
+     - `attach(&self, &VirtualDiskConfig)`: invokes `AttachVirtualDisk(ATTACH_VIRTUAL_DISK_VERSION_1, ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME)` when `permanent_lifetime == true`.
+     - `detach(&self)`: invokes `DetachVirtualDisk(DETACH_VIRTUAL_DISK_FLAG_NONE)`.
+     - `physical_path(&self, max_chars)`: invokes `GetVirtualDiskPhysicalPath` and decodes via `parse_utf16_path_buffer`.
+     - Returns `Err(OuwfError::IoctlFailed { status: STATUS_NOT_SUPPORTED })` on non-Windows.
+4. **Safe `Win32ThawSpaceManager` Implementation (`crates/openuwf-service/src/thaw_space.rs`, `#![forbid(unsafe_code)]`):**
+   - `provision`: returns `Ok(())` if disabled; otherwise ensures parent dir exists, invokes `VirtualDiskHandle::create_fixed` (treating existing `.vhdx` / `STATUS_OBJECT_NAME_COLLISION` idempotently by verifying `VirtualDiskHandle::open`).
+   - `attach`: returns `Ok(Vec::new())` if disabled; opens `.vhdx`, invokes `attach`, and resolves physical host extents via `Win32ThawSpaceManager::query_file_lba_extents` (`FSCTL_GET_RETRIEVAL_POINTERS`).
+   - `detach`: returns `Ok(())` if disabled; opens `.vhdx` and invokes `detach`.
+   - `status`: returns `Disabled` if disabled, `Unprovisioned` if `.vhdx` does not exist on disk, `Attached` on Windows when `VirtualDiskHandle::open` + `physical_path` succeeds, and `Detached` otherwise.

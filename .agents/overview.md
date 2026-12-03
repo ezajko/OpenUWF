@@ -367,6 +367,14 @@
 - **Verification Scope:** All config validation, timeout conversion, listener config parity, non-Windows `STATUS_NOT_SUPPORTED` contracts, and cross-crate IPC framing pass on Linux (`352` tests total: `285` user-mode + `67` driver); `#[cfg(windows)]` loopback pipe + SDDL + impersonation test (`test_win32_named_pipe_windows_loopback_echo_and_impersonation`) awaits `windows-build` CI.
 - **Citations:** Microsoft Docs (`ConvertStringSecurityDescriptorToSecurityDescriptorW`, `CreateNamedPipeW`, `ConnectNamedPipe`, `ImpersonateNamedPipeClient`, `RevertToSelf`, `OpenThreadToken`, `CheckTokenMembership`, `WaitNamedPipeW`, `PIPE_REJECT_REMOTE_CLIENTS`); `docs/specs/12-win32-ffi-and-service-adapters.md` §6.2.
 
+---
+
+### ADR-025: Audited `VirtDisk.dll` Fixed-VHDX Shims & `Win32ThawSpaceManager` (`A-16b.3`)
+- **Date:** 2026-12-03 | **Status:** Accepted
+- **Decision:** Implement `crates/openuwf-win32/src/vhd.rs` (`windows-sys 0.61.2` `Win32_Storage_Vhd`) providing `VirtualDiskConfig`, pure UTF-16 `parse_utf16_path_buffer`, and RAII `VirtualDiskHandle` (`Send + Sync` via `Mutex<OwnedHandle>`, `CloseHandle` on `Drop`) wrapping `CreateVirtualDisk` (`VIRTUAL_STORAGE_TYPE_DEVICE_VHDX` + `CREATE_VIRTUAL_DISK_FLAG_FULL_PHYSICAL_ALLOCATION` Fixed VHDX), `OpenVirtualDisk`, `AttachVirtualDisk` (`ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME`), `DetachVirtualDisk`, and `GetVirtualDiskPhysicalPath`; add `ERROR_FILE_EXISTS` (`80 -> 0xC000_0035`) to `map_win32_error_to_ntstatus`; and wire `Win32ThawSpaceManager` (`crates/openuwf-service/src/thaw_space.rs`, `#![forbid(unsafe_code)]`) for idempotent `provision`, `attach` + `FSCTL_GET_RETRIEVAL_POINTERS` LBA resolution, `detach`, and `status`.
+- **Verification Scope:** `openuwf-win32` passes `cargo clippy --no-deps --all-targets -- -D warnings` with zero warnings, and all `358` host tests (`291` user-mode + `67` driver) pass on Linux; `#[cfg(windows)]` `VirtDisk.dll` calls await `windows-build` CI / Windows VM verification.
+- **Citations:** Microsoft Docs (`CreateVirtualDisk`, `OpenVirtualDisk`, `AttachVirtualDisk`, `DetachVirtualDisk`, `GetVirtualDiskPhysicalPath`, `CREATE_VIRTUAL_DISK_PARAMETERS`); `docs/specs/11-protection-modes-and-driver-optimizations.md` §2.3; `docs/specs/12-win32-ffi-and-service-adapters.md` §6.3.
+
 
 
 

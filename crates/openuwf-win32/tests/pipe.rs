@@ -30,8 +30,10 @@ fn test_named_pipe_server_config_defaults_endpoints_and_validation() {
     assert_eq!(telemetry.sddl, DEFAULT_TELEMETRY_PIPE_SDDL);
     assert!(telemetry.validate().is_ok());
 
-    let mut svc = ServiceConfig::default();
-    svc.max_concurrent_ipc_clients = 32;
+    let svc = ServiceConfig {
+        max_concurrent_ipc_clients: 32,
+        ..ServiceConfig::default()
+    };
     let svc_admin = NamedPipeServerConfig::for_endpoint(&svc, true).unwrap();
     assert_eq!(svc_admin.pipe_path, svc.pipe_name);
     assert_eq!(svc_admin.sddl, DEFAULT_ADMIN_PIPE_SDDL);
