@@ -1,5 +1,5 @@
 [package]
-name = "openuwf-sys"
+name = "openuwf"
 version = "0.1.0"
 authors = ["Ernedin Zajko <ezajko@root.ba>"]
 edition = "2021"
@@ -12,7 +12,6 @@ build = "build.rs"
 [workspace]
 
 [lib]
-name = "openuwf"
 crate-type = ["cdylib"]
 
 [package.metadata.wdk.driver-model]

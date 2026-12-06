@@ -24,7 +24,7 @@ To resolve both cleanly (mirroring how `openuwf-win32` isolates user-mode Win32 
 ### 2.1 `Cargo.toml` & Profile Contract
 - `[workspace]` declared locally inside `crates/openuwf-sys/Cargo.toml` (decoupled from root `[workspace]`).
 - `crates/openuwf-driver` builds as `crate-type = ["rlib"]` (`#![no_std]` library crate consumed by `openuwf-sys`), avoiding duplicate allocator/panic requirements on standalone `cdylib` linkage under `#[cfg(target_os = "windows")]`.
-- `[lib]` in `crates/openuwf-sys`: `name = "openuwf"`, `crate-type = ["cdylib"]` so `cargo wdk build` emits `openuwf.sys`.
+- `[package] name = "openuwf"` and `[lib] crate-type = ["cdylib"]` in `crates/openuwf-sys/Cargo.toml` so `cargo-wdk` (which derives both `.dll`->`.sys` rename and `.inx` lookup strictly from the Cargo package name) emits `openuwf.sys`.
 - `[package.metadata.wdk.driver-model]`: `driver-type = "WDM"`.
 - `[dependencies]`:
   - `openuwf-protocol = { path = "../openuwf-protocol", default-features = false }`
@@ -44,8 +44,8 @@ fn main() -> Result<(), wdk_build::ConfigError> {
 }
 ```
 
-### 2.3 `openuwf_sys.inx` Setup Template
-- Named `openuwf_sys.inx` matching package name `openuwf-sys` (required by `cargo-wdk` package discovery) while emitting `openuwf.sys` (`[lib] name = "openuwf"`) so `cargo-wdk` invokes `stampinf`, `infverif`, `inf2cat`, and `signtool` cleanly.
+### 2.3 `openuwf.inx` Setup Template
+- Named `openuwf.inx` matching `[package] name = "openuwf"` so `cargo-wdk` invokes `stampinf`, `infverif`, `inf2cat`, and `signtool` cleanly and emits `openuwf.sys` + `openuwf.inf` + `openuwf.cat`.
 - Mirrors `deploy/openuwf.inf` (`Class = "ActivityMonitor"`, `ClassGuid = {b86dff51-a31e-4bac-b3cf-e8cfe75c9fc2}`, `ServiceType = 2`, `StartType = 0`, `Dependencies = "FltMgr"`, `LoadOrderGroup = "FSFilter Activity Monitor"`, `Altitude = 370050`, `PnpLockdown = 1`) and explicitly omits unconditional `StorageVolume\UpperFilters` overwrites (`volsnap`/`fvevol` preservation per Spec 06 §8).
 
 ---
