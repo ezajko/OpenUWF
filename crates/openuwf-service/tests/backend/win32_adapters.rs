@@ -8,9 +8,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use openuwf_protocol::{OpenUwfConfig, OuwfError, OverlayConfig, ThawSpaceConfig, WatchdogConfig};
+#[cfg(not(windows))]
+use openuwf_service::OpenUwfService;
 use openuwf_service::{
-    DriverIoctlTransport, MockWriteFilterBackend, OpenUwfService, OverlayWatchdog,
-    ThawSpaceManager, ThawSpaceState, Win32DriverIoctlTransport, Win32ThawSpaceManager,
+    DriverIoctlTransport, MockWriteFilterBackend, OverlayWatchdog, ThawSpaceManager,
+    ThawSpaceState, Win32DriverIoctlTransport, Win32ThawSpaceManager,
 };
 use openuwf_win32::RetrievalPointersConfig;
 #[cfg(not(windows))]

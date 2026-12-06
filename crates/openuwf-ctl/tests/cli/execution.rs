@@ -11,9 +11,9 @@ use openuwf_ctl::executor::{
     EXIT_IPC_UNAVAILABLE, EXIT_OVERLAY_FULL, EXIT_SUCCESS,
 };
 use openuwf_ctl::output::CliOutput;
-#[cfg(not(windows))]
-use openuwf_ctl::transport::NamedPipeTransport;
-use openuwf_ctl::transport::{validate_response_header, IpcTransport, MockIpcTransport};
+use openuwf_ctl::transport::{
+    validate_response_header, IpcTransport, MockIpcTransport, NamedPipeTransport,
+};
 use openuwf_protocol::config::{OpenUwfConfig, ProtectionMode, ThawSpaceConfig};
 use openuwf_protocol::error::ProtocolError;
 use openuwf_protocol::ipc::{
