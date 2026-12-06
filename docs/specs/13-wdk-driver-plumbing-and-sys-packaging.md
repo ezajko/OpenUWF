@@ -23,7 +23,8 @@ To resolve both cleanly (mirroring how `openuwf-win32` isolates user-mode Win32 
 
 ### 2.1 `Cargo.toml` & Profile Contract
 - `[workspace]` declared locally inside `crates/openuwf-sys/Cargo.toml` (decoupled from root `[workspace]`).
-- `[lib]`: `name = "openuwf"`, `crate-type = ["cdylib"]` so `cargo wdk build` emits `openuwf.sys`.
+- `crates/openuwf-driver` builds as `crate-type = ["rlib"]` (`#![no_std]` library crate consumed by `openuwf-sys`), avoiding duplicate allocator/panic requirements on standalone `cdylib` linkage under `#[cfg(target_os = "windows")]`.
+- `[lib]` in `crates/openuwf-sys`: `name = "openuwf"`, `crate-type = ["cdylib"]` so `cargo wdk build` emits `openuwf.sys`.
 - `[package.metadata.wdk.driver-model]`: `driver-type = "WDM"`.
 - `[dependencies]`:
   - `openuwf-protocol = { path = "../openuwf-protocol", default-features = false }`
