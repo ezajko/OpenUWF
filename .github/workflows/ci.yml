@@ -256,7 +256,8 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP 'openuwf-wdk-bundle'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           $pkgFiles = Get-ChildItem -Path 'crates\openuwf-sys\target' -Recurse -File | Where-Object {
-            $_.Extension -in @('.sys', '.inf', '.cat', '.cer', '.pdb')
+            $_.Extension -in @('.sys', '.inf', '.cat', '.cer', '.pdb') -and
+            $_.FullName -notmatch '\\(build|deps|incremental)\\'
           }
           if (-not ($pkgFiles | Where-Object { $_.Name -eq 'openuwf.sys' })) {
             throw 'openuwf.sys was not emitted by cargo wdk build'
