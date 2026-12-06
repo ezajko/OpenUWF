@@ -15,8 +15,8 @@ use openuwf_protocol::{ConfigError, OuwfError};
 #[cfg(not(windows))]
 use crate::STATUS_NOT_SUPPORTED;
 
-/// Default Windows SCM registered service name.
-pub const DEFAULT_SERVICE_NAME: &str = "OpenUWF";
+/// Default Windows SCM registered service name (`Install-OpenUwf.ps1`).
+pub const DEFAULT_SERVICE_NAME: &str = "OpenUWFService";
 /// Default SCM `StartPending` wait hint (ms).
 pub const DEFAULT_SCM_START_WAIT_HINT_MS: u64 = 5_000;
 /// Default SCM `StopPending` wait hint (ms).

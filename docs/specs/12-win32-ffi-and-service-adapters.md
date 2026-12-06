@@ -257,7 +257,7 @@ Target `openuwf-win32` modules for `A-16b` Windows CI completion:
    - Move `[target.'cfg(windows)'.dependencies] windows-service = "0.8"` from `openuwf-service` into `openuwf-win32`, and enable `Win32_System_Console` on `windows-sys = "0.61.2"` inside `openuwf-win32`.
    - `define_windows_service!` expansion (which emits an internal `unsafe` block inside `windows-service`) and `SetConsoleCtrlHandler` FFI live strictly in `crates/openuwf-win32/src/scm.rs` (`#![deny(unsafe_code)]`), keeping `crates/openuwf-service/src/main.rs` on `#![forbid(unsafe_code)]`.
 2. **Constants & Configuration (`crates/openuwf-win32/src/scm.rs`):**
-   - `DEFAULT_SERVICE_NAME = "OpenUWF"`, `DEFAULT_SCM_START_WAIT_HINT_MS = 5_000`, `DEFAULT_SCM_STOP_WAIT_HINT_MS = 10_000`, `DEFAULT_SHUTDOWN_POLL_MS = 100`.
+   - `DEFAULT_SERVICE_NAME = "OpenUWFService"`, `DEFAULT_SCM_START_WAIT_HINT_MS = 5_000`, `DEFAULT_SCM_STOP_WAIT_HINT_MS = 10_000`, `DEFAULT_SHUTDOWN_POLL_MS = 100`.
    - `ScmServiceConfig { service_name, start_wait_hint_ms, stop_wait_hint_ms, shutdown_poll_ms }`: `Default` and `validate()` (requiring non-empty NUL-free `service_name`, `wait_hint_ms` fitting in `u32`, and non-zero `shutdown_poll_ms`).
 3. **Console Control Guard, Stop Waiter & SCM Lifecycle:**
    - `is_stop_console_ctrl_event(ctrl_type: u32) -> bool`: pure classifier returning `true` for `CTRL_C_EVENT (0)`, `CTRL_BREAK_EVENT (1)`, `CTRL_CLOSE_EVENT (2)`, and `CTRL_SHUTDOWN_EVENT (6)`.
