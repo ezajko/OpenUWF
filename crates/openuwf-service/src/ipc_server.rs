@@ -59,20 +59,17 @@ impl IpcPipeServer {
         self.max_frame_size_bytes
     }
 
-    /// Reads one request frame, enforces endpoint privilege boundaries, dispatches it,
-    /// and writes one correlated response frame. Returns `Ok(false)` on clean EOF.
-    pub fn serve_single_request<S: Read + Write>(
+    fn read_and_decode_request<S: Read>(
         &self,
         stream: &mut S,
-        is_elevated_admin: bool,
-    ) -> Result<bool, OuwfError> {
+    ) -> Result<Option<(u32, IpcRequest)>, OuwfError> {
         let mut header_buf = [0u8; OUWF_IPC_FRAME_HEADER_SIZE];
         let mut read_so_far = 0usize;
         while read_so_far < OUWF_IPC_FRAME_HEADER_SIZE {
             match stream.read(&mut header_buf[read_so_far..]) {
                 Ok(0) => {
                     if read_so_far == 0 {
-                        return Ok(false);
+                        return Ok(None);
                     }
                     return Err(OuwfError::Protocol(ProtocolError::Deserialization(
                         String::from("Unexpected EOF while reading IPC frame header"),
@@ -106,7 +103,16 @@ impl IpcPipeServer {
             .map_err(|e| OuwfError::IpcTransport(format!("Failed reading IPC payload: {e}")))?;
 
         let request: IpcRequest = decode_payload(&header, &payload_buf)?;
+        Ok(Some((header.sequence_id, request)))
+    }
 
+    fn dispatch_and_reply<S: Write>(
+        &self,
+        stream: &mut S,
+        sequence_id: u32,
+        request: &IpcRequest,
+        is_elevated_admin: bool,
+    ) -> Result<(), OuwfError> {
         let response = if self.role == IpcEndpointRole::Telemetry && request.is_privileged() {
             IpcResponse::Error {
                 code: ERROR_ACCESS_DENIED,
@@ -115,14 +121,14 @@ impl IpcPipeServer {
         } else {
             match self
                 .dispatcher
-                .dispatch_with_elevation(&request, is_elevated_admin)
+                .dispatch_with_elevation(request, is_elevated_admin)
             {
                 Ok(resp) => resp,
                 Err(err) => Self::map_error_response(err),
             }
         };
 
-        let frame = encode_frame(IpcMessageType::Response, header.sequence_id, &response)?;
+        let frame = encode_frame(IpcMessageType::Response, sequence_id, &response)?;
         stream
             .write_all(&frame)
             .map_err(|e| OuwfError::IpcTransport(format!("Failed writing IPC response: {e}")))?;
@@ -130,6 +136,20 @@ impl IpcPipeServer {
             .flush()
             .map_err(|e| OuwfError::IpcTransport(format!("Failed flushing IPC response: {e}")))?;
 
+        Ok(())
+    }
+
+    /// Reads one request frame, enforces endpoint privilege boundaries, dispatches it,
+    /// and writes one correlated response frame. Returns `Ok(false)` on clean EOF.
+    pub fn serve_single_request<S: Read + Write>(
+        &self,
+        stream: &mut S,
+        is_elevated_admin: bool,
+    ) -> Result<bool, OuwfError> {
+        let Some((sequence_id, request)) = self.read_and_decode_request(stream)? else {
+            return Ok(false);
+        };
+        self.dispatch_and_reply(stream, sequence_id, &request, is_elevated_admin)?;
         Ok(true)
     }
 
@@ -139,8 +159,32 @@ impl IpcPipeServer {
         stream: &mut S,
         is_elevated_admin: bool,
     ) -> Result<usize, OuwfError> {
+        self.serve_connection_with_elevation(stream, |_| Ok(is_elevated_admin))
+    }
+
+    /// Processes sequential request/response frames, resolving client elevation once strictly
+    /// **after** the first IPC request frame has been read (required by Win32 `ImpersonateNamedPipeClient`).
+    pub fn serve_connection_with_elevation<S, F>(
+        &self,
+        stream: &mut S,
+        mut resolve_elevation: F,
+    ) -> Result<usize, OuwfError>
+    where
+        S: Read + Write,
+        F: FnMut(&mut S) -> Result<bool, OuwfError>,
+    {
         let mut count = 0usize;
-        while self.serve_single_request(stream, is_elevated_admin)? {
+        let mut cached_elevation: Option<bool> = None;
+        while let Some((sequence_id, request)) = self.read_and_decode_request(stream)? {
+            let is_elevated_admin = match cached_elevation {
+                Some(v) => v,
+                None => {
+                    let v = resolve_elevation(stream)?;
+                    cached_elevation = Some(v);
+                    v
+                }
+            };
+            self.dispatch_and_reply(stream, sequence_id, &request, is_elevated_admin)?;
             count += 1;
         }
         Ok(count)
@@ -156,18 +200,18 @@ impl IpcPipeServer {
         Win32NamedPipeListener::new(cfg)
     }
 
-    /// Accepts one Win32 Named Pipe client, checks token elevation via `ImpersonateNamedPipeClient`,
-    /// and serves framed requests until clean EOF.
+    /// Accepts one Win32 Named Pipe client, resolves token elevation via `ImpersonateNamedPipeClient`
+    /// only after the first IPC frame read completes, and serves framed requests until clean EOF.
     pub fn serve_win32_connection(
         &self,
         instance: &Win32NamedPipeServerInstance,
     ) -> Result<usize, OuwfError> {
         let mut conn = instance.accept()?;
-        let is_admin = match self.role {
-            IpcEndpointRole::Admin => conn.is_client_elevated_admin()?,
-            IpcEndpointRole::Telemetry => false,
-        };
-        self.serve_connection(&mut conn, is_admin)
+        let role = self.role;
+        self.serve_connection_with_elevation(&mut conn, |c| match role {
+            IpcEndpointRole::Admin => c.is_client_elevated_admin(),
+            IpcEndpointRole::Telemetry => Ok(false),
+        })
     }
 
     fn map_error_response(err: OuwfError) -> IpcResponse {

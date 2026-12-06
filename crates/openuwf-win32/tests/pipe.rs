@@ -174,9 +174,10 @@ fn test_win32_named_pipe_windows_loopback_echo_and_impersonation() {
 
     let srv = thread::spawn(move || {
         let mut conn = instance.accept().unwrap();
-        let _is_admin = conn.is_client_elevated_admin().unwrap();
         let mut buf = [0u8; 4];
         conn.read_exact(&mut buf).unwrap();
+        // Win32 ImpersonateNamedPipeClient requires at least one completed ReadFile on the pipe.
+        let _is_admin = conn.is_client_elevated_admin().unwrap();
         conn.write_all(&buf).unwrap();
         conn.flush().unwrap();
     });

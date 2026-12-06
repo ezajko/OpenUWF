@@ -424,6 +424,21 @@
   - All `376` workspace tests (`309` user-mode + `67` driver) continue to pass without downstream API breakage.
 - **Citations:** `docs/specs/09-workstation-lockdown-framework.md`; `docs/specs/10-fleet-telemetry-and-remote-management.md`; `crates/openuwf-driver/src/entry.rs`; `.github/workflows/ci.yml`.
 
+---
+
+## ADR-030: Post-Read Named Pipe Impersonation Ordering for Windows `ImpersonateNamedPipeClient`
+
+- **Date:** 2026-12-06
+- **Status:** Accepted
+- **Context:** Live `windows-latest` CI Run #10 (`47640447264`) exposed a Win32 kernel prerequisite in `crates/openuwf-win32/tests/pipe.rs`: calling `ImpersonateNamedPipeClient` immediately after `ConnectNamedPipe` and before any `ReadFile` on that connection fails with Win32 error `1368` (`ERROR_CANNOT_IMPERSONATE` / `NTSTATUS 0xC0070558`). Previously, `IpcPipeServer::serve_win32_connection` evaluated `conn.is_client_elevated_admin()` before reading the first IPC frame.
+- **Decision:** Enforce strict post-read impersonation ordering across Spec 12, `openuwf-win32`, and `openuwf-service`:
+  - Document the Win32 `ReadFile` prerequisite directly on `Win32NamedPipeConnection::is_client_elevated_admin` and move the test call in `crates/openuwf-win32/tests/pipe.rs` after `conn.read_exact(...)`.
+  - Split `IpcPipeServer` framing helpers (`read_and_decode_request`, `dispatch_and_reply`, `serve_connection_with_elevation`) so `serve_win32_connection` reads the first IPC request frame completely first, lazily resolves `conn.is_client_elevated_admin()` only if an initial frame arrived, and reuses the resulting elevation flag for `dispatch_and_reply` and subsequent keep-alive frames on that connection.
+- **Consequences:**
+  - `Win32NamedPipeConnection::is_client_elevated_admin` executes strictly in the Win32-supported post-read pipe state while preserving fail-closed authorization (an unread or immediately-closed connection triggers zero impersonation and returns EOF cleanly).
+  - Portable stream unit tests (`test_ipc_pipe_server_resolves_elevation_strictly_after_first_frame_read`) deterministically lock in the read-before-elevation invariant on Linux without touching Windows handles.
+- **Citations:** Microsoft Docs (`ImpersonateNamedPipeClient`, `ERROR_CANNOT_IMPERSONATE` / `1368`); `docs/specs/12-win32-ffi-and-service-adapters.md` §6.2.3 & §6.2.5; `crates/openuwf-service/src/ipc_server.rs`; `crates/openuwf-win32/src/pipe.rs`.
+
 
 
 

@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use openuwf_ctl::transport::transact_over_stream;
 use openuwf_protocol::ipc::{
-    encode_frame, IpcMessageType, IpcRequest, IpcResponse, OUWF_IPC_MAGIC, OUWF_IPC_VERSION,
+    encode_frame, IpcMessageType, IpcRequest, IpcResponse, OUWF_IPC_FRAME_HEADER_SIZE,
+    OUWF_IPC_MAGIC, OUWF_IPC_VERSION,
 };
 use openuwf_protocol::{OpenUwfConfig, OuwfError, ProtocolError};
 use openuwf_service::backend::{MockWriteFilterBackend, WriteFilterBackend};
@@ -148,4 +149,69 @@ fn test_ipc_pipe_server_win32_listener_config_and_non_windows_parity() {
     {
         assert!(admin_listener.create_instance().is_err());
     }
+}
+
+#[test]
+fn test_ipc_pipe_server_resolves_elevation_strictly_after_first_frame_read() {
+    let mut cfg = OpenUwfConfig::default();
+    cfg.auth.allow_elevated_admin_bypass = true;
+
+    let backend = Arc::new(MockWriteFilterBackend::default());
+    let maintenance = Arc::new(MaintenanceRunner::new(cfg.maintenance.clone()));
+    let dispatcher = Arc::new(IpcDispatcher::new(backend.clone(), maintenance, cfg.auth));
+    let admin_server = IpcPipeServer::new(dispatcher, IpcEndpointRole::Admin, 65_536);
+
+    // 1. Clean immediate EOF does not invoke elevation resolver.
+    let mut empty_stream = DuplexBuffer {
+        incoming: Cursor::new(Vec::new()),
+        outgoing: Vec::new(),
+    };
+    let mut calls = 0usize;
+    let served_empty = admin_server
+        .serve_connection_with_elevation(&mut empty_stream, |_| {
+            calls += 1;
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(served_empty, 0);
+    assert_eq!(calls, 0);
+
+    // 2. Multi-request stream resolves elevation only after the first request bytes are consumed,
+    //    caches it across subsequent requests on the same connection, and authorizes privileged ops.
+    let mut req_stream = DuplexBuffer {
+        incoming: Cursor::new(
+            [
+                encode_frame(
+                    IpcMessageType::Request,
+                    1,
+                    &IpcRequest::SetProtection {
+                        enable: false,
+                        immediate: true,
+                    },
+                )
+                .unwrap(),
+                encode_frame(IpcMessageType::Request, 2, &IpcRequest::GetStatus).unwrap(),
+            ]
+            .concat(),
+        ),
+        outgoing: Vec::new(),
+    };
+
+    let mut resolve_calls = 0usize;
+    let mut input_pos_at_resolve = 0u64;
+    let served = admin_server
+        .serve_connection_with_elevation(&mut req_stream, |s| {
+            resolve_calls += 1;
+            input_pos_at_resolve = s.incoming.position();
+            Ok(true)
+        })
+        .unwrap();
+
+    assert_eq!(served, 2);
+    assert_eq!(resolve_calls, 1);
+    assert!(
+        input_pos_at_resolve >= OUWF_IPC_FRAME_HEADER_SIZE as u64,
+        "elevation check must occur strictly after reading first frame"
+    );
+    assert!(!*backend.is_currently_protected.read().unwrap());
 }

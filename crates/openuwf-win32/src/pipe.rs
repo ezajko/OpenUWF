@@ -255,6 +255,11 @@ pub struct Win32NamedPipeConnection<'a> {
 impl Win32NamedPipeConnection<'_> {
     /// Impersonates the connected pipe client strictly inside an RAII `RevertToSelf` scope
     /// and verifies membership in `WinBuiltinAdministratorsSid`.
+    ///
+    /// # Win32 Prerequisite
+    /// Callers must complete at least one `Read` (`ReadFile`) on the connected pipe before
+    /// invoking this method; Win32 `ImpersonateNamedPipeClient` returns
+    /// `ERROR_CANNOT_IMPERSONATE` (`1368`) until a message has been read from the pipe.
     pub fn is_client_elevated_admin(&self) -> Result<bool, OuwfError> {
         #[cfg(windows)]
         {
