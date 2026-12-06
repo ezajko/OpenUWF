@@ -264,7 +264,7 @@ fn test_service_spawn_ipc_loops_serves_live_pipes_and_stops_cleanly() {
         ..NamedPipeClientConfig::default()
     })
     .expect("connect to live service admin pipe");
-    let reply = transact_over_stream(&mut admin_client, &IpcRequest::GetStatus, 77).unwrap();
+    let reply = transact_over_stream(&mut admin_client, 77, &IpcRequest::GetStatus).unwrap();
     assert!(matches!(reply, IpcResponse::Status { .. }));
     drop(admin_client);
 
@@ -276,11 +276,11 @@ fn test_service_spawn_ipc_loops_serves_live_pipes_and_stops_cleanly() {
     .expect("connect to live service telemetry pipe");
     let tel_reply = transact_over_stream(
         &mut tel_client,
+        78,
         &IpcRequest::SetProtection {
             enable: false,
             immediate: true,
         },
-        78,
     )
     .unwrap();
     assert!(matches!(tel_reply, IpcResponse::Error { code: 5, .. }));
