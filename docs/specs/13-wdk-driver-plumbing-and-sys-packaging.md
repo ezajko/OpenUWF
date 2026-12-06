@@ -44,8 +44,8 @@ fn main() -> Result<(), wdk_build::ConfigError> {
 }
 ```
 
-### 2.3 `openuwf.inx` Setup Template
-- Named `openuwf.inx` matching `[lib] name = "openuwf"` so `cargo-wdk` invokes `stampinf`, `infverif`, `inf2cat`, and `signtool` cleanly.
+### 2.3 `openuwf_sys.inx` Setup Template
+- Named `openuwf_sys.inx` matching package name `openuwf-sys` (required by `cargo-wdk` package discovery) while emitting `openuwf.sys` (`[lib] name = "openuwf"`) so `cargo-wdk` invokes `stampinf`, `infverif`, `inf2cat`, and `signtool` cleanly.
 - Mirrors `deploy/openuwf.inf` (`Class = "ActivityMonitor"`, `ClassGuid = {b86dff51-a31e-4bac-b3cf-e8cfe75c9fc2}`, `ServiceType = 2`, `StartType = 0`, `Dependencies = "FltMgr"`, `LoadOrderGroup = "FSFilter Activity Monitor"`, `Altitude = 370050`, `PnpLockdown = 1`) and explicitly omits unconditional `StorageVolume\UpperFilters` overwrites (`volsnap`/`fvevol` preservation per Spec 06 §8).
 
 ---
