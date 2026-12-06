@@ -106,7 +106,8 @@ fn test_shipped_deploy_configs_and_profiles_validate_cleanly() {
     let admin_guide = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/admin-guide.md"
-    ));
+    ))
+    .replace("\r\n", "\n");
     let toml_blocks: Vec<&str> = admin_guide
         .split("```toml\n")
         .skip(1)
