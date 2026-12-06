@@ -3,7 +3,9 @@
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
 use std::io::{ErrorKind, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use openuwf_protocol::error::ProtocolError;
 use openuwf_protocol::ipc::{
@@ -11,7 +13,10 @@ use openuwf_protocol::ipc::{
     OUWF_IPC_FRAME_HEADER_SIZE,
 };
 use openuwf_protocol::{OuwfError, ServiceConfig};
-use openuwf_win32::{NamedPipeServerConfig, Win32NamedPipeListener, Win32NamedPipeServerInstance};
+use openuwf_win32::{
+    NamedPipeServerConfig, Win32NamedPipeListener, Win32NamedPipeServerInstance,
+    DEFAULT_PIPE_CONNECT_RETRY_MS,
+};
 
 use crate::dispatcher::IpcDispatcher;
 
@@ -36,6 +41,7 @@ pub struct IpcPipeServer {
     dispatcher: Arc<IpcDispatcher>,
     role: IpcEndpointRole,
     max_frame_size_bytes: u32,
+    accept_error_backoff_ms: u64,
 }
 
 impl IpcPipeServer {
@@ -48,7 +54,17 @@ impl IpcPipeServer {
             dispatcher,
             role,
             max_frame_size_bytes,
+            accept_error_backoff_ms: DEFAULT_PIPE_CONNECT_RETRY_MS,
         }
+    }
+
+    pub fn with_accept_error_backoff_ms(mut self, backoff_ms: u64) -> Self {
+        self.accept_error_backoff_ms = backoff_ms.max(1);
+        self
+    }
+
+    pub fn accept_error_backoff_ms(&self) -> u64 {
+        self.accept_error_backoff_ms
     }
 
     pub fn role(&self) -> IpcEndpointRole {
@@ -200,18 +216,49 @@ impl IpcPipeServer {
         Win32NamedPipeListener::new(cfg)
     }
 
+    fn serve_accepted_win32_connection(
+        &self,
+        mut conn: openuwf_win32::Win32NamedPipeConnection<'_>,
+    ) -> Result<usize, OuwfError> {
+        let role = self.role;
+        self.serve_connection_with_elevation(&mut conn, |c| match role {
+            IpcEndpointRole::Admin => c.is_client_elevated_admin(),
+            IpcEndpointRole::Telemetry => Ok(false),
+        })
+    }
+
     /// Accepts one Win32 Named Pipe client, resolves token elevation via `ImpersonateNamedPipeClient`
     /// only after the first IPC frame read completes, and serves framed requests until clean EOF.
     pub fn serve_win32_connection(
         &self,
         instance: &Win32NamedPipeServerInstance,
     ) -> Result<usize, OuwfError> {
-        let mut conn = instance.accept()?;
-        let role = self.role;
-        self.serve_connection_with_elevation(&mut conn, |c| match role {
-            IpcEndpointRole::Admin => c.is_client_elevated_admin(),
-            IpcEndpointRole::Telemetry => Ok(false),
-        })
+        let conn = instance.accept()?;
+        self.serve_accepted_win32_connection(conn)
+    }
+
+    /// Runs the blocking Win32 Named Pipe accept loop until `stop` becomes `true`.
+    ///
+    /// Immediately after `accept()` wakes up, checks `stop` before reading or calling
+    /// `ImpersonateNamedPipeClient`, allowing clean teardown when `OpenUwfService::stop()` pokes
+    /// the listening pipe handle.
+    pub fn run_win32_loop(&self, instance: &Win32NamedPipeServerInstance, stop: &AtomicBool) {
+        while !stop.load(Ordering::SeqCst) {
+            match instance.accept() {
+                Ok(conn) => {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = self.serve_accepted_win32_connection(conn);
+                }
+                Err(_) => {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(self.accept_error_backoff_ms));
+                }
+            }
+        }
     }
 
     fn map_error_response(err: OuwfError) -> IpcResponse {

@@ -439,6 +439,19 @@
   - Portable stream unit tests (`test_ipc_pipe_server_resolves_elevation_strictly_after_first_frame_read`) deterministically lock in the read-before-elevation invariant on Linux without touching Windows handles.
 - **Citations:** Microsoft Docs (`ImpersonateNamedPipeClient`, `ERROR_CANNOT_IMPERSONATE` / `1368`); `docs/specs/12-win32-ffi-and-service-adapters.md` §6.2.3 & §6.2.5; `crates/openuwf-service/src/ipc_server.rs`; `crates/openuwf-win32/src/pipe.rs`.
 
+---
+
+## ADR-031: Service Dual-Pipe Accept Loops, Deterministic Stop Wakeup & Decoupled WMI Runtime Wiring
+
+- **Date:** 2026-12-06
+- **Status:** Accepted
+- **Context:** `crates/openuwf-service/src/main.rs` previously spawned only UDP/mTLS telemetry loops (`spawn_telemetry_loops()`), leaving `IpcPipeServer` and `register_win32_provider` uninvoked when `openuwf-service.exe` started in console or SCM mode, and synchronous `ConnectNamedPipe` listeners required a clean wakeup mechanism on `OpenUwfService::stop()`.
+- **Decision:** Add `IpcPipeServer::run_win32_loop`, `OpenUwfService::spawn_ipc_loops()`, and `OpenUwfService::register_win32_wmi()`, pre-binding both SDDL-secured Win32 pipe instances before returning from `spawn_ipc_loops()`, keeping `Win32WmiRegistrar` alive across service lifetime in `main.rs`, and poking configured pipe paths via short-timeout `Win32NamedPipeClient::connect` in `stop()` only when `ipc_active` is armed (with `run_win32_loop` checking `stop` immediately on wakeup before touching `ImpersonateNamedPipeClient`).
+- **Consequences:**
+  - Running `openuwf-service.exe --console --mock` (or under Windows SCM) exposes real `\\.\pipe\OpenUWF_IPC`, `\\.\pipe\OpenUWF_Telemetry`, and `root\openuwf` WMI endpoints ready for `ouwfctl.exe` and PowerShell `Get-CimInstance`.
+  - Shutdown via Ctrl+C or Windows SCM stops and joins IPC threads deterministically without hanging on `ConnectNamedPipe`.
+- **Citations:** `docs/specs/12-win32-ffi-and-service-adapters.md` §6.6; `crates/openuwf-service/src/service.rs`; `crates/openuwf-service/src/ipc_server.rs`; `crates/openuwf-service/src/main.rs`.
+
 
 
 

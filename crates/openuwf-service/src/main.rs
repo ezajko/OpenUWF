@@ -87,7 +87,32 @@ fn main() {
         }
     );
 
-    let handles = service.spawn_telemetry_loops();
+    let _wmi_registrar = match service.register_win32_wmi() {
+        Ok(reg) => {
+            if reg.is_some() {
+                println!(
+                    "[INFO] WMI decoupled provider registered ({}).",
+                    service.config.service.wmi_namespace
+                );
+            }
+            reg
+        }
+        Err(err) => {
+            eprintln!("[WARN] WMI decoupled provider registration unavailable: {err}");
+            None
+        }
+    };
+
+    let mut handles = match service.spawn_ipc_loops() {
+        Ok(ipc_handles) => ipc_handles,
+        Err(err) => {
+            eprintln!("[ERROR] Failed to start Named Pipe IPC listeners: {err}");
+            service.stop();
+            std::process::exit(1);
+        }
+    };
+    handles.extend(service.spawn_telemetry_loops());
+
     let poll_interval = std::time::Duration::from_millis(openuwf_win32::DEFAULT_SHUTDOWN_POLL_MS);
 
     if args.console {
@@ -122,4 +147,5 @@ fn main() {
     for handle in handles {
         let _ = handle.join();
     }
+    drop(_wmi_registrar);
 }

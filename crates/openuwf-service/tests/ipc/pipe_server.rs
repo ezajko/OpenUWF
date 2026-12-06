@@ -215,3 +215,80 @@ fn test_ipc_pipe_server_resolves_elevation_strictly_after_first_frame_read() {
     );
     assert!(!*backend.is_currently_protected.read().unwrap());
 }
+
+#[cfg(not(windows))]
+#[test]
+fn test_service_ipc_and_wmi_hooks_return_cleanly_on_non_windows() {
+    use openuwf_service::OpenUwfService;
+
+    let mut cfg = OpenUwfConfig::default();
+    cfg.telemetry.beacon_enabled = false;
+    cfg.mtls.enabled = false;
+
+    let service = OpenUwfService::new(cfg, true);
+    let ipc_handles = service.spawn_ipc_loops().unwrap();
+    assert!(ipc_handles.is_empty());
+    assert!(service.register_win32_wmi().unwrap().is_none());
+    service.stop();
+}
+
+#[cfg(windows)]
+#[test]
+fn test_service_spawn_ipc_loops_serves_live_pipes_and_stops_cleanly() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use openuwf_service::OpenUwfService;
+    use openuwf_win32::{NamedPipeClientConfig, Win32NamedPipeClient};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+
+    let mut cfg = OpenUwfConfig::default();
+    cfg.telemetry.beacon_enabled = false;
+    cfg.mtls.enabled = false;
+    cfg.service.pipe_name = format!(r"\\.\pipe\OpenUWF_SvcTest_Admin_{pid}_{nonce}");
+    cfg.service.telemetry_pipe_name = format!(r"\\.\pipe\OpenUWF_SvcTest_Tel_{pid}_{nonce}");
+
+    let service = OpenUwfService::new(cfg.clone(), true);
+    let handles = service
+        .spawn_ipc_loops()
+        .expect("spawn_ipc_loops creates Windows named pipes");
+    assert_eq!(handles.len(), 2);
+
+    // 1. Admin pipe serves GetStatus via openuwf-ctl transact_over_stream on live Win32NamedPipeClient.
+    let mut admin_client = Win32NamedPipeClient::connect(&NamedPipeClientConfig {
+        pipe_path: cfg.service.pipe_name.clone(),
+        ..NamedPipeClientConfig::default()
+    })
+    .expect("connect to live service admin pipe");
+    let reply = transact_over_stream(&mut admin_client, &IpcRequest::GetStatus, 77).unwrap();
+    assert!(matches!(reply, IpcResponse::Status { .. }));
+    drop(admin_client);
+
+    // 2. Telemetry pipe rejects privileged SetProtection without impersonating.
+    let mut tel_client = Win32NamedPipeClient::connect(&NamedPipeClientConfig {
+        pipe_path: cfg.service.telemetry_pipe_name.clone(),
+        ..NamedPipeClientConfig::default()
+    })
+    .expect("connect to live service telemetry pipe");
+    let tel_reply = transact_over_stream(
+        &mut tel_client,
+        &IpcRequest::SetProtection {
+            enable: false,
+            immediate: true,
+        },
+        78,
+    )
+    .unwrap();
+    assert!(matches!(tel_reply, IpcResponse::Error { code: 5, .. }));
+    drop(tel_client);
+
+    // 3. stop() pokes listeners and both accept threads terminate cleanly.
+    service.stop();
+    for handle in handles {
+        handle.join().expect("IPC loop thread joins cleanly");
+    }
+}

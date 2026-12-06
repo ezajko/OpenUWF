@@ -46,6 +46,7 @@ pub struct OpenUwfService {
     pub fleet_server: Arc<MtlsManagementServer>,
     pub thaw_space: Arc<dyn ThawSpaceManager>,
     pub stop_signal: Arc<AtomicBool>,
+    ipc_active: AtomicBool,
 }
 
 impl OpenUwfService {
@@ -161,6 +162,7 @@ impl OpenUwfService {
             Arc::new(Win32ThawSpaceManager)
         };
         let stop_signal = Arc::new(AtomicBool::new(false));
+        let ipc_active = AtomicBool::new(false);
 
         Self {
             config,
@@ -173,6 +175,7 @@ impl OpenUwfService {
             fleet_server,
             thaw_space,
             stop_signal,
+            ipc_active,
         }
     }
 
@@ -268,7 +271,98 @@ impl OpenUwfService {
         handles
     }
 
+    /// Spawns background Admin + Telemetry Named Pipe accept loops on Windows (no-op on non-Windows).
+    ///
+    /// Pre-creates both SDDL-protected pipe instances before returning so local clients (`ouwfctl`,
+    /// Session 1 UI) can connect immediately once this call succeeds.
+    pub fn spawn_ipc_loops(&self) -> Result<Vec<std::thread::JoinHandle<()>>, OuwfError> {
+        #[cfg(windows)]
+        {
+            use crate::ipc_server::{IpcEndpointRole, IpcPipeServer};
+
+            let max_frame = self.config.service.max_frame_size_bytes;
+            let endpoints = [
+                (
+                    IpcPipeServer::new(self.dispatcher.clone(), IpcEndpointRole::Admin, max_frame),
+                    "openuwf-ipc-admin",
+                ),
+                (
+                    IpcPipeServer::new(
+                        self.dispatcher.clone(),
+                        IpcEndpointRole::Telemetry,
+                        max_frame,
+                    ),
+                    "openuwf-ipc-telemetry",
+                ),
+            ];
+
+            let mut prepared = Vec::with_capacity(endpoints.len());
+            for (server, thread_name) in endpoints {
+                let listener = server.new_win32_listener(&self.config.service)?;
+                let instance = listener.create_instance()?;
+                prepared.push((server, instance, thread_name));
+            }
+
+            self.ipc_active.store(true, Ordering::SeqCst);
+            let mut handles = Vec::with_capacity(prepared.len());
+            for (server, instance, thread_name) in prepared {
+                let stop = self.stop_signal.clone();
+                let handle = std::thread::Builder::new()
+                    .name(String::from(thread_name))
+                    .spawn(move || {
+                        server.run_win32_loop(&instance, &stop);
+                    })
+                    .map_err(|e| {
+                        OuwfError::IpcTransport(format!(
+                            "Failed to spawn IPC accept thread {thread_name}: {e}"
+                        ))
+                    })?;
+                handles.push(handle);
+            }
+            Ok(handles)
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Registers the decoupled WMI COM provider (`OpenUwfWmiProvider`) on Windows (`Ok(None)` on non-Windows).
+    pub fn register_win32_wmi(
+        &self,
+    ) -> Result<Option<openuwf_win32::Win32WmiRegistrar>, OuwfError> {
+        #[cfg(windows)]
+        {
+            crate::wmi::register_win32_provider(self.wmi.clone(), &self.config.service).map(Some)
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(None)
+        }
+    }
+
+    #[cfg(windows)]
+    fn wake_ipc_listeners(&self) {
+        let retry_ms = openuwf_win32::DEFAULT_PIPE_CONNECT_RETRY_MS;
+        let wake_timeout_ms = (retry_ms.saturating_mul(2)).clamp(20, 250) as u32;
+        for pipe_path in [
+            &self.config.service.pipe_name,
+            &self.config.service.telemetry_pipe_name,
+        ] {
+            let cfg = openuwf_win32::NamedPipeClientConfig {
+                pipe_path: pipe_path.clone(),
+                timeout_ms: wake_timeout_ms,
+                retry_backoff_ms: retry_ms.min(20),
+            };
+            let _ = openuwf_win32::Win32NamedPipeClient::connect(&cfg);
+        }
+    }
+
     pub fn stop(&self) {
         self.stop_signal.store(true, Ordering::SeqCst);
+        if self.ipc_active.swap(false, Ordering::SeqCst) {
+            #[cfg(windows)]
+            self.wake_ipc_listeners();
+        }
     }
 }
