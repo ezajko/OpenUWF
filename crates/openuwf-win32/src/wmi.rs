@@ -807,8 +807,8 @@ mod win32_impl {
                         if bstr.is_null() {
                             return Err(WBEM_E_FAILED);
                         }
-                        let mut index = idx as i32;
-                        let hr = SafeArrayPutElement(psa, &mut index, bstr.cast());
+                        let index = idx as i32;
+                        let hr = SafeArrayPutElement(psa, &index, bstr.cast());
                         SysFreeString(bstr);
                         if hr < 0 {
                             return Err(hr);

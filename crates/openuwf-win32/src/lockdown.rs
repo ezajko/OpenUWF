@@ -496,7 +496,7 @@ mod win32_impl {
 
     #[allow(unsafe_code)]
     pub(super) fn open_wfp_dynamic_session(mut name_wide: Vec<u16>) -> Result<usize, OuwfError> {
-        let mut session = FWPM_SESSION0 {
+        let session = FWPM_SESSION0 {
             flags: FWPM_SESSION_FLAG_DYNAMIC,
             displayData: FWPM_DISPLAY_DATA0 {
                 name: name_wide.as_mut_ptr(),
@@ -515,7 +515,7 @@ mod win32_impl {
                 null(),
                 RPC_C_AUTHN_DEFAULT as u32,
                 null(),
-                &mut session,
+                &session,
                 &mut engine,
             )
         };
