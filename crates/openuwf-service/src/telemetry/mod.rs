@@ -837,10 +837,7 @@ pub fn build_rustls_server_config(cfg: &MtlsConfig) -> Result<Arc<rustls::Server
         .map_err(|e| format!("Failed to parse server private key PEM: {e}"))?
         .ok_or_else(|| String::from("Server key PEM contains no private key"))?;
 
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let builder = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("Failed to configure TLS versions: {e}"))?;
+    let builder = rustls::ServerConfig::builder();
 
     let server_cfg = if cfg.require_client_cert {
         let ca_path = openuwf_protocol::expand_system_path(&cfg.ca_certificate_path);

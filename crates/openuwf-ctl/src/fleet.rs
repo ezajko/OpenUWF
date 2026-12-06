@@ -431,11 +431,7 @@ pub fn send_signed_envelope_mtls(
             .map_err(|e| format!("Failed to add CA certificate: {e}"))?;
     }
 
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("Failed to configure TLS versions: {e}"))?
-        .with_root_certificates(root_store);
+    let builder = rustls::ClientConfig::builder().with_root_certificates(root_store);
 
     let client_cfg = match (client_cert_pem, client_key_pem) {
         (Some(cert_pem), Some(key_pem)) => {
