@@ -543,7 +543,7 @@ fn test_wmi_remaining_instances_and_invalid_threshold() {
 
 #[test]
 fn test_wmi_com_provider_handler_adapter_and_registration_contract() {
-    use openuwf_win32::{WmiProviderHandler, WmiVariantValue, STATUS_NOT_SUPPORTED};
+    use openuwf_win32::{WmiProviderHandler, WmiVariantValue};
 
     let backend = Arc::new(MockWriteFilterBackend::default());
     let coord = Arc::new(Mutex::new(create_test_coordinator()));
@@ -585,7 +585,7 @@ fn test_wmi_com_provider_handler_adapter_and_registration_contract() {
         assert_eq!(
             reg_err,
             openuwf_protocol::OuwfError::IoctlFailed {
-                status: STATUS_NOT_SUPPORTED,
+                status: openuwf_win32::STATUS_NOT_SUPPORTED,
             }
         );
     }
