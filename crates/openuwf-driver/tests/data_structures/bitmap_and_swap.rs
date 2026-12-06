@@ -91,6 +91,35 @@ fn test_swap_extent_table_multi_extent_and_reset() {
 }
 
 #[test]
+fn test_swap_extent_table_ab_reserved_slots_across_fragmented_extents() {
+    let mut table = openuwf_driver::SwapExtentTable::new();
+    let exts = [
+        openuwf_protocol::ioctl::OuwfSwapExtentDescriptor {
+            virtual_block_start: 0,
+            physical_lba: 2000,
+            block_count: 1,
+        },
+        openuwf_protocol::ioctl::OuwfSwapExtentDescriptor {
+            virtual_block_start: 1,
+            physical_lba: 9000,
+            block_count: 2,
+        },
+    ];
+    table.configure_with_reserved_blocks(
+        &exts,
+        3 * BLOCK_SIZE as u64,
+        openuwf_driver::AB_SUPERBLOCK_RESERVED_BLOCKS,
+    );
+    assert_eq!(table.ab_superblock_physical_lbas(), Some((2000, 9000)));
+    // Data allocations start cleanly at virtual block 2 (LBA 9008), preserving both A & B slots.
+    assert_eq!(table.allocate_block().unwrap(), 9008);
+    assert_eq!(
+        table.allocate_block().unwrap_err(),
+        openuwf_driver::CacheError::Tier2Exhausted
+    );
+}
+
+#[test]
 fn test_dirty_region_bitmap_fast_path_aliasing_and_rollback() {
     let _guard = alloc_guard();
 

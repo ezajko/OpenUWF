@@ -81,7 +81,38 @@ fn main() -> Result<(), wdk_build::ConfigError> {
   - Route directly to `openuwf_driver::dispatch_control_device(&mut cdo, io_control_code, input_slice, &mut out_slice)`.
   - Map `DispatchAction::Complete { status, bytes_returned }` into `irp.IoStatus` and complete via `IoCompleteRequest`.
 
-*(Phase 2 VM extensions — PnP Volume Upper Filter `AddDevice` + `IO_REMOVE_LOCK`, `PASSIVE_LEVEL` IRP worker queue for `SL_OVERRIDE_VERIFY_VOLUME` Tier 2 disk LBA spillover, `FltRegisterFilter` exclusion callbacks, and 4K A/B ping-pong boot superblocks — extend this entry layer once Phase 1 loads cleanly under `Driver Verifier` on `D:`.)*
+*(Phase 2 CI-Compiled WDM Volume Filter + `FltMgr` Extensions — §5 below — extend this entry layer so `openuwf.sys` compiles the complete Volume Upper Filter `FiDO`, `PASSIVE_LEVEL` IRP offload queue, 4K A/B superblock recovery, and `FltRegisterFilter` registration against WDK `10.0.26100` in CI while keeping `C:` unattached until VM `Driver Verifier` sign-off (`A-17b`).)*
+
+---
+
+## 5. Phase 2 Kernel Plumbing Specification (`FiDO`, `PASSIVE_LEVEL` Offload, 4K A/B Superblocks & `FltMgr`)
+
+### 5.1 Device Extension Tagging & Safe Dispatch Routing
+- Both CDO (`\Device\OpenUWFControl`) and every Volume `FiDO` begin their `DeviceExtension` (or tagged state pointer) with a fixed header:
+  - `DeviceRoleTag::Control = 0x4F55_4344` (`"OUCD"`)
+  - `DeviceRoleTag::VolumeFilter = 0x4F55_5646` (`"OUVF"`)
+- Every WDM `MajorFunction` dispatch entry reads `(*device_object).DeviceExtension` first (never assuming global CDO vs filter identity) and routes strictly by `DeviceRoleTag`.
+
+### 5.2 WDM Volume Upper Filter (`FiDO`) & `IO_REMOVE_LOCK`
+- **`add_device(driver_object, physical_device_object)`:**
+  - Allocates a filter `DEVICE_OBJECT` (`FILE_DEVICE_DISK`, `FILE_DEVICE_SECURE_OPEN`, non-zero `DeviceExtensionSize = size_of::<VolumeFilterDeviceExt>()`).
+  - Initializes `IO_REMOVE_LOCK` via `IoInitializeRemoveLockEx`, `KSPIN_LOCK` via `KeInitializeSpinLock`, and boxed `VolumeFilterExtension::new(...)` stored in `VolumeFilterDeviceExt`.
+  - Attaches to the volume stack via `IoAttachDeviceToDeviceStack`, copies `DO_DIRECT_IO` / `DO_BUFFERED_IO` / `DO_POWER_PAGABLE` bits from the lower `DEVICE_OBJECT`, and clears `DO_DEVICE_INITIALIZING`.
+- **PnP Lifecycle (`IRP_MJ_PNP`):**
+  - Acquires `IO_REMOVE_LOCK` (`IoAcquireRemoveLockEx`); on `IRP_MN_REMOVE_DEVICE`, forwards IRP downward (`IoSkipCurrentIrpStackLocation` + `IofCallDriver`), calls `IoReleaseRemoveLockAndWaitEx` to drain active I/O/workers, detaches via `IoDetachDevice`, drops boxed `VolumeFilterExtension`, and calls `IoDeleteDevice`.
+  - On `IRP_MN_START_DEVICE` and all other PnP IRPs, passes through cleanly while releasing `IO_REMOVE_LOCK`.
+
+### 5.3 Storage I/O & `PASSIVE_LEVEL` Worker Queue (`DISPATCH_LEVEL` Safety)
+- `IRP_MJ_READ`, `IRP_MJ_WRITE`, `IRP_MJ_FLUSH_BUFFERS`, `IRP_MJ_POWER`, and `IRP_MJ_DEVICE_CONTROL` on a `FiDO` acquire `IO_REMOVE_LOCK`.
+- Transparent `PassThrough` paths (thawed volume, non-hibernate `IRP_MJ_POWER`, passthrough extent, non-TRIM `DEVICE_CONTROL`) call `IoReleaseRemoveLockEx`, `IoSkipCurrentIrpStackLocation`, and `IofCallDriver` without queuing or touching `SL_PENDING_RETURNED`.
+- Protected (`Frozen`) paths needing MDL access map `(*irp).MdlAddress` via `MmMapLockedPagesSpecifyCache(..., KernelMode, MmCached, null_mut(), 0, NormalPagePriority | MdlMappingNoExecute)`:
+  - Reads with Tier 2 misses, Tier 2 writes (`SL_OVERRIDE_VERIFY_VOLUME`), and swap commits **never** execute blocking lower-disk `IoBuildSynchronousFsdRequest` + `KeWaitForSingleObject` at `DISPATCH_LEVEL`. Instead, dispatch marks the IRP pending (`SL_PENDING_RETURNED`), allocates an `IO_WORKITEM` (`IoAllocateWorkItem`), and queues via `IoQueueWorkItem(..., DelayedWorkQueue, ...)` retaining `IO_REMOVE_LOCK` until worker completion frees the work item (`IoFreeWorkItem`), completes the IRP (`IofCompleteRequest`), and calls `IoReleaseRemoveLockEx`.
+- Lower-device synchronous disk helper reads/writes sectors (`IoBuildSynchronousFsdRequest` + `KEVENT` wait at `PASSIVE_LEVEL`) supporting Tier 2 spillover, dirty/clean read merging, and 4K A/B ping-pong boot superblocks (`ab_superblock_physical_lbas()`).
+
+### 5.4 `FltMgr` Minifilter Registration (`FltMgr.lib` / `fltKernel.h`)
+- `crates/openuwf-sys/build.rs` links `FltMgr` (`println!("cargo:rustc-link-lib=fltMgr");`) via WDK `km` search paths configured by `wdk-build`.
+- Audited `#[repr(C)]` FFI definitions (`FLT_REGISTRATION`, `FLT_OPERATION_REGISTRATION`, `FltRegisterFilter`, `FltStartFiltering`, `FltUnregisterFilter`) register `OpenUwf` with `FltMgr` in `DriverEntry` (non-fatal fallback/cleanup if `FltMgr` isn't bound in non-minifilter test loads, clean `FltUnregisterFilter` in `FilterUnload` / `DriverUnload`) and maintain a spinlock-guarded `MinifilterExclusionTable` for `IRP_MJ_CREATE` / `IRP_MJ_SET_INFORMATION` exclusion/anti-tamper callbacks.
+- Compile-verified in `windows-wdk` CI (`cargo wdk build`); live runtime `Driver Verifier` and multi-reboot acceptance on `D:`/`C:` remain gated on Windows 11 VM execution (`A-17b`).
 
 ---
 

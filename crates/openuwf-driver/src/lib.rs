@@ -20,8 +20,15 @@ pub mod minifilter;
 pub mod radix;
 pub mod sharded_map;
 
-pub use cache::{CacheError, CacheLookup, OverlayCache, OverlayThresholdState, SwapExtentTable};
-pub use device::{ControlDeviceExtension, ProtectionState, VolumeFilterExtension};
+pub use cache::{
+    CacheError, CacheLookup, OverlayCache, OverlayThresholdState, SwapExtentTable,
+    AB_SUPERBLOCK_RESERVED_BLOCKS, DEFAULT_SUPERBLOCK_RESERVED_BLOCKS,
+};
+pub use device::{
+    decode_superblock_block, encode_next_ab_superblock, select_active_ab_superblock,
+    AbSuperblockSelection, ControlDeviceExtension, ProtectionState, SuperblockSlot,
+    VolumeFilterExtension,
+};
 pub use dispatch::{
     dispatch_control_device, dispatch_volume_device_control, dispatch_volume_filter,
     dispatch_volume_filter_with_ioctl, dispatch_volume_power, dispatch_volume_read,

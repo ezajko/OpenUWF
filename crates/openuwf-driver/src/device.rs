@@ -5,7 +5,7 @@
 extern crate alloc;
 
 use crate::cache::{CacheError, OverlayCache};
-use crate::radix::SECTORS_PER_BLOCK;
+use crate::radix::{BLOCK_SIZE, SECTORS_PER_BLOCK};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use openuwf_protocol::ioctl::{
@@ -13,6 +13,95 @@ use openuwf_protocol::ioctl::{
     OuwfOverlayStatsReply, OuwfSetStateReq, OuwfStatusReply, OuwfSwapConfigReq,
     OUWF_PROTOCOL_MAGIC, OUWF_PROTOCOL_VERSION,
 };
+
+/// Dual-slot 4 KB ping-pong boot superblock slot identifier (Spec 06 §8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuperblockSlot {
+    SlotA,
+    SlotB,
+}
+
+/// Active boot superblock recovered from 4 KB A/B ping-pong slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbSuperblockSelection {
+    pub active_slot: SuperblockSlot,
+    pub superblock: OuwfBootSuperblock,
+}
+
+/// Decodes and CRC32-validates an `OuwfBootSuperblock` stored at offset 0 of a 4 KB slot block.
+pub fn decode_superblock_block(block: &[u8]) -> Option<OuwfBootSuperblock> {
+    if block.len() < core::mem::size_of::<OuwfBootSuperblock>() {
+        return None;
+    }
+    // SAFETY:
+    // 1. Pointer Validity: `block` has length >= `size_of::<OuwfBootSuperblock>()`.
+    // 2. Alignment: `read_unaligned` safely loads `#[repr(C)]` `Copy` struct from any byte alignment.
+    // 3. Thread Synchronization: Shared immutable slice read.
+    // 4. Memory Ownership: Value is copied by value before returning.
+    let sb = unsafe { core::ptr::read_unaligned(block.as_ptr() as *const OuwfBootSuperblock) };
+    sb.is_valid().then_some(sb)
+}
+
+/// Selects the authoritative active superblock between 4 KB Slot A and Slot B,
+/// breaking ties by highest valid `generation` and tolerating single-slot corruption.
+pub fn select_active_ab_superblock(
+    slot_a_block: &[u8],
+    slot_b_block: &[u8],
+) -> Option<AbSuperblockSelection> {
+    let a = decode_superblock_block(slot_a_block);
+    let b = decode_superblock_block(slot_b_block);
+    match (a, b) {
+        (Some(sa), Some(sb)) => {
+            if sb.generation > sa.generation {
+                Some(AbSuperblockSelection {
+                    active_slot: SuperblockSlot::SlotB,
+                    superblock: sb,
+                })
+            } else {
+                Some(AbSuperblockSelection {
+                    active_slot: SuperblockSlot::SlotA,
+                    superblock: sa,
+                })
+            }
+        }
+        (Some(sa), None) => Some(AbSuperblockSelection {
+            active_slot: SuperblockSlot::SlotA,
+            superblock: sa,
+        }),
+        (None, Some(sb)) => Some(AbSuperblockSelection {
+            active_slot: SuperblockSlot::SlotB,
+            superblock: sb,
+        }),
+        (None, None) => None,
+    }
+}
+
+/// Encodes a validated `OuwfBootSuperblock` into a zero-padded 4 KB block targeted at the
+/// alternate ping-pong slot so power loss during write preserves the previously valid slot.
+pub fn encode_next_ab_superblock(
+    current_slot: Option<SuperblockSlot>,
+    sb: &OuwfBootSuperblock,
+) -> Option<(SuperblockSlot, [u8; BLOCK_SIZE])> {
+    if !sb.is_valid() {
+        return None;
+    }
+    let next_slot = match current_slot {
+        Some(SuperblockSlot::SlotA) => SuperblockSlot::SlotB,
+        Some(SuperblockSlot::SlotB) | None => SuperblockSlot::SlotA,
+    };
+    let mut block = [0u8; BLOCK_SIZE];
+    let sb_len = core::mem::size_of::<OuwfBootSuperblock>();
+    // SAFETY:
+    // 1. Pointer Validity: `sb` is a valid shared reference of `sb_len` bytes (`<= BLOCK_SIZE`).
+    // 2. Alignment: Byte slice (`u8`) requires alignment 1.
+    // 3. Thread Synchronization: Shared borrow of immutable local `sb`.
+    // 4. Memory Ownership: Slice does not outlive `sb` before copying into `block`.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(sb as *const OuwfBootSuperblock as *const u8, sb_len)
+    };
+    block[..sb_len].copy_from_slice(bytes);
+    Some((next_slot, block))
+}
 
 /// Physical sector range registered to bypass CoW overlay redirection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +126,7 @@ pub struct VolumeFilterExtension {
     pub thaw_reboots_remaining: u32,
     pub overlay_cache: OverlayCache,
     pub boot_superblock: Option<OuwfBootSuperblock>,
+    pub active_superblock_slot: Option<SuperblockSlot>,
     pub total_read_ops: AtomicU64,
     pub total_write_ops: u64,
     pub redirected_write_ops: u64,
@@ -66,6 +156,7 @@ impl VolumeFilterExtension {
             thaw_reboots_remaining: 0,
             overlay_cache: OverlayCache::default(),
             boot_superblock: None,
+            active_superblock_slot: None,
             total_read_ops: AtomicU64::new(0),
             total_write_ops: 0,
             redirected_write_ops: 0,
@@ -140,6 +231,24 @@ impl VolumeFilterExtension {
             self.next_boot_protected = sb.is_active != 0 || sb.thaw_reboots_remaining == 1;
             self.boot_superblock = Some(sb);
         }
+    }
+
+    /// Recovers and applies the highest-generation valid slot from 4 KB A/B ping-pong buffers.
+    pub fn load_ab_superblocks(&mut self, slot_a_block: &[u8], slot_b_block: &[u8]) -> bool {
+        let Some(selected) = select_active_ab_superblock(slot_a_block, slot_b_block) else {
+            return false;
+        };
+        self.load_superblock(selected.superblock);
+        self.active_superblock_slot = Some(selected.active_slot);
+        true
+    }
+
+    /// Encodes the current `boot_superblock` into the alternate 4 KB slot and advances `active_superblock_slot`.
+    pub fn prepare_next_ab_superblock(&mut self) -> Option<(SuperblockSlot, [u8; BLOCK_SIZE])> {
+        let sb = self.boot_superblock.as_ref()?;
+        let (next_slot, block) = encode_next_ab_superblock(self.active_superblock_slot, sb)?;
+        self.active_superblock_slot = Some(next_slot);
+        Some((next_slot, block))
     }
 
     pub fn transition_boot(&mut self) -> bool {

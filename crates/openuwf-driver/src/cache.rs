@@ -57,6 +57,12 @@ pub enum CacheLookup {
     Miss,
 }
 
+/// Default number of swap virtual blocks reserved at the head of Tier 2 for single-slot superblock.
+pub const DEFAULT_SUPERBLOCK_RESERVED_BLOCKS: u64 = 1;
+
+/// Number of 4 KB blocks reserved at the head of Tier 2 when dual-slot A/B superblocks are enabled.
+pub const AB_SUPERBLOCK_RESERVED_BLOCKS: u64 = 2;
+
 /// Tracks whether a Tier 2 swap allocation came from `free_blocks` or bumped `next_free_virtual_block`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwapAlloc {
@@ -71,6 +77,7 @@ pub struct SwapExtentTable {
     pub total_swap_bytes: u64,
     pub next_free_virtual_block: u64,
     pub free_blocks: Vec<u64>,
+    pub reserved_blocks: u64,
 }
 
 impl SwapExtentTable {
@@ -78,21 +85,66 @@ impl SwapExtentTable {
         Self {
             extents: Vec::new(),
             total_swap_bytes: 0,
-            next_free_virtual_block: 1, // Block 0 is reserved for Boot Superblock
+            next_free_virtual_block: DEFAULT_SUPERBLOCK_RESERVED_BLOCKS,
             free_blocks: Vec::new(),
+            reserved_blocks: DEFAULT_SUPERBLOCK_RESERVED_BLOCKS,
         }
     }
 
     pub fn configure(&mut self, descriptors: &[OuwfSwapExtentDescriptor], total_bytes: u64) {
+        self.configure_with_reserved_blocks(
+            descriptors,
+            total_bytes,
+            DEFAULT_SUPERBLOCK_RESERVED_BLOCKS,
+        );
+    }
+
+    /// Configures physical swap extents while reserving `reserved_blocks` leading 4 KB slots.
+    pub fn configure_with_reserved_blocks(
+        &mut self,
+        descriptors: &[OuwfSwapExtentDescriptor],
+        total_bytes: u64,
+        reserved_blocks: u64,
+    ) {
+        let reserved = reserved_blocks.max(DEFAULT_SUPERBLOCK_RESERVED_BLOCKS);
         self.extents.clear();
         self.extents.extend_from_slice(descriptors);
         self.total_swap_bytes = total_bytes;
-        self.next_free_virtual_block = 1;
+        self.reserved_blocks = reserved;
+        self.next_free_virtual_block = reserved;
         self.free_blocks.clear();
+    }
+
+    /// Resolves any virtual 4 KB swap block index onto a physical volume sector LBA.
+    pub fn virtual_block_to_physical_lba(&self, target_vblock: u64) -> Option<u64> {
+        let needed_bytes = target_vblock
+            .checked_add(1)?
+            .checked_mul(BLOCK_SIZE as u64)?;
+        if needed_bytes > self.total_swap_bytes {
+            return None;
+        }
+        for ext in &self.extents {
+            let ext_end = ext.virtual_block_start.saturating_add(ext.block_count);
+            if target_vblock >= ext.virtual_block_start && target_vblock < ext_end {
+                let offset_blocks = target_vblock - ext.virtual_block_start;
+                return Some(ext.physical_lba + (offset_blocks * SECTORS_PER_BLOCK));
+            }
+        }
+        None
     }
 
     pub fn superblock_physical_lba(&self) -> Option<u64> {
         self.extents.first().map(|e| e.physical_lba)
+    }
+
+    /// Resolves the physical sector LBAs for 4 KB Slot A (virtual block 0) and Slot B (virtual block 1).
+    pub fn ab_superblock_physical_lbas(&self) -> Option<(u64, u64)> {
+        if self.reserved_blocks < AB_SUPERBLOCK_RESERVED_BLOCKS {
+            return None;
+        }
+        let slot_a = self.virtual_block_to_physical_lba(0)?;
+        let slot_b = self.virtual_block_to_physical_lba(1)?;
+        Some((slot_a, slot_b))
     }
 
     /// Allocates a Tier 2 physical LBA and records its provenance for safe error rollback.
@@ -106,27 +158,15 @@ impl SwapExtentTable {
                 from_free_list: true,
             });
         }
-        let needed_bytes = (self.next_free_virtual_block + 1) * (BLOCK_SIZE as u64);
-        if needed_bytes > self.total_swap_bytes {
-            return Err(CacheError::Tier2Exhausted);
-        }
-
         let target_vblock = self.next_free_virtual_block;
-
-        for ext in &self.extents {
-            let ext_end = ext.virtual_block_start + ext.block_count;
-            if target_vblock >= ext.virtual_block_start && target_vblock < ext_end {
-                let offset_blocks = target_vblock - ext.virtual_block_start;
-                let physical_lba = ext.physical_lba + (offset_blocks * SECTORS_PER_BLOCK);
-                self.next_free_virtual_block += 1;
-                return Ok(SwapAlloc {
-                    physical_lba,
-                    from_free_list: false,
-                });
-            }
-        }
-
-        Err(CacheError::Tier2Exhausted)
+        let Some(physical_lba) = self.virtual_block_to_physical_lba(target_vblock) else {
+            return Err(CacheError::Tier2Exhausted);
+        };
+        self.next_free_virtual_block += 1;
+        Ok(SwapAlloc {
+            physical_lba,
+            from_free_list: false,
+        })
     }
 
     pub fn allocate_block(&mut self) -> Result<u64, CacheError> {
@@ -138,7 +178,10 @@ impl SwapExtentTable {
         if alloc.from_free_list {
             self.free_blocks.push(alloc.physical_lba);
         } else {
-            self.next_free_virtual_block = self.next_free_virtual_block.saturating_sub(1);
+            self.next_free_virtual_block = self
+                .next_free_virtual_block
+                .saturating_sub(1)
+                .max(self.reserved_blocks);
         }
     }
 
@@ -148,7 +191,7 @@ impl SwapExtentTable {
     }
 
     pub fn reset(&mut self) {
-        self.next_free_virtual_block = 1;
+        self.next_free_virtual_block = self.reserved_blocks.max(DEFAULT_SUPERBLOCK_RESERVED_BLOCKS);
         self.free_blocks.clear();
     }
 }
@@ -214,18 +257,35 @@ impl OverlayCache {
     }
 
     pub fn configure_swap(&mut self, config: &OuwfSwapConfigReq) {
+        self.configure_swap_with_reserved(config, DEFAULT_SUPERBLOCK_RESERVED_BLOCKS);
+    }
+
+    /// Configures Tier 2 swap extents while reserving `reserved_blocks` leading 4 KB superblock slots.
+    pub fn configure_swap_with_reserved(
+        &mut self,
+        config: &OuwfSwapConfigReq,
+        reserved_blocks: u64,
+    ) {
         let count = config.extent_count as usize;
         let slice = if count <= config.extents.len() {
             &config.extents[..count]
         } else {
             &config.extents[..]
         };
-        self.swap_extents.configure(slice, config.total_swap_bytes);
+        self.swap_extents.configure_with_reserved_blocks(
+            slice,
+            config.total_swap_bytes,
+            reserved_blocks,
+        );
         self.tier2_max_bytes = config.total_swap_bytes;
     }
 
     pub fn superblock_physical_lba(&self) -> Option<u64> {
         self.swap_extents.superblock_physical_lba()
+    }
+
+    pub fn ab_superblock_physical_lbas(&self) -> Option<(u64, u64)> {
+        self.swap_extents.ab_superblock_physical_lbas()
     }
 
     /// Writes a complete 4 KB block into the hybrid overlay.
