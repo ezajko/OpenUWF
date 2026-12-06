@@ -452,6 +452,19 @@
   - Shutdown via Ctrl+C or Windows SCM stops and joins IPC threads deterministically without hanging on `ConnectNamedPipe`.
 - **Citations:** `docs/specs/12-win32-ffi-and-service-adapters.md` §6.6; `crates/openuwf-service/src/service.rs`; `crates/openuwf-service/src/ipc_server.rs`; `crates/openuwf-service/src/main.rs`.
 
+---
+
+## ADR-032: Standalone `crates/openuwf-sys` WDK Crate Isolating `cargo-wdk` and `panic = "abort"`
+
+- **Date:** 2026-12-06
+- **Status:** Accepted
+- **Context:** Enabling `windows-drivers-rs` (`wdk-sys`, `wdk-alloc`, `wdk-panic`, `wdk-build`) and `cargo-wdk` `.sys` packaging requires workspace-root `[profile.*] panic = "abort"` and a host WDK + `libclang` installation, which conflicts with the root workspace's user-mode `cargo test` unwinding and Linux simulation/TSan workflows.
+- **Decision:** Isolate WDK bindings, `DriverEntry`, `DriverUnload`, CDO `\Device\OpenUWFControl`, `METHOD_BUFFERED` `IRP_MJ_DEVICE_CONTROL` routing into `openuwf_driver::dispatch_control_device`, `openuwf.inx`, and standalone `[workspace]` profiles into `crates/openuwf-sys` (`[lib] name = "openuwf"`, `crate-type = ["cdylib"]`), and compile/package/sign `openuwf.sys` in a dedicated `windows-wdk` CI job (`windows-2022`).
+- **Consequences:**
+  - All 378+ host tests (`openuwf-protocol`, `openuwf-driver`, user-mode suites), TSan, Miri, and Linux checks remain fast and WDK-free.
+  - Real `openuwf.sys` binaries, stamped `.inf`, `.cat` catalogs, and test `.cer` bundles are continuously built, InfVerif-checked, and published by CI for VM deployment (`A-17`).
+- **Citations:** `docs/specs/13-wdk-driver-plumbing-and-sys-packaging.md`; `crates/openuwf-sys/Cargo.toml`; `crates/openuwf-sys/src/lib.rs`; `.github/workflows/ci.yml`.
+
 
 
 

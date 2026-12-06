@@ -1,0 +1,37 @@
+[package]
+name = "openuwf-sys"
+version = "0.1.0"
+authors = ["Ernedin Zajko <ezajko@root.ba>"]
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/ezajko/OpenUWF"
+build = "build.rs"
+
+# Standalone WDK workspace so kernel `panic = "abort"` and `wdk-build` never conflict
+# with host `cargo test` (`panic = "unwind"`) across user-mode crates and Linux runners.
+[workspace]
+
+[lib]
+name = "openuwf"
+crate-type = ["cdylib"]
+
+[package.metadata.wdk.driver-model]
+driver-type = "WDM"
+
+[dependencies]
+openuwf-protocol = { path = "../openuwf-protocol", default-features = false }
+openuwf-driver = { path = "../openuwf-driver", default-features = false }
+wdk-sys = "0.5"
+wdk-alloc = "0.4"
+wdk-panic = "0.5"
+
+[build-dependencies]
+wdk-build = "0.5"
+
+[profile.dev]
+panic = "abort"
+lto = true
+
+[profile.release]
+panic = "abort"
+lto = true

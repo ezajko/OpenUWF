@@ -215,3 +215,63 @@ jobs:
             }
             & sc.exe delete OpenUWFService | Out-Null
           }
+
+  windows-wdk:
+    name: Windows Kernel Driver Build (cargo-wdk)
+    if: (github.event_name == 'workflow_dispatch' && inputs.suite != 'linux') || github.ref == 'refs/heads/ci/all' || github.ref == 'refs/heads/ci/windows'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "crates/openuwf-sys -> target"
+
+      - name: Ensure LLVM/Clang is available for wdk-sys bindgen
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files\LLVM\bin\libclang.dll')) {
+            choco install llvm -y
+          }
+          echo 'C:\Program Files\LLVM\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install cargo-wdk
+        env:
+          RUSTFLAGS: ""
+        run: cargo install cargo-wdk
+
+      - name: Build and package openuwf.sys via cargo-wdk
+        working-directory: crates/openuwf-sys
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo wdk build --profile release --target-arch x86_64 --target-platform desktop
+
+      - name: Collect WDK driver package and deployment bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'openuwf-wdk-bundle'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $pkgFiles = Get-ChildItem -Path 'crates\openuwf-sys\target' -Recurse -File | Where-Object {
+            $_.Extension -in @('.sys', '.inf', '.cat', '.cer', '.pdb')
+          }
+          if (-not ($pkgFiles | Where-Object { $_.Name -eq 'openuwf.sys' })) {
+            throw 'openuwf.sys was not emitted by cargo wdk build'
+          }
+          foreach ($f in $pkgFiles) {
+            Write-Output "Packaged: $($f.FullName)"
+            Copy-Item -Force -LiteralPath $f.FullName -Destination (Join-Path $stage $f.Name)
+          }
+          Copy-Item -Force -Path 'mof\openuwf.mof' -Destination $stage
+          Copy-Item -Force -Recurse -Path 'deploy' -Destination (Join-Path $stage 'deploy')
+          Copy-Item -Force -Recurse -Path 'scripts\powershell' -Destination (Join-Path $stage 'powershell')
+
+      - name: Upload test-signed openuwf.sys driver bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: openuwf-wdk-driver-x64
+          path: ${{ runner.temp }}/openuwf-wdk-bundle
+          if-no-files-found: error
