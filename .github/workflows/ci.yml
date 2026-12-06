@@ -247,7 +247,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo wdk build --profile release --target-arch x86_64 --target-platform desktop
+          cargo wdk build --profile release --target-arch amd64 --target-platform desktop
 
       - name: Collect WDK driver package and deployment bundle
         shell: pwsh
