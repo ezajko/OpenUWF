@@ -205,3 +205,35 @@ fn test_lockdown_non_windows_returns_not_supported() {
         expected
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn test_wfp_dynamic_session_and_hklm_dword_windows_roundtrip() {
+    use openuwf_win32::DEFAULT_WFP_SESSION_NAME;
+
+    let session = WfpSessionHandle::open_dynamic(DEFAULT_WFP_SESSION_NAME)
+        .expect("open dynamic WFP BFE session");
+    let spec = WfpFilterSpec {
+        name: String::from("OpenUWF CI Ephemeral Block RFC5737"),
+        layer_v6: false,
+        action: WfpFilterAction::Block,
+        // 192.0.2.1/32 (TEST-NET-1) UDP only, immediately removed below.
+        remote_ipv4_cidr: Some((0xC000_0201, 0xFFFF_FFFF)),
+        remote_ipv6_cidr: None,
+        protocol: Some(17),
+        weight: DEFAULT_WFP_FILTER_WEIGHT,
+    };
+    let filter_id = session
+        .add_filter(&spec)
+        .expect("add ephemeral WFP block filter");
+    assert_ne!(filter_id, 0);
+    session
+        .remove_filter(filter_id)
+        .expect("remove ephemeral WFP block filter");
+
+    let subkey = format!(r"SOFTWARE\OpenUWF_CI_Test_{}", std::process::id());
+    set_hklm_dword_value(&subkey, "CiProbe", 1).expect("set HKLM DWORD test probe");
+    delete_hklm_value(&subkey, "CiProbe").expect("delete HKLM DWORD test probe");
+    // Deleting non-existent value must remain idempotent.
+    delete_hklm_value(&subkey, "CiProbe").expect("idempotent delete missing HKLM value");
+}

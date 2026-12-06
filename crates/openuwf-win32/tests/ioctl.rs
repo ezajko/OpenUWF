@@ -274,3 +274,55 @@ fn test_fsctl_retrieval_pointers_non_windows_returns_not_supported() {
         }
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn test_fsctl_retrieval_pointers_windows_real_file_extents() {
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempFileGuard(std::path::PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "openuwf_fsctl_test_{}_{nonce}.bin",
+        std::process::id()
+    ));
+    let _guard = TempFileGuard(path.clone());
+
+    {
+        let mut f = std::fs::File::create(&path).expect("create temp test file");
+        // Write 32 KiB of non-zero data so NTFS allocates non-resident clusters (not MFT-resident).
+        let payload = vec![0xA5u8; 32 * 1024];
+        f.write_all(&payload).expect("write payload");
+        f.sync_all().expect("sync temp file to volume");
+    }
+
+    let path_str = path.to_str().expect("UTF-8 temp file path");
+    let cfg = RetrievalPointersConfig::default();
+
+    let clusters = FsctlRetrievalPointers::query_cluster_extents(path_str, &cfg)
+        .expect("query_cluster_extents on live Windows file");
+    assert!(
+        !clusters.is_empty(),
+        "expected non-resident cluster extents for 32 KiB file"
+    );
+    assert!(clusters.iter().any(|c| c.lcn >= 0 && c.cluster_count > 0));
+
+    let lbas = FsctlRetrievalPointers::query_lba_extents(path_str, &cfg)
+        .expect("query_lba_extents on live Windows file");
+    assert!(!lbas.is_empty());
+    let total_sectors: u64 = lbas.iter().map(|e| e.sector_count).sum();
+    assert!(
+        total_sectors >= 64,
+        "expected >= 64 512-byte sectors for 32 KiB file, got {total_sectors}"
+    );
+}

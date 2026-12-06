@@ -144,3 +144,60 @@ fn test_virtual_disk_non_windows_returns_not_supported() {
         }
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn test_virtual_disk_windows_fixed_vhdx_create_attach_open_detach() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempVhdxGuard(std::path::PathBuf);
+    impl Drop for TempVhdxGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "openuwf_ci_thaw_{}_{nonce}.vhdx",
+        std::process::id()
+    ));
+    let _guard = TempVhdxGuard(path.clone());
+
+    let cfg = VirtualDiskConfig {
+        vhdx_path: path.to_string_lossy().into_owned(),
+        size_mb: DEFAULT_VHD_MIN_SIZE_MB,
+        permanent_lifetime: false,
+        ..VirtualDiskConfig::default()
+    };
+
+    {
+        let disk = VirtualDiskHandle::create_fixed(&cfg).expect("CreateVirtualDisk fixed VHDX");
+        disk.attach(&cfg).expect("AttachVirtualDisk");
+        let phys = disk
+            .physical_path(cfg.max_physical_path_chars)
+            .expect("GetVirtualDiskPhysicalPath");
+        assert!(
+            phys.to_ascii_lowercase().contains("physicaldrive"),
+            "unexpected physical path: {phys}"
+        );
+        disk.detach().expect("DetachVirtualDisk");
+    }
+
+    {
+        let reopened = VirtualDiskHandle::open(&cfg).expect("OpenVirtualDisk");
+        reopened
+            .attach(&cfg)
+            .expect("AttachVirtualDisk on reopened handle");
+        let phys = reopened
+            .physical_path(cfg.max_physical_path_chars)
+            .expect("GetVirtualDiskPhysicalPath on reopened handle");
+        assert!(!phys.trim().is_empty());
+        reopened
+            .detach()
+            .expect("DetachVirtualDisk on reopened handle");
+    }
+}
