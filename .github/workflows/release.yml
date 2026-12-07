@@ -150,14 +150,22 @@ jobs:
 
           if (-not (Test-Path $msiPath)) { throw "MSI build failed: $msiPath missing" }
 
-          # Validate the generated MSI database via Windows Installer COM API
-          $installer = New-Object -ComObject WindowsInstaller.Installer
-          $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($msiPath, 0))
-          $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Name FROM ServiceInstall WHERE Name='OpenUWFService'"))
-          $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
-          $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
-          if ($null -eq $rec) { throw 'Generated MSI is missing OpenUWFService entry in ServiceInstall table' }
-          [System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer) | Out-Null
+          # Validate the generated MSI end-to-end via Windows Installer administrative extract
+          $verifyDir = Join-Path $env:RUNNER_TEMP 'openuwf-msi-verify'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $verifyDir
+          New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+          $msiProc = Start-Process -FilePath 'msiexec.exe' -Wait -PassThru -NoNewWindow -ArgumentList @(
+            '/a', "`"$msiPath`"", '/qn', "TARGETDIR=`"$verifyDir`""
+          )
+          if ($msiProc.ExitCode -ne 0) {
+            throw "msiexec /a validation exited with code $($msiProc.ExitCode)"
+          }
+          foreach ($expected in @('openuwf-service.exe', 'ouwfctl.exe', 'openuwf-ui.exe', 'openuwf.mof', 'PRE-ALPHA-WARNING.txt', 'openuwf.sys', 'openuwf.inf', 'openuwf.cat', 'WDRLocalTestCert.cer')) {
+            if (-not (Get-ChildItem -Path $verifyDir -Recurse -Filter $expected -File | Select-Object -First 1)) {
+              throw "Extracted MSI image missing expected file: $expected"
+            }
+          }
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $verifyDir
 
           Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
           if (-not (Test-Path $zipPath)) { throw "Portable ZIP failed: $zipPath missing" }
