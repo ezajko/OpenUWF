@@ -1,0 +1,224 @@
+name: OpenUWF Pre-Alpha Experimental Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Pre-alpha release tag label (used for artifact filenames & dry-run verification)'
+        required: true
+        default: 'v0.1.0-prealpha'
+        type: string
+      publish_release:
+        description: 'Publish GitHub Pre-Release (false performs full MSI/ZIP build & verification without publishing)'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-package:
+    name: Build Experimental MSI & Portable Archive (x64)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag and numeric MSI version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rawTag = if ('${{ github.event_name }}' -eq 'push') {
+            '${{ github.ref_name }}'
+          } else {
+            '${{ inputs.release_tag }}'
+          }
+          if ($rawTag -notmatch '^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?') {
+            throw "Release tag '$rawTag' must start with semantic version digits (e.g. v0.1.0-prealpha)"
+          }
+          $buildNum = if ($Matches[4]) { $Matches[4] } else { '0' }
+          $msiVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).$buildNum"
+          $safeTag = ($rawTag -replace '[^A-Za-z0-9._-]', '-')
+          "RELEASE_TAG=$safeTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "MSI_VERSION=$msiVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Output "Resolved RELEASE_TAG=$safeTag MSI_VERSION=$msiVersion"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            crates/openuwf-sys -> crates/openuwf-sys/target
+
+      - name: Build release user-mode binaries (service, ouwfctl, ui)
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo build --release -p openuwf-service -p openuwf-ctl -p openuwf-ui
+
+      - name: Ensure LLVM/Clang is available for wdk-sys bindgen
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files\LLVM\bin\libclang.dll')) {
+            choco install llvm -y
+          }
+          echo 'C:\Program Files\LLVM\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install cargo-wdk
+        run: cargo install cargo-wdk
+
+      - name: Build and test-sign openuwf.sys via cargo-wdk
+        working-directory: crates/openuwf-sys
+        env:
+          RUSTFLAGS: -D warnings
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo wdk build --profile release --target-arch amd64 --target-platform desktop
+
+      - name: Stage experimental distribution layout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'openuwf-stage'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
+          New-Item -ItemType Directory -Force -Path $stage, (Join-Path $stage 'driver'), (Join-Path $stage 'deploy\profiles'), (Join-Path $stage 'powershell\OpenUWF'), (Join-Path $stage 'powershell\Tests') | Out-Null
+
+          foreach ($exe in @('openuwf-service.exe', 'ouwfctl.exe', 'openuwf-ui.exe')) {
+            $src = Join-Path 'target\release' $exe
+            if (-not (Test-Path $src)) { throw "Missing release binary: $src" }
+            Copy-Item -Force -Path $src -Destination (Join-Path $stage $exe)
+          }
+
+          Copy-Item -Force -Path 'mof\openuwf.mof' -Destination (Join-Path $stage 'openuwf.mof')
+          Copy-Item -Force -Path 'deploy\installer\PRE-ALPHA-WARNING.txt' -Destination (Join-Path $stage 'PRE-ALPHA-WARNING.txt')
+
+          $driverFiles = Get-ChildItem -Path 'crates\openuwf-sys\target' -Recurse -File | Where-Object {
+            $_.Name -in @('openuwf.sys', 'openuwf.inf', 'openuwf.cat', 'WDRLocalTestCert.cer') -and
+            $_.FullName -notmatch '\\(build|deps|incremental)\\'
+          }
+          foreach ($req in @('openuwf.sys', 'openuwf.inf', 'openuwf.cat', 'WDRLocalTestCert.cer')) {
+            $match = $driverFiles | Where-Object { $_.Name -eq $req } | Select-Object -First 1
+            if (-not $match) { throw "Missing packaged WDK driver artifact: $req" }
+            Copy-Item -Force -LiteralPath $match.FullName -Destination (Join-Path $stage "driver\$req")
+          }
+
+          Copy-Item -Force -Path 'deploy\config.example.toml', 'deploy\config.deepfreeze.example.toml', 'deploy\README.md' -Destination (Join-Path $stage 'deploy')
+          Copy-Item -Force -Path 'deploy\profiles\*.toml' -Destination (Join-Path $stage 'deploy\profiles')
+
+          Copy-Item -Force -Path 'scripts\powershell\Install-OpenUwf.ps1', 'scripts\powershell\Enable-TestLab.ps1' -Destination (Join-Path $stage 'powershell')
+          Copy-Item -Force -Path 'scripts\powershell\OpenUWF\*' -Destination (Join-Path $stage 'powershell\OpenUWF')
+          Copy-Item -Force -Path 'scripts\powershell\Tests\OpenUWF.Acceptance.Tests.ps1' -Destination (Join-Path $stage 'powershell\Tests')
+
+      - name: Install WiX Toolset v5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          $wixBin = Join-Path $env:USERPROFILE '.dotnet\tools'
+          $env:PATH = "$wixBin;$env:PATH"
+          $wixBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          wix extension add --global WixToolset.Util.wixext/5.0.2
+
+      - name: Build and verify MSI, portable ZIP, and SHA256SUMS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'openuwf-stage'
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+
+          $msiName = "openuwf-$($env:RELEASE_TAG)-windows-x64-experimental.msi"
+          $zipName = "openuwf-$($env:RELEASE_TAG)-windows-x64-experimental-portable.zip"
+          $msiPath = Join-Path (Resolve-Path 'dist') $msiName
+          $zipPath = Join-Path (Resolve-Path 'dist') $zipName
+
+          wix build -arch x64 `
+            -ext WixToolset.Util.wixext/5.0.2 `
+            -d MsiVersion="$($env:MSI_VERSION)" `
+            -d ReleaseLabel="$($env:RELEASE_TAG)" `
+            -d StageDir="$stage" `
+            'deploy\installer\OpenUWF.wxs' `
+            -o $msiPath
+
+          if (-not (Test-Path $msiPath)) { throw "MSI build failed: $msiPath missing" }
+
+          # Validate the generated MSI database via Windows Installer COM API
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($msiPath, 0))
+          $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Name FROM ServiceInstall WHERE Name='OpenUWFService'"))
+          $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+          $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+          if ($null -eq $rec) { throw 'Generated MSI is missing OpenUWFService entry in ServiceInstall table' }
+          [System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer) | Out-Null
+
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
+          if (-not (Test-Path $zipPath)) { throw "Portable ZIP failed: $zipPath missing" }
+
+          $hashes = Get-ChildItem -Path 'dist' -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+          }
+          $hashes | Set-Content -Path 'dist\SHA256SUMS.txt' -Encoding ascii
+          Get-Content 'dist\SHA256SUMS.txt'
+
+      - name: Upload experimental release artifact bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: openuwf-${{ env.RELEASE_TAG }}-experimental
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create release notes file
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish_release == true
+        shell: pwsh
+        run: |
+          $template = @'
+          # OpenUWF __RELEASE_TAG__ — Pre-Alpha Experimental Build
+
+          > **WARNING: Experimental Pre-Alpha Software — Isolated VM Testing Only**
+          > This release ships a WDK **test-signed** kernel driver package (`WDRLocalTestCert.cer`).
+          > Automated CI verifies Rust user-mode tests (including Win32 VHDX, FSCTL, WFP, SCM service lifecycle,
+          > WMI schema checks) and kernel driver compilation / `InfVerif` / MSI packaging.
+          > Live VM boot-path soak testing under Driver Verifier (`A-17b`) is still pending.
+
+          ## Artifacts
+          - `openuwf-__RELEASE_TAG__-windows-x64-experimental.msi` — Per-machine x64 installer (`%ProgramFiles%\OpenUWF`, `%ProgramData%\OpenUWF` restricted ACLs, `OpenUWFService`, `openuwf.mof`, staged driver files)
+          - `openuwf-__RELEASE_TAG__-windows-x64-experimental-portable.zip` — Portable binaries, driver files, deploy templates, and PowerShell scripts
+          - `SHA256SUMS.txt` — SHA-256 verification checksums
+
+          ## VM Kernel Test Opt-In
+          Installing the `.msi` intentionally does **not** alter Secure Boot or `bcdedit`. To load `openuwf.sys` in a test VM:
+          1. Disable Secure Boot, run `bcdedit /set testsigning on`, and import `%ProgramFiles%\OpenUWF\driver\WDRLocalTestCert.cer` into LocalMachine `Root` & `TrustedPublisher`.
+          2. Reboot the VM and run `pnputil /add-driver "%ProgramFiles%\OpenUWF\driver\openuwf.inf" /install`.
+          '@
+          $notes = $template.Replace('__RELEASE_TAG__', $env:RELEASE_TAG)
+          $notes | Set-Content -Path 'dist\RELEASE_NOTES.md' -Encoding utf8
+
+      - name: Publish GitHub Pre-Release
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $targetFlags = if ('${{ github.event_name }}' -eq 'push') {
+            @('--verify-tag')
+          } else {
+            @('--target', '${{ github.sha }}')
+          }
+          gh release create $env:RELEASE_TAG `
+            "dist\openuwf-$($env:RELEASE_TAG)-windows-x64-experimental.msi" `
+            "dist\openuwf-$($env:RELEASE_TAG)-windows-x64-experimental-portable.zip" `
+            "dist\SHA256SUMS.txt" `
+            --prerelease `
+            @targetFlags `
+            --title "OpenUWF $($env:RELEASE_TAG) (Pre-Alpha Experimental)" `
+            --notes-file 'dist\RELEASE_NOTES.md'

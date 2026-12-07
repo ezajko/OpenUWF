@@ -1,0 +1,36 @@
+================================================================================
+OPENUWF — PRE-ALPHA EXPERIMENTAL RELEASE NOTICE
+Author: Ernedin Zajko <ezajko@root.ba>
+Repository: https://github.com/ezajko/OpenUWF
+================================================================================
+
+WARNING: EXPERIMENTAL PRE-ALPHA SOFTWARE — TEST IN ISOLATED VIRTUAL MACHINES ONLY
+
+1. PURPOSE OF THIS PACKAGE
+   This build contains user-mode binaries (openuwf-service.exe, ouwfctl.exe,
+   openuwf-ui.exe), WMI schema (openuwf.mof), and a WDK TEST-SIGNED Ring 0
+   kernel driver package (openuwf.sys, openuwf.inf, openuwf.cat,
+   WDRLocalTestCert.cer).
+
+2. CURRENT VERIFICATION BOUNDARIES (PRE-ALPHA)
+   - Automated CI verifies Rust user-mode tests (including Win32 VHDX, FSCTL,
+     WFP, SCM service lifecycle, and WMI schema round-trips) and WDK kernel
+     compilation / InfVerif / test-signing packaging.
+   - Live Windows VM boot-path soak testing under Driver Verifier has NOT yet
+     been completed on real protected C: / D: volumes.
+   - DO NOT deploy onto production workstations or machines without full backups.
+
+3. DRIVER TEST-SIGNING OPT-IN (VM TESTING ONLY)
+   The MSI intentionally copies the driver package to:
+     %ProgramFiles%\OpenUWF\driver\
+   without altering Secure Boot, BCD test-signing, or Trusted Root stores.
+   To load the test-signed kernel driver in a test VM:
+     1) Disable Secure Boot in VM firmware settings.
+     2) Enable test signing and Driver Verifier (or run powershell\Enable-TestLab.ps1):
+          bcdedit /set testsigning on
+          verifier /standard /driver openuwf.sys
+     3) Import driver\WDRLocalTestCert.cer into LocalMachine\Root and
+        LocalMachine\TrustedPublisher.
+     4) Reboot the VM, then install the INF via:
+          pnputil /add-driver "%ProgramFiles%\OpenUWF\driver\openuwf.inf" /install
+================================================================================

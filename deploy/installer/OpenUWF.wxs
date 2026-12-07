@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  OpenUWF Windows Installer (WiX v5 / Schema v4) — Spec 14
+  Author: Ernedin Zajko <ezajko@root.ba>
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="OpenUWF (Pre-Alpha Experimental)"
+           Manufacturer="Ernedin Zajko &lt;ezajko@root.ba&gt;"
+           Version="$(var.MsiVersion)"
+           UpgradeCode="9D4A6E22-514A-4C7A-8B84-54A12D0C7E91"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <SummaryInformation Description="OpenUWF Experimental Pre-Alpha Installer ($(var.ReleaseLabel))"
+                        Keywords="Installer,OpenUWF,Pre-Alpha,Experimental"
+                        Manufacturer="Ernedin Zajko &lt;ezajko@root.ba&gt;" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPCOMMENTS"
+              Value="Pre-Alpha Experimental ($(var.ReleaseLabel)). Isolated VM use only; kernel driver requires bcdedit testsigning on and WDRLocalTestCert.cer." />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ezajko/OpenUWF" />
+
+    <Feature Id="OpenUwfCore"
+             Title="OpenUWF Core Suite (Pre-Alpha)"
+             Description="Session 0 service, CLI (ouwfctl), Win32 GUI, WMI schema, PowerShell module, and test-signed driver files."
+             Level="1">
+      <ComponentGroupRef Id="CoreBinaries" />
+      <ComponentGroupRef Id="DriverPackage" />
+      <ComponentGroupRef Id="DeployAssets" />
+      <ComponentGroupRef Id="PowerShellAssets" />
+      <ComponentGroupRef Id="SecureDataDirectories" />
+    </Feature>
+
+    <CustomAction Id="RegisterWmiSchema"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[System64Folder]wbem\mofcomp.exe&quot; &quot;[INSTALLFOLDER]openuwf.mof&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="RegisterWmiSchema" After="InstallFiles" Condition="NOT Installed" />
+    </InstallExecuteSequence>
+  </Package>
+
+  <Fragment>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="OpenUWF">
+        <Directory Id="DRIVERFOLDER" Name="driver" />
+        <Directory Id="DEPLOYFOLDER" Name="deploy">
+          <Directory Id="DEPLOYPROFILESFOLDER" Name="profiles" />
+        </Directory>
+        <Directory Id="POWERSHELLFOLDER" Name="powershell">
+          <Directory Id="PSMODULEFOLDER" Name="OpenUWF" />
+          <Directory Id="PSTESTSFOLDER" Name="Tests" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DATAFOLDER" Name="OpenUWF">
+        <Directory Id="DATAPROFILESFOLDER" Name="profiles" />
+      </Directory>
+    </StandardDirectory>
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="CoreBinaries" Directory="INSTALLFOLDER">
+      <Component Id="OpenUwfServiceComponent" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1101">
+        <File Id="OpenUwfServiceExe"
+              Source="$(var.StageDir)\openuwf-service.exe"
+              KeyPath="yes" />
+        <ServiceInstall Id="OpenUwfServiceInstall"
+                        Name="OpenUWFService"
+                        DisplayName="OpenUWF Workstation State Service"
+                        Description="OpenUWF Session 0 workstation state immutability, IPC, and WMI control service (Pre-Alpha Experimental)."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Account="LocalSystem" />
+        <ServiceControl Id="OpenUwfServiceControl"
+                        Name="OpenUWFService"
+                        Start="install"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+      </Component>
+      <Component Id="OuwfCtlComponent" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1102">
+        <File Id="OuwfCtlExe" Source="$(var.StageDir)\ouwfctl.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="OpenUwfUiComponent" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1103">
+        <File Id="OpenUwfUiExe" Source="$(var.StageDir)\openuwf-ui.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="OpenUwfMofComponent" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1104">
+        <File Id="OpenUwfMof" Source="$(var.StageDir)\openuwf.mof" KeyPath="yes" />
+      </Component>
+      <Component Id="PreAlphaNoticeComponent" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1105">
+        <File Id="PreAlphaNoticeTxt" Source="$(var.StageDir)\PRE-ALPHA-WARNING.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="DriverPackage" Directory="DRIVERFOLDER">
+      <Component Id="DriverSysComponent" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1201">
+        <File Id="DriverSysFile" Source="$(var.StageDir)\driver\openuwf.sys" KeyPath="yes" />
+      </Component>
+      <Component Id="DriverInfComponent" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1202">
+        <File Id="DriverInfFile" Source="$(var.StageDir)\driver\openuwf.inf" KeyPath="yes" />
+      </Component>
+      <Component Id="DriverCatComponent" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1203">
+        <File Id="DriverCatFile" Source="$(var.StageDir)\driver\openuwf.cat" KeyPath="yes" />
+      </Component>
+      <Component Id="DriverCertComponent" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1204">
+        <File Id="DriverCertFile" Source="$(var.StageDir)\driver\WDRLocalTestCert.cer" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="DeployAssets">
+      <Component Directory="DEPLOYFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1301">
+        <File Source="$(var.StageDir)\deploy\config.example.toml" KeyPath="yes" />
+      </Component>
+      <Component Directory="DEPLOYFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1302">
+        <File Source="$(var.StageDir)\deploy\config.deepfreeze.example.toml" KeyPath="yes" />
+      </Component>
+      <Component Directory="DEPLOYFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1303">
+        <File Source="$(var.StageDir)\deploy\README.md" KeyPath="yes" />
+      </Component>
+      <Component Directory="DEPLOYPROFILESFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1304">
+        <File Source="$(var.StageDir)\deploy\profiles\academic-exam.toml" KeyPath="yes" />
+      </Component>
+      <Component Directory="DEPLOYPROFILESFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1305">
+        <File Source="$(var.StageDir)\deploy\profiles\default-lab.toml" KeyPath="yes" />
+      </Component>
+      <Component Directory="DEPLOYPROFILESFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1306">
+        <File Source="$(var.StageDir)\deploy\profiles\public-kiosk.toml" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="PowerShellAssets">
+      <Component Directory="POWERSHELLFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1401">
+        <File Source="$(var.StageDir)\powershell\Install-OpenUwf.ps1" KeyPath="yes" />
+      </Component>
+      <Component Directory="POWERSHELLFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1402">
+        <File Source="$(var.StageDir)\powershell\Enable-TestLab.ps1" KeyPath="yes" />
+      </Component>
+      <Component Directory="PSMODULEFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1403">
+        <File Source="$(var.StageDir)\powershell\OpenUWF\OpenUWF.psd1" KeyPath="yes" />
+      </Component>
+      <Component Directory="PSMODULEFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1404">
+        <File Source="$(var.StageDir)\powershell\OpenUWF\OpenUWF.psm1" KeyPath="yes" />
+      </Component>
+      <Component Directory="PSTESTSFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1405">
+        <File Source="$(var.StageDir)\powershell\Tests\OpenUWF.Acceptance.Tests.ps1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="SecureDataDirectories">
+      <Component Id="DataFolderComponent" Directory="DATAFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1501">
+        <CreateFolder>
+          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
+          <util:PermissionEx User="Administrators" GenericAll="yes" />
+        </CreateFolder>
+      </Component>
+      <Component Id="DataProfilesFolderComponent" Directory="DATAPROFILESFOLDER" Guid="2F01760A-58A9-49B6-9C1B-8D9C1B0D1502">
+        <CreateFolder>
+          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
+          <util:PermissionEx User="Administrators" GenericAll="yes" />
+        </CreateFolder>
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
