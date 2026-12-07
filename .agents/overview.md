@@ -465,6 +465,34 @@
   - Real `openuwf.sys` binaries, stamped `.inf`, `.cat` catalogs, and test `.cer` bundles are continuously built, InfVerif-checked, and published by CI for VM deployment (`A-17`).
 - **Citations:** `docs/specs/13-wdk-driver-plumbing-and-sys-packaging.md`; `crates/openuwf-sys/Cargo.toml`; `crates/openuwf-sys/src/lib.rs`; `.github/workflows/ci.yml`.
 
+---
+
+## ADR-033: `KMUTEX`-Synchronized `PASSIVE_LEVEL` IRP Workers, `IO_REMOVE_LOCK` & `fltMgr.lib` Minifilter Bridge
+
+- **Date:** 2026-12-07
+- **Status:** Accepted
+- **Context:** WDM Storage Volume Upper Filter `IRP_MJ_READ`/`WRITE` dispatch can enter at `DISPATCH_LEVEL`, whereas `openuwf_driver` overlay callbacks (`base_fetcher`, `disk_reader`, `disk_writer`) issue synchronous `IoBuildSynchronousFsdRequest` + `KeWaitForSingleObject` lower-stack I/O with `SL_OVERRIDE_VERIFY_VOLUME` (which strictly requires `PASSIVE_LEVEL`). Acquiring a `KSPIN_LOCK` across those closures would raise IRQL to `DISPATCH_LEVEL` and bugcheck on `KeWaitForSingleObject`. Meanwhile `wdk-sys` omits `fltkernel.h`, requiring direct FFI against `fltMgr.lib`.
+- **Decision:**
+  1. Prefix both CDO (`\Device\OpenUWFControl`) and FiDO device extensions with `DeviceExtensionHeader { role: DeviceRoleTag }` so `MajorFunction[Create..Pnp]` discriminates device ownership cleanly.
+  2. Offload frozen `IRP_MJ_READ`/`IRP_MJ_WRITE` IRPs via `IoMarkIrpPending` + `IoAllocateWorkItem` + `IoQueueWorkItem` to `PASSIVE_LEVEL` workers, map MDL system VA non-executably (`MdlMappingNoExecute`), synchronize `VolumeFilterExtension` under `KMUTEX` (preserving `PASSIVE_LEVEL`), protect teardown via `IO_REMOVE_LOCK` (`IoAcquireRemoveLockEx` / `IoReleaseRemoveLockAndWaitEx` + `drop_in_place` before `IoDeleteDevice`), and pass `Thawed`/`Flush` IRPs straight down lock-free.
+  3. Link `fltMgr.lib` in `crates/openuwf-sys/build.rs` and bind `FLT_REGISTRATION` (`0x0202`), `FltRegisterFilter`, `FltStartFiltering`, `FltUnregisterFilter`, and `FltGetFileNameInformation` cleanly in `crates/openuwf-sys/src/fltmgr.rs`.
+  4. Add dual 4 KB A/B ping-pong boot superblocks (`AB_SUPERBLOCK_RESERVED_BLOCKS = 2`, CRC32-verified generation arbitration) in `openuwf-driver`.
+- **Consequences:**
+  - `openuwf.sys` compiles, InfVerif-validates, and test-signs cleanly in `windows-wdk` CI (`Run #22`, `47744980310`) with zero `-D warnings`.
+  - Live Windows VM boot-path soak testing under `Driver Verifier` + KDNET (`A-17b.2`) remains required before production release.
+- **Citations:** `docs/specs/06-hybrid-overlay-and-boot-immutability.md`; `docs/specs/13-wdk-driver-plumbing-and-sys-packaging.md`; `crates/openuwf-sys/src/{device_role.rs,volume_filter.rs,fltmgr.rs,lib.rs}`; `crates/openuwf-driver/src/{cache.rs,device.rs}`.
+
+---
+
+## ADR-034: WiX v5 Pre-Alpha Experimental MSI & Portable Release Pipeline
+
+- **Date:** 2026-12-07
+- **Status:** Accepted
+- **Context:** Users requested automated GitHub Actions builds producing downloadable `.msi` installers and releases while accurately framing current builds as pre-alpha experimental (`openuwf.sys` is WDK test-signed and untested in a live VM under Driver Verifier).
+- **Decision:** Add `deploy/installer/OpenUWF.wxs` (WiX v5 / `WixToolset.Util.wixext`, `OpenUWFService` SCM install/control, deferred `mofcomp`, restricted `SYSTEM`/`Administrators` `%ProgramData%\OpenUWF` ACLs, staged driver files under `%ProgramFiles%\OpenUWF\driver` without altering Secure Boot/BCD/PnP automatically) and `.github/workflows/release.yml` (`v*` tag push + `workflow_dispatch` dry-run mode) publishing `.msi`, `-portable.zip`, and `SHA256SUMS.txt` as GitHub `--prerelease` artifacts.
+- **Consequences:** Reproducible experimental builds and Windows Installer COM table validation run automatically in Actions without local host tooling.
+- **Citations:** `docs/specs/14-windows-msi-installer-and-prealpha-release.md`; `deploy/installer/OpenUWF.wxs`; `deploy/installer/PRE-ALPHA-WARNING.txt`; `.github/workflows/release.yml`.
+
 
 
 
