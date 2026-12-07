@@ -214,19 +214,20 @@ jobs:
         if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish_release == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $targetFlags = if ('${{ github.event_name }}' -eq 'push') {
-            @('--verify-tag')
-          } else {
-            @('--target', '${{ github.sha }}')
-          }
-          gh release create $env:RELEASE_TAG `
-            "dist\openuwf-$($env:RELEASE_TAG)-windows-x64-experimental.msi" `
-            "dist\openuwf-$($env:RELEASE_TAG)-windows-x64-experimental-portable.zip" `
-            "dist\SHA256SUMS.txt" `
-            --prerelease `
-            @targetFlags `
-            --title "OpenUWF $($env:RELEASE_TAG) (Pre-Alpha Experimental)" `
-            --notes-file 'dist\RELEASE_NOTES.md'
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "${{ github.event_name }}" = "push" ]; then
+            EXTRA_ARGS+=(--verify-tag)
+          else
+            EXTRA_ARGS+=(--target "${{ github.sha }}")
+          fi
+          gh release create "$RELEASE_TAG" \
+            "dist/openuwf-${RELEASE_TAG}-windows-x64-experimental.msi" \
+            "dist/openuwf-${RELEASE_TAG}-windows-x64-experimental-portable.zip" \
+            "dist/SHA256SUMS.txt" \
+            --prerelease \
+            "${EXTRA_ARGS[@]}" \
+            --title "OpenUWF ${RELEASE_TAG} (Pre-Alpha Experimental)" \
+            --notes-file "dist/RELEASE_NOTES.md"
