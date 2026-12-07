@@ -6,6 +6,8 @@
 //!
 //! Author: Ernedin Zajko <ezajko@root.ba>
 
+#![allow(non_camel_case_types, non_snake_case, dead_code)]
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use core::ffi::c_void;
@@ -134,7 +136,12 @@ pub struct FLT_OPERATION_REGISTRATION {
     pub Reserved1: *mut c_void,
 }
 
-// SAFETY: Static `FLT_OPERATION_REGISTRATION` entries contain immutable function pointers and null.
+// SAFETY:
+// 1. Pointer Validity: Every callback entry points to a `'static` extern "system" function or null.
+// 2. IRQL Level: Immutable read-only table in `.rdata`/`.data`; safe at any IRQL.
+// 3. Thread Synchronization: No interior mutability exists in `FLT_OPERATION_REGISTRATION`.
+// 4. Memory Ownership: Static lifetime; never freed or mutated at runtime.
+#[allow(unsafe_code)]
 unsafe impl Sync for FLT_OPERATION_REGISTRATION {}
 
 #[repr(C)]

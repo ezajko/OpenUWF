@@ -82,6 +82,7 @@ pub fn is_global_protection_frozen() -> bool {
 
 /// Device Extension attached to every `DeviceRoleTag::VolumeFilter` FiDO (`Spec 13 §5.2`).
 #[repr(C)]
+#[allow(dead_code)]
 pub struct VolumeFilterDeviceExt {
     pub header: DeviceExtensionHeader,
     pub self_device: PDEVICE_OBJECT,
@@ -286,9 +287,10 @@ unsafe fn sync_lower_block_io(
     byte_offset: u64,
     buffer: *mut u8,
     override_verify: bool,
+    io_error: CacheError,
 ) -> Result<(), CacheError> {
     if lower_device.is_null() || buffer.is_null() {
-        return Err(CacheError::IoFailure);
+        return Err(io_error);
     }
 
     let mut event: KEVENT = core::mem::zeroed();
@@ -310,7 +312,7 @@ unsafe fn sync_lower_block_io(
         addr_of_mut!(io_status),
     );
     if irp.is_null() {
-        return Err(CacheError::IoFailure);
+        return Err(io_error);
     }
 
     if override_verify {
@@ -335,7 +337,7 @@ unsafe fn sync_lower_block_io(
     }
 
     if status < 0 {
-        Err(CacheError::IoFailure)
+        Err(io_error)
     } else {
         Ok(())
     }
@@ -426,37 +428,40 @@ unsafe extern "C" fn volume_io_worker(_device_object: PDEVICE_OBJECT, raw_ctx: *
         let mut base_fetcher = |block_index: u64, out_block: &mut [u8; BLOCK_SIZE]| {
             let off = block_index
                 .checked_mul(BLOCK_SIZE as u64)
-                .ok_or(CacheError::IoFailure)?;
+                .ok_or(CacheError::BaseFetchFailed)?;
             sync_lower_block_io(
                 lower_device,
                 IRP_MJ_READ,
                 off,
                 out_block.as_mut_ptr(),
                 override_verify,
+                CacheError::BaseFetchFailed,
             )
         };
         let mut disk_reader = |swap_lba: u64, out_block: &mut [u8; BLOCK_SIZE]| {
             let off = swap_lba
                 .checked_mul(SECTOR_SIZE as u64)
-                .ok_or(CacheError::IoFailure)?;
+                .ok_or(CacheError::DiskIoFailed)?;
             sync_lower_block_io(
                 lower_device,
                 IRP_MJ_READ,
                 off,
                 out_block.as_mut_ptr(),
                 override_verify,
+                CacheError::DiskIoFailed,
             )
         };
         let mut disk_writer = |swap_lba: u64, in_block: &[u8; BLOCK_SIZE]| {
             let off = swap_lba
                 .checked_mul(SECTOR_SIZE as u64)
-                .ok_or(CacheError::IoFailure)?;
+                .ok_or(CacheError::DiskIoFailed)?;
             sync_lower_block_io(
                 lower_device,
                 IRP_MJ_WRITE,
                 off,
                 in_block.as_ptr() as *mut u8,
                 override_verify,
+                CacheError::DiskIoFailed,
             )
         };
 
